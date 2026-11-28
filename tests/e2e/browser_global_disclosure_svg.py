@@ -34,7 +34,7 @@ FIXTURES=[
   ("delivery-hours","odd-hour-values","<span>Pedidos por horário</span>"+SVG,"existing"),
   ("delivery-comparison","os-delivery-period-comparison","<span>Comparar indicadores</span>"+SVG,"existing"),
   ("automations","os-automation-rule","<span>Confirmar presença</span>"+SVG,"existing"),
-  ("site-request","os-site-request","<span>Cliente teste</span><span>Empresa</span><span>Ativo</span>"+SVG,"existing"),
+  ("site-request","os-site-request",'<span class="os-site-request-person"><strong>Cliente teste</strong><small>Empresa</small></span><span class="os-site-request-intent">Interesse</span><span class="os-site-request-state"><span class="os-badge os-success">Ativo</span><time datetime="2026-11-28">28/11/2026</time></span>'+SVG,"existing"),
   ("device-menu","os-device-menu",SVG+"<span>Opções</span>","existing"),
   ("legacy-menu","device-menu",SVG+" Opções","existing"),
   ("device-setting","os-device-setting-section","<span>Horários</span>"+SVG,"existing"),
