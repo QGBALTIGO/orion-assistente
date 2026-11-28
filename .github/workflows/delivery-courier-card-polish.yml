@@ -1,0 +1,75 @@
+name: Orion - Delivery cartao entregador
+on:
+  push:
+    branches: [codex/delivery-courier-card-polish-20261128]
+
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:bf95e57cbbec79fe92b72dd924bb62216610cfe6a3453132445ace69092d9c3f
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-courier-card-polish-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compare and overlay only the two reviewed production files
+        run: |
+          set -euo pipefail
+          mkdir -p release-overlay/app/static live-static
+          for f in orion-delivery-logistics.js orion-delivery-dashboard.css; do
+            cp "app/static/$f" "release-overlay/app/static/$f"
+          done
+          docker pull "$BASE"
+          cid="$(docker create "$BASE")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/srv/app/app/static/." live-static
+          test "$(sha256sum live-static/orion-delivery-logistics.js | cut -d' ' -f1)" = 43e493133f6ce2ab6c946946008da19d3945a6a84e436718d5d801e73a5e6f20
+          test "$(sha256sum live-static/orion-delivery-dashboard.css | cut -d' ' -f1)" = b09f17c8eebdff9ef6242a91aee0a743b4ae7e4c27643350f430bf2b8ede8c30
+          cp -a live-static/. app/static/
+          cp -a release-overlay/app/static/. app/static/
+      - name: Test application behavior and responsive layout
+        run: |
+          set -euo pipefail
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --check app/static/orion-delivery-logistics.js
+          node --test ui-tests/delivery-*.test.mjs ui-tests/disclosure-design.test.mjs ui-tests/orion-focus-modality.test.mjs
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python tests/e2e/browser_delivery_courier_layout.py
+          python tests/e2e/browser_delivery_order_filters.py
+      - name: Package the tested overlay
+        run: |
+          set -euo pipefail
+          cmp app/static/orion-delivery-logistics.js release-overlay/app/static/orion-delivery-logistics.js
+          cmp app/static/orion-delivery-dashboard.css release-overlay/app/static/orion-delivery-dashboard.css
+          printf 'FROM %s\nCOPY app/static/ /srv/app/app/static/\nLABEL org.opencontainers.image.revision="%s"\n' "$BASE" "$GITHUB_SHA" > release-overlay/Dockerfile
+          docker build --platform linux/amd64 -t "$IMAGE" release-overlay
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee courier-card-polish-image.txt
+          printf '%s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: delivery-courier-card-polish
+          path: |
+            courier-card-polish-image.txt
+            artifacts/delivery-courier-card-polish/*.png

@@ -119,7 +119,7 @@
         '<button type="submit" hidden>Buscar</button></form>'+
         '<div data-courier-results aria-live="polite"></div>'+
         '<footer class="od-courier-footer">'+
-        (canManagePolicy()?'<details class="od-courier-help"><summary>Como liberar o acesso?</summary><p>Cadastre o entregador com o e-mail dele. Em Gerenciar acesso, copie e envie o convite. Ele confirma o e-mail e define a própria senha, ou usa uma conta Orion existente. Não precisa de outra empresa ou assinatura.</p></details>':'')+
+        (canManagePolicy()?'<details class="od-courier-help"><summary><span class="od-courier-help-label">'+icon('info')+'Como liberar o acesso?</span></summary><p>Cadastre o entregador com o e-mail dele. Em Gerenciar acesso, copie e envie o convite. Ele confirma o e-mail e define a própria senha, ou usa uma conta Orion existente. Não precisa de outra empresa ou assinatura.</p></details>':'')+
         (canWrite()?routeButton('Ver entregas','entregas-delivery','os-ghost os-small','deliveryTruck'):'')+'</footer></section>';
     }
 
@@ -131,15 +131,18 @@
         const access=!c.active?'Acesso bloqueado':!c.email?'Sem acesso':c.linked?'Conta vinculada':'Acesso liberado';
         const accessTone=!c.active||!c.email?'inactive':c.linked?'active':'pending';
         const initials=String(c.name||'').trim().split(/\s+/u).filter(Boolean).slice(0,2).map(part=>Array.from(part)[0]).join('').toLocaleUpperCase('pt-BR')||'E';
+        const statusIcon=!c.active?'block':!authorized?'check':c.shift_started_at?(c.available?'check':'clock'):'clock';
+        const accessIcon=!c.active?'lock':!c.email?'userPlus':c.linked?'check':'clock';
+        const compactBadge=(tone,label,symbol)=>badge(tone,label).replace('>'+esc(label)+'</span>','>'+icon(symbol)+'<span>'+esc(label)+'</span></span>');
         const key=nameAttr('courier',c.id);
         let actions=canWrite()?command('Editar','logistics-edit-courier','edit',key):'';
         if(authorized&&c.active)actions+=command(c.email?'Gerenciar acesso':'Criar acesso','logistics-driver-access','lock',key);
         return '<article class="od-courier-row'+(authorized?' od-courier-authorized':'')+'">'+
-          '<div class="od-courier-profile"><span class="od-courier-avatar" aria-hidden="true">'+esc(initials)+'</span><div class="od-courier-identity"><h3>'+esc(c.name)+'</h3><p>'+esc(c.phone?window.OrionFields.phoneDisplay(c.phone):'Telefone não informado')+'</p></div>'+
-          '<div class="od-courier-status">'+badge(tone,status)+'</div></div>'+
-          (authorized?'<div class="od-courier-details"><div class="od-courier-access"><span class="od-courier-label">Acesso ao aplicativo</span>'+badge(accessTone,access)+
+          '<div class="od-courier-profile"><span class="od-courier-avatar" aria-hidden="true">'+esc(initials)+'</span><div class="od-courier-identity"><h3>'+esc(c.name)+'</h3><p>'+icon('phone')+'<span>'+esc(c.phone?window.OrionFields.phoneDisplay(c.phone):'Telefone não informado')+'</span></p></div>'+
+          '<div class="od-courier-status">'+compactBadge(tone,status,statusIcon)+'</div></div>'+
+          (authorized?'<div class="od-courier-details"><div class="od-courier-access"><span class="od-courier-label">'+icon('shieldCheck')+'Acesso ao aplicativo</span>'+compactBadge(accessTone,access,accessIcon)+
             (c.email?'<small>'+esc(c.email)+'</small>':'')+(c.active&&c.email&&!c.linked?'<small>Aguardando primeiro acesso</small>':'')+
-            '</div><div class="od-courier-orders"><span class="od-courier-label">Pedidos em aberto</span><strong>'+esc(String(c.open_orders??0))+'</strong></div></div>':'')+
+            '</div><div class="od-courier-orders"><span class="od-courier-label">'+icon('deliveryReceipt')+'Pedidos em aberto</span><strong>'+esc(String(c.open_orders??0))+'</strong></div></div>':'')+
           (actions?'<div class="os-actions od-courier-actions">'+actions+'</div>':'')+'</article>';
       });
       const filtered=!!(filters.search||filters.active_only);

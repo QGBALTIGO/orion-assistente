@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT=Path(__file__).resolve().parents[2]
 STATIC=ROOT/"app/static"
-ART=ROOT/"artifacts/delivery-courier-layout"
+ART=ROOT/"artifacts/delivery-courier-card-polish"
 ART.mkdir(parents=True,exist_ok=True)
 legacy_css="\n".join(re.findall(r"<style(?:\s[^>]*)?>(.*?)</style>",(STATIC/"panel.html").read_text(encoding="utf-8"),re.S))
 
@@ -57,6 +57,17 @@ def run(browser,width,theme):
         assert host.bounding_box()["x"]>=page.locator("#osSidebar").bounding_box()["width"]-2,width
     for sel in (".od-courier-team",".od-courier-row",".od-courier-actions",".od-courier-profile",".od-courier-details",".od-courier-toolbar",".od-courier-filters"):
         assert team.locator(sel).count() == 0 or team.locator(sel).evaluate_all("es=>es.every(e=>e.scrollWidth<=e.clientWidth+2)"),(width,sel)
+    first=team.locator(".od-courier-row").first
+    assert first.locator(".od-courier-status .os-badge>.os-icon").count()==1
+    assert first.locator(".od-courier-access .os-badge>.os-icon").count()==1
+    assert first.locator(".od-courier-status .os-badge").evaluate("e=>parseFloat(getComputedStyle(e).fontSize)<=12")
+    actions=first.locator(".od-courier-actions .os-button")
+    assert actions.count()==2
+    a,b=actions.nth(0).bounding_box(),actions.nth(1).bounding_box()
+    assert abs(a["y"]-b["y"])<=2 and abs(a["height"]-b["height"])<=2,(width,a,b)
+    if width<768:
+        assert abs(a["width"]-b["width"])<=2,(width,a,b)
+        assert first.locator(".od-courier-details").evaluate("e=>parseFloat(getComputedStyle(e).borderTopWidth)===1")
     form=team.locator("form")
     search=form.locator('[name=logistics_courier_search]')
     status=form.locator('[name=logistics_courier_status]')
@@ -95,7 +106,7 @@ def run(browser,width,theme):
 with sync_playwright() as p:
     for engine in (p.chromium,p.webkit):
         browser=engine.launch(headless=True)
-        for width,theme in ((320,"light"),(390,"dark"),(768,"light"),(1440,"dark")):
+        for width,theme in ((320,"light"),(390,"dark"),(430,"light"),(768,"light"),(1440,"dark")):
             run(browser,width,theme)
             print("PASS",engine.name,width,theme,flush=True)
         browser.close()
