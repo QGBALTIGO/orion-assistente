@@ -932,7 +932,7 @@ async def test_archiving_product_preserves_stock_history_and_tenant_isolation(on
         product=initial.json()["product_id"]
         variant=initial.json()["variant_id"]
         extra={"variant":{**payload["variant"],"name":"Variação adicional","sku":"extra"},
-               "details":payload["details"],"initial_quantity":3,"idempotency_key":uuid4().hex}
+               "details":{**payload["details"],"barcode":"000124"},"initial_quantity":3,"idempotency_key":uuid4().hex}
         added=await http.post(root+f"/products/{product}/variants",json=extra)
         assert added.status_code==201,added.text
         before=(await http.get(root,params={"state":"active"})).json()["items"]
