@@ -45,8 +45,8 @@
       .sort((a,b) => a.localeCompare(b, 'pt-BR'));
     const back = button('Voltar para produtos', 'delivery-editor-back', 'os-outline', 'left');
     const save = '<button type="submit" form="osDeliveryProductForm" class="os-button">'+icon('check')+'Salvar produto</button>';
-    const section = (label, children) => '<section class="os-card os-form"><h2>' + label + '</h2>' + children + '</section>';
-    const grid = children => '<div class="os-form-grid">' + children + '</div>';
+    const section = (label, children, extra='') => '<section class="os-card os-form od-product-section '+extra+'"><h2>' + label + '</h2>' + children + '</section>';
+    const grid = children => '<div class="od-product-fields">' + children + '</div>';
     const categorySelect = selectField('Categoria','editor_category',
       [['','Selecione'],...categoriesAvailable.map(value => [value,value]),['__custom__','Nova categoria…']],item?.category||'','required');
     const newCategory = '<div data-delivery-new-category hidden>' +
@@ -58,25 +58,24 @@
         [[variant.exchange_container_id,variant.exchange_container_name||'Vasilhame atual']] : [])],
         variant?.exchange_container_id||'') + '<p class="os-help" data-delivery-container-status role="status"></p></div></fieldset>';
     const advanced = '<details class="os-card os-more-fields"><summary>Campos avançados</summary><div class="os-disclosure-body os-form">' +
-      grid(field('Variação','variant_name','text',variant?.variant_name||(addVariant?'':'Unidade'),'maxlength="120" '+(addVariant?'required':''))+
+      grid((addVariant?'':field('Variação','variant_name','text',variant?.variant_name||'Unidade','maxlength="120"'))+
       field('SKU','sku','text',variant?.sku||'','maxlength="80"')+
       field('Código de barras','barcode','text',variant?.barcode||'','pattern="[0-9]{1,32}" maxlength="32" inputmode="numeric"')+
       selectField('Tipo de preço','price_kind',prices,variant?.price_kind||'fixed'))+
       checkField('Variação ativa','variant_active',variant?.variant_active??true)+returnable+
       '<p class="os-help">Para cobrar valores diferentes, cadastre variações como Com troca e Sem troca. Vincule o vasilhame na variação com troca.</p></div></details>';
-    const modelEntry = !item ? '<div class="os-delivery-models">' +
-      selectField('Preencher com um modelo','product_model',[['','Selecione um modelo'],
+    const modelEntry = !item ? '<div class="os-delivery-models od-model-entry">' +
+      '<span class="od-model-icon">'+icon('box')+'</span>'+selectField('Usar modelo (opcional)','product_model',[['','Selecione um modelo'],
         ...models.map(([key,label])=>[key,label])],'')+'</div>' : '';
     const gallery = images.map(([key,label]) => '<button type="button" class="os-service-option" data-delivery-image="' + key +
       '" aria-pressed="false">' + picture(imagePath(key),esc,'os-delivery-preset-image') + '<span>' + esc(label) + '</span></button>').join('');
     const brand = field('Marca','brand','text',item?.brand||'','maxlength="100"');
-    const information = addVariant ? grid(categorySelect+newCategory) :
-      grid(field('Nome do produto','name','text',item?.name||'','required maxlength="160"')+categorySelect+newCategory+
-        (item?'<div class="os-wide">'+brand+'</div>':brand+modelEntry)) +
+    const information = addVariant ? grid('<div class="od-product-wide">'+field('Nome da variação','variant_name','text','','required maxlength="120"')+'</div>'+categorySelect+newCategory) :
+      modelEntry+grid('<div class="od-product-wide">'+field('Nome do produto','name','text',item?.name||'','required maxlength="160" placeholder="Ex.: Água mineral 20 L"')+'</div>'+categorySelect+newCategory+brand) +
       textField('Descrição','description',item?.description||'','maxlength="2000" rows="3"');
     const imagePanel = addVariant ? '' : '<aside class="os-delivery-editor-side">' + section('Imagem do produto',
       '<div class="os-delivery-image-preview" data-delivery-image-preview hidden></div>'+
-      '<div class="os-delivery-image-grid" role="group" aria-label="Imagens da biblioteca">'+gallery+'</div>'+
+      '<details class="od-product-image-library"><summary>Escolher imagem da biblioteca</summary><div class="os-delivery-image-grid" role="group" aria-label="Imagens da biblioteca">'+gallery+'</div></details>'+
       imageUploadField('Foto do produto','photo_url',item?.photo_url||'', 'product')) + '</aside>';
 
     host.innerHTML = title(heading,addVariant ? item.name : '',back) +
@@ -85,7 +84,7 @@
       section('Dados do produto',information)+
       section('Preços',grid(moneyField('Preço de venda','price','text',moneyInput(variant?.unit_price_cents),'data-field-max="100000000"')+
         moneyField('Custo de compra','cost','text',moneyInput(variant?.purchase_cost_cents),'data-field-max="100000000"')))+
-      section('Estoque',grid(field('Unidade','unit','text',item?.unit||'un','required maxlength="24"')+
+      section('Estoque',grid('<div class="od-product-wide">'+field('Unidade','unit','text',item?.unit||'un','required maxlength="24"')+'</div>'+
         field('Estoque mínimo','minimum','number',variant?.minimum_quantity??0,'required min="0" max="10000000" step="1"')+
         (!variant ? field('Estoque inicial','initial','number',0,'required min="0" max="10000000" step="1"') : '')))+
       section('Disponibilidade',(addVariant?'':checkField('Produto ativo','product_active',item?.product_active??true))+
@@ -93,9 +92,9 @@
         checkField('Entrega','allow_delivery',variant?.allow_delivery??true)+
         checkField('Retirada','allow_pickup',variant?.allow_pickup??true)+
         checkField('Disponível para a Loja rápida','allow_storefront',variant?.allow_storefront??false,
-          'Inclua a variação na vitrine em Loja rápida.'))+advanced+'</div>'+imagePanel+'</div>'+
+          'Inclua a variação na vitrine em Loja rápida.'),'od-product-availability')+advanced+'</div>'+imagePanel+'</div>'+
       '<div class="os-form-message" role="alert" data-delivery-fields-error></div>'+
-      '<div class="os-form-actions">'+button('Cancelar','delivery-editor-back','os-outline')+save+'</div></form>';
+      '<div class="os-form-actions od-product-save-bar">'+button('Cancelar','delivery-editor-back','os-outline')+save+'</div></form>';
     window.OrionFields.refresh(host);
     const form = host.querySelector('#osDeliveryProductForm');
     const elements = form.elements;

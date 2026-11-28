@@ -917,3 +917,56 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
             await asyncio.wait_for(server_task, timeout=10)
         finally:
             listener.close()
+
+
+async def test_archiving_product_preserves_stock_history_and_tenant_isolation(onboarding_db, monkeypatch):
+    ctx=onboarding_db
+    tenant,owner=await business(ctx,monkeypatch)
+    await complete_delivery_setup(ctx,tenant)
+    base=f"/api/v1/tenants/{tenant}/delivery"
+    root=base+"/catalog"
+    async with client(owner) as http:
+        payload=new_product()
+        initial=await http.post(root,json=payload)
+        assert initial.status_code==201,initial.text
+        product=initial.json()["product_id"]
+        variant=initial.json()["variant_id"]
+        extra={"variant":{**payload["variant"],"name":"Variação adicional","sku":"extra"},
+               "details":payload["details"],"initial_quantity":3,"idempotency_key":uuid4().hex}
+        added=await http.post(root+f"/products/{product}/variants",json=extra)
+        assert added.status_code==201,added.text
+        before=(await http.get(root,params={"state":"active"})).json()["items"]
+        assert len(before)==2
+        revision=before[0]["product_revision"]
+        path=root+f"/products/{product}/availability"
+        body={"active":False,"expected_revision":revision}
+        async with client(Actor("member",account_id=ctx.other)) as foreign:
+            assert (await foreign.patch(path,json=body)).status_code==403
+        async with ctx.migration.begin() as db:
+            await db.execute(text("INSERT INTO tenant_memberships(tenant_id,account_id,role) VALUES(:t,:a,'viewer')"),{"t":tenant,"a":ctx.other})
+            await db.execute(text("UPDATE commercial_inventory SET reserved_quantity=1 WHERE tenant_id=:t AND variant_id=:v"),{"t":tenant,"v":UUID(variant)})
+        async with client(Actor("member",account_id=ctx.other)) as viewer:
+            assert (await viewer.patch(path,json=body)).status_code==403
+        assert (await http.patch(root+f"/products/{uuid4()}/availability",json=body)).status_code==404
+        assert (await http.patch(path,json=body)).status_code==409
+        assert len((await http.get(root,params={"state":"active"})).json()["items"])==2
+        async with ctx.migration.begin() as db:
+            await db.execute(text("UPDATE commercial_inventory SET reserved_quantity=0 WHERE tenant_id=:t AND variant_id=:v"),{"t":tenant,"v":UUID(variant)})
+        history=(await http.get(root+"/history")).json()["items"]
+        archived=await http.patch(path,json=body)
+        assert archived.status_code==200,archived.text
+        assert archived.json()["active"] is False
+        assert (await http.patch(path,json=body)).status_code==409
+        assert (await http.get(root,params={"state":"active"})).json()["items"]==[]
+        assert (await http.get(root,params={"sale_mode":"counter"})).json()["items"]==[]
+        inactive=(await http.get(root,params={"state":"inactive"})).json()["items"]
+        assert len(inactive)==2 and all(not r["product_active"] and r["variant_active"] for r in inactive)
+        assert sorted(r["quantity_on_hand"] for r in inactive)==[3,5]
+        assert (await http.get(root+"/history")).json()["items"]==history
+        restored=await http.patch(path,json={"active":True,"expected_revision":archived.json()["revision"]})
+        assert restored.status_code==200,restored.text
+        assert restored.json()["active"] is True
+        assert len((await http.get(root,params={"state":"active"})).json()["items"])==2
+        async with ctx.migration.connect() as db:
+            actions=(await db.execute(text("SELECT action FROM commercial_events WHERE tenant_id=:t AND entity='product' AND entity_id=:p"),{"t":tenant,"p":UUID(product)})).scalars().all()
+            assert "archived" in actions and "restored" in actions

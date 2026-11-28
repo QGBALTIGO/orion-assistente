@@ -74,6 +74,11 @@ class ItemUpdate(ProfileModel):
     variant_revision: StrictInt = Field(ge=1)
 
 
+class ProductAvailability(ProfileModel):
+    active: StrictBool
+    expected_revision: StrictInt = Field(ge=1)
+
+
 class Adjustment(ProfileModel):
     movement: StockMovement
     quantity: StrictInt = Field(ge=0, le=MAX_QUANTITY)
@@ -317,11 +322,49 @@ async def update_item(db, tenant, access, variant_id, payload):
         raise HTTPException(404, "Produto não encontrado")
     await commerce.write_product(db, tenant, payload.product, access,
                                  product_id=product_id, expected_revision=payload.product_revision)
+    if not payload.product.active:
+        await require_unreserved_product(db, tenant, product_id)
     await commerce.write_variant(db, tenant, product_id, payload.variant, access,
                                  variant_id=variant_id, expected_revision=payload.variant_revision)
     await store_profile(db, tenant, product_id, payload.profile)
     await store_details(db, tenant, variant_id, payload.details)
     return {"product_id": product_id, "variant_id": variant_id}
+
+
+async def require_unreserved_product(db, tenant, product_id):
+    # The caller holds the product write lock, matching the sale path's
+    # product-before-inventory ordering. A failed check rolls back the edit.
+    stocks = (await db.execute(text("""
+        SELECT i.reserved_quantity FROM commercial_inventory i
+        JOIN commercial_variants v ON (v.tenant_id,v.id)=(i.tenant_id,v.variant_id)
+        WHERE v.tenant_id=:t AND v.product_id=:p
+        ORDER BY i.variant_id FOR UPDATE OF i
+    """), {"t": tenant, "p": product_id})).scalars().all()
+    if any(quantity > 0 for quantity in stocks):
+        commerce.conflict("Há unidades reservadas. Conclua ou cancele os pedidos antes de arquivar.")
+
+
+async def set_product_availability(db, tenant, access, product_id, payload):
+    """Archive/restore the complete product while retaining stock, variants and history."""
+    product = (await db.execute(text("""
+        SELECT id, active, revision FROM commercial_products
+        WHERE tenant_id=:t AND id=:p FOR UPDATE
+    """), {"t": tenant, "p": product_id})).mappings().first()
+    if product is None:
+        raise HTTPException(404, "Produto não encontrado")
+    if product["revision"] != payload.expected_revision:
+        commerce.conflict("O produto mudou. Atualize o catálogo e confira.")
+    if product["active"] == payload.active:
+        return {"product_id": product_id, "active": payload.active, "revision": product["revision"]}
+    if not payload.active:
+        await require_unreserved_product(db, tenant, product_id)
+    revision = (await db.execute(text("""
+        UPDATE commercial_products SET active=:active,revision=revision+1,updated_at=now()
+        WHERE tenant_id=:t AND id=:p RETURNING revision
+    """), {"t": tenant, "p": product_id, "active": payload.active})).scalar_one()
+    await commerce.audit(db, tenant, access, "product", product_id,
+                         "restored" if payload.active else "archived", {"revision": revision})
+    return {"product_id": product_id, "active": payload.active, "revision": revision}
 
 
 async def order_lines(db, tenant, items, mode, *, storefront=False, lock=False):

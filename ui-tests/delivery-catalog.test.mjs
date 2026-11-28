@@ -229,3 +229,50 @@ test('Delivery owner opens the connection-only WhatsApp device module, not subsc
   assert.equal(viewer.document.querySelector('#osNav [data-os-route=whatsapp-delivery]'),null);
   assert.deepEqual(owner.errors,[]);
 });
+
+
+test('inventory searches automatically and safely archives and restores a product',async t=>{
+  const row={variant_id:variant,product_id:product,name:'Água mineral',variant_name:'20 L',category:'Água',
+    product_active:true,variant_active:true,product_revision:4,variant_revision:1,
+    price_kind:'fixed',unit_price_cents:1000,mode:'tracked',valid_until:new Date(Date.now()+60000).toISOString(),
+    quantity_on_hand:10,reserved_quantity:0,minimum_quantity:1,inventory_revision:2};
+  const h=await makeSuite({initialRoute:'produtos-delivery',permissions:preview,configureWindow:w=>{w.eval(editorSource);w.eval(moduleSource);},
+    respond:(url,method,data)=>{
+      if(!url.includes('/delivery/catalog'))return defaultResponse(url);
+      if(method==='PATCH'){
+        assert.equal(data.expected_revision,row.product_revision);
+        row.product_active=data.active;row.product_revision++;
+        return {product_id:product,active:row.product_active,revision:row.product_revision};
+      }
+      const p=new URL(url,'https://orion.test').searchParams;
+      const match=p.get('state')==='all'||(p.get('state')==='active')===row.product_active;
+      const name=row.name.toLowerCase().includes((p.get('search')||'').toLowerCase());
+      return {items:match&&name?[{...row}]:[],categories:['Água'],offset:0,limit:25,has_more:false};
+    }});
+  t.after(()=>h.close());await flush();
+  const form=h.document.querySelector('#osDeliveryFilters');
+  assert.equal(form.elements.state.value,'active');
+  h.fill('#osDeliveryFilters [name=search]','Inexistente');
+  await new Promise(r=>setTimeout(r,350));await flush();
+  assert.match(h.document.querySelector('#osDeliveryResults').textContent,/Nenhum produto/);
+  h.fill('#osDeliveryFilters [name=search]','Água');
+  await new Promise(r=>setTimeout(r,350));await flush();
+  assert.ok(h.document.querySelector('.os-delivery-product-card'));
+  h.document.querySelector('.od-product-more').open=true;
+  h.click('[data-os-action=delivery-archive]');
+  assert.match(h.document.querySelector('#osDialog').textContent,/histórico de movimentações serão preservados/);
+  h.document.querySelector('#osDialog button[type=submit]').click();await flush();
+  assert.equal(row.product_active,false);
+  assert.match(h.document.querySelector('#osDeliveryResults').textContent,/Nenhum produto/);
+  const current=h.document.querySelector('#osDeliveryFilters');
+  current.querySelector('details').open=true;current.elements.state.value='inactive';
+  current.querySelector('button[type=submit]').click();await flush();
+  assert.match(h.document.querySelector('#osDeliveryResults').textContent,/Inativo/);
+  h.document.querySelector('.od-product-more').open=true;
+  h.click('[data-os-action=delivery-archive]');
+  assert.match(h.document.querySelector('#osDialog').textContent,/Reativar produto/);
+  h.document.querySelector('#osDialog button[type=submit]').click();await flush();
+  assert.equal(row.product_active,true);
+  assert.equal(h.calls.filter(x=>x.method==='PATCH').length,2);
+  assert.deepEqual(h.errors,[]);
+});

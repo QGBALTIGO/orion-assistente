@@ -157,6 +157,12 @@ async def edit_item(tenant_id: UUID, variant_id: UUID, payload: catalog.ItemUpda
     return await run(actor, tenant_id, catalog.update_item, variant_id, payload, write=True)
 
 
+@router.patch("/catalog/products/{product_id}/availability")
+async def product_availability(tenant_id: UUID, product_id: UUID, payload: catalog.ProductAvailability,
+                               actor: Actor = Depends(authenticate)):
+    return await run(actor, tenant_id, catalog.set_product_availability, product_id, payload, write=True)
+
+
 @router.post("/catalog/variants/{variant_id}/adjustments")
 async def adjust_stock(tenant_id: UUID, variant_id: UUID, payload: catalog.Adjustment, actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, catalog.adjust, variant_id, payload, write=True)
