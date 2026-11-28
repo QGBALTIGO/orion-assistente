@@ -48,6 +48,6 @@ try:
             target.write_bytes(desired)
     (stage/"Dockerfile").write_text(f"FROM {base}\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision=\"{os.environ['GITHUB_SHA']}\"\n",encoding="utf-8")
     run("docker","build","--platform","linux/amd64","-t",image,str(stage))
-    run("docker","run","--rm","--network","none","--entrypoint","python",image,"-B","-c","from app.main import app; assert any(r.path.endswith('/crm/customers') and 'POST' in r.methods for r in app.routes); from pathlib import Path; assert Path('/srv/app/app/static/orion-delivery-crm.js').is_file()")
+    run("docker","run","--rm","--network","none","--entrypoint","python",image,"-B","-c","from app.main import app; from app.delivery_api import router; assert any(getattr(r,'path','').endswith('/crm/customers') and 'POST' in (getattr(r,'methods',None) or ()) for r in router.routes); from pathlib import Path; assert Path('/srv/app/app/static/orion-delivery-crm.js').is_file()")
 finally:
     run("docker","rm",cid)
