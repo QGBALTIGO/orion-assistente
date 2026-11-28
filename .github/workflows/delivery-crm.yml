@@ -1,7 +1,7 @@
 name: Orion - CRM Delivery
 on:
-  push:
-    branches: [codex/delivery-crm-20261128]
+  pull_request:
+    branches: [codex/delivery-inventory-polish-20261128]
   workflow_dispatch:
 
 permissions:
@@ -9,6 +9,7 @@ permissions:
   packages: write
 jobs:
   qualify:
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/delivery-crm-20261128'
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     services:
