@@ -1,0 +1,61 @@
+name: Orion - Padronização global de ícones expansíveis
+on:
+  push:
+    branches: [codex/orion-disclosure-svg-20261128]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Conciliar os arquivos com a imagem real de produção
+        run: python scripts/package_orion_disclosure_svg.py prepare
+      - name: Preparar navegadores e dependências
+        run: |
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+      - name: Regressão de componentes Orion
+        run: |
+          node --test --test-reporter=spec ui-tests/disclosure-design.test.mjs ui-tests/orion-focus-modality.test.mjs ui-tests/delivery-dashboard-v2.test.mjs ui-tests/delivery-order-containers.test.mjs ui-tests/dental-clinic.test.mjs ui-tests/subscription-devices.test.mjs ui-tests/subscription-chatbot.test.mjs ui-tests/orion-plans.test.mjs
+      - name: SVG em Chromium e WebKit
+        run: python tests/e2e/browser_global_disclosure_svg.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orion-disclosure-svg-browser
+          path: artifacts/disclosure-svg/*.png
+      - name: Empacotar os arquivos testados sobre produção
+        env:
+          IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:disclosure-svg-${{ github.sha }}
+        run: python scripts/package_orion_disclosure_svg.py "$IMAGE" "$GITHUB_SHA"
+      - name: Publicar imagem homologada sem atualizar o Railway
+        env:
+          IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:disclosure-svg-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee disclosure-svg-image.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orion-disclosure-svg-image
+          path: disclosure-svg-image.txt

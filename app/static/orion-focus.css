@@ -40,3 +40,107 @@ html[data-orion-input="pointer"] .stars input:focus-visible + span {
   outline: none !important;
   outline-offset: 0 !important;
 }
+
+/* Shared disclosure policy, including dynamically rendered summaries.
+ * Keep native <details>/<summary> keyboard and screen-reader semantics;
+ * suppress only the browser's painted triangle, not real media play icons.
+ * Existing inline SVG affordances and menu buttons opt out of the fallback.
+ */
+:root {
+  --orion-disclosure-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --orion-disclosure-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");
+  --orion-disclosure-minus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+  --orion-disclosure-more: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='5' cy='12' r='1.8'/%3E%3Ccircle cx='12' cy='12' r='1.8'/%3E%3Ccircle cx='19' cy='12' r='1.8'/%3E%3C/svg%3E");
+}
+details > summary { list-style: none !important; }
+details > summary::marker { content: "" !important; }
+details > summary::-webkit-details-marker { display: none !important; }
+
+:where(details:not(:is(.os-more-fields,.os-ai-sources,.workspace-details,.os-dental-sales-period,.os-automation-rule,.os-site-request,.os-client-more,.os-client-history,.os-compact-disclosure,.os-device-menu,.device-menu,.os-device-setting-section,.os-chatbot-filter-advanced,.os-chatbot-card-details,.os-delivery-dashboard-values,.odd-hour-values,.os-delivery-period-comparison,.od-advanced,.os-central-filters,.os-central-quick-reply,.os-inbox-more,.os-inbox-appointments,[name="orion-faq"]))) > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+:where(details:not(:is(.os-more-fields,.os-ai-sources,.workspace-details,.os-dental-sales-period,.os-automation-rule,.os-site-request,.os-client-more,.os-client-history,.os-compact-disclosure,.os-device-menu,.device-menu,.os-device-setting-section,.os-chatbot-filter-advanced,.os-chatbot-card-details,.os-delivery-dashboard-values,.odd-hour-values,.os-delivery-period-comparison,.od-advanced,.os-central-filters,.os-central-quick-reply,.os-inbox-more,.os-inbox-appointments,[name="orion-faq"]))) > summary > :where(span, strong, small, div) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:where(details:not(:is(.os-more-fields,.os-ai-sources,.workspace-details,.os-dental-sales-period,.os-automation-rule,.os-site-request,.os-client-more,.os-client-history,.os-compact-disclosure,.os-device-menu,.device-menu,.os-device-setting-section,.os-chatbot-filter-advanced,.os-chatbot-card-details,.os-delivery-dashboard-values,.odd-hour-values,.os-delivery-period-comparison,.od-advanced,.os-central-filters,.os-central-quick-reply,.os-inbox-more,.os-inbox-appointments,[name="orion-faq"]))) > summary::after,
+.os-more-fields>summary::after,
+.os-ai-sources>summary::after,
+.os-dental-sales-period>summary::after,
+#appView .orion-workspace .workspace-details>summary::after {
+  content: "";
+  display: block;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  margin: 0;
+  margin-inline-start: auto;
+  border: 0;
+  background-color: var(--os-muted, var(--muted, currentColor));
+  -webkit-mask: var(--orion-disclosure-chevron) center / contain no-repeat;
+  mask: var(--orion-disclosure-chevron) center / contain no-repeat;
+  transform: rotate(0deg);
+  transition: transform .18s ease;
+  pointer-events: none;
+}
+:where(details[open]:not(:is(.os-more-fields,.os-ai-sources,.workspace-details,.os-dental-sales-period,.os-automation-rule,.os-site-request,.os-client-more,.os-client-history,.os-compact-disclosure,.os-device-menu,.device-menu,.os-device-setting-section,.os-chatbot-filter-advanced,.os-chatbot-card-details,.os-delivery-dashboard-values,.odd-hour-values,.os-delivery-period-comparison,.od-advanced,.os-central-filters,.os-central-quick-reply,.os-inbox-more,.os-inbox-appointments,[name="orion-faq"]))) > summary::after,
+.os-more-fields[open]>summary::after,
+.os-ai-sources[open]>summary::after,
+.os-dental-sales-period[open]>summary::after,
+#appView .orion-workspace .workspace-details[open]>summary::after {
+  transform: rotate(180deg);
+  margin: 0;
+  margin-inline-start: auto;
+}
+.os-stock-create>summary::after {
+  -webkit-mask-image: var(--orion-disclosure-plus);
+  mask-image: var(--orion-disclosure-plus);
+}
+.os-stock-create[open]>summary::after {
+  -webkit-mask-image: var(--orion-disclosure-minus);
+  mask-image: var(--orion-disclosure-minus);
+  transform: none;
+}
+.os-delivery-extra-actions:not([open])>summary::after {
+  -webkit-mask-image: var(--orion-disclosure-more);
+  mask-image: var(--orion-disclosure-more);
+}
+/* These two compact controls use plus/minus instead of a second chevron. */
+.os-central-filters>summary::before,.os-central-quick-reply>summary::before {
+  content: "";
+  display: block;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--orion-disclosure-plus) center / contain no-repeat;
+  mask: var(--orion-disclosure-plus) center / contain no-repeat;
+}
+.os-central-filters[open]>summary::before,.os-central-quick-reply[open]>summary::before {
+  content: "";
+  -webkit-mask-image: var(--orion-disclosure-minus);
+  mask-image: var(--orion-disclosure-minus);
+}
+:where(details > summary):focus-visible {
+  outline: 2px solid var(--os-primary, var(--accent, currentColor));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+@media (prefers-reduced-motion: reduce) {
+  details > summary::after { transition: none !important; }
+}
+@media (forced-colors: active) {
+  details > summary::after,
+  .os-central-filters>summary::before,
+  .os-central-quick-reply>summary::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
