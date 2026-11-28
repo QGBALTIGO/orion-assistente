@@ -15,11 +15,11 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: barber_saas
+          POSTGRES_DB: barber_saas_e2e
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: ci-postgres-only
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres -d barber_saas" --health-interval 5s --health-timeout 3s --health-retries 20
+        options: --health-cmd "pg_isready -U postgres -d barber_saas_e2e" --health-interval 5s --health-timeout 3s --health-retries 20
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
@@ -29,9 +29,9 @@ jobs:
       WORKER_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:296ebe2d30b8f4552c9c8017f21bf66fc92db946168d590ac4f69e57a5ea7966
       API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:courier-invite-api-${{ github.sha }}
       WORKER_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:courier-invite-worker-${{ github.sha }}
-      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas
-      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/barber_saas
-      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/barber_saas
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas_e2e
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/barber_saas_e2e
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/barber_saas_e2e
       REDIS_URL: redis://127.0.0.1:6379/15
       SUPPORT_API_TOKEN: synthetic-courier-invite-test-token-never-use-in-production
       REQUIRE_POSTGRES_TESTS: '1'
@@ -60,8 +60,8 @@ jobs:
           PGPASSWORD: ci-postgres-only
         run: |
           set -euo pipefail
-          psql -h 127.0.0.1 -U postgres -d barber_saas -v ON_ERROR_STOP=1 \
-            -v db_name=barber_saas -v runtime_password=ci-runtime-only -v migrator_password=ci-migrator-only -v support_password=ci-support-only \
+          psql -h 127.0.0.1 -U postgres -d barber_saas_e2e -v ON_ERROR_STOP=1 \
+            -v db_name=barber_saas_e2e -v runtime_password=ci-runtime-only -v migrator_password=ci-migrator-only -v support_password=ci-support-only \
             -f infra/postgres/init/001-roles.sql
           docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$API_IMAGE" -m alembic upgrade 0118_delivery_route_batches
           docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$API_IMAGE" -m alembic upgrade 0119_delivery_invite_email
