@@ -981,7 +981,7 @@
   function renderRoute(options={}){
     const f=state.filters,can=writable();$('appView').classList.toggle('os-tablet-mode',state.route==='agenda'&&f.agendaTablet);clearInterval(state.clockTimer);
     const readOnly=tenant()&&!can?'<div class="os-notice os-readonly">'+icon('lock')+'<p>Seu acesso a esta empresa é somente para consulta.</p></div>':'';
-    if(deliveryPreview()&&state.route==='clientes'&&!['active','inactive','birthday'].includes(f.customerStatus)){f.customerStatus='active';f.customerOffset=0;}
+    if(deliveryPreview()&&state.route==='clientes'&&!['active','inactive','all'].includes(f.customerStatus)){f.customerStatus='active';f.customerOffset=0;}
     let html='';
     if(state.route===deliveryCatalogRoute)html='<div id="osPageBody">'+loading('Carregando o catálogo…')+'</div>';
     if(state.route===deliveryDashboardRoute)html='<div id="osPageBody">'+loading('Carregando o dashboard…')+'</div>';
@@ -1026,7 +1026,8 @@
     if(state.route==='dashboard'){html=subscriptionWorkspace()?'<div id="osPageBody"><section id="osSubscriptionDashboard">'+(window.OrionSubscriptionDashboard?.placeholder?.()||loading('Preparando seu painel…'))+'</section></div>':'<div id="osPageBody">'+loading('Carregando o resumo do seu negócio…')+'</div>';}
     if(state.route==='perfil'&&appLayoutEnabled())html='<div id="osPageBody">'+appProfileView()+'</div>';
     if(state.route==='agenda')html=agendaFrame(readOnly);
-    if(state.route==='clientes')html='<div class="os-title-row os-client-heading'+(deliveryPreview()?' os-delivery-title':'')+'"><div>'+
+    if(state.route==='clientes'&&deliveryPreview()&&window.OrionDeliveryCRM)html=window.OrionDeliveryCRM.shell({...deliveryCrmView(),filters:f,readOnly});
+    else if(state.route==='clientes')html='<div class="os-title-row os-client-heading'+(deliveryPreview()?' os-delivery-title':'')+'"><div>'+
       (deliveryPreview()?'<span class="os-delivery-kicker">'+icon('users')+' Clientes e CRM</span>':'')+'<h1>'+esc(routeLabel('clientes'))+'</h1><p id="osCustomersCount">'+(dedicatedPatients()?'Carregando contatos…':dentalWorkspace()?'Carregando pacientes…':'Carregando clientes…')+'</p></div><div class="os-actions">'+button(dedicatedPatients()?'Novo contato':dentalWorkspace()?'Novo paciente':!deliveryPreview()&&f.customerStatus==='fixed'?'Novo fixo':'Novo cliente',!deliveryPreview()&&!dentalWorkspace()&&f.customerStatus==='fixed'?'new-fixed-client':'new-customer','','plus',can?'':'disabled')+'</div></div>'+readOnly+'<div class="os-search os-client-search">'+icon('search')+'<input id="osCustomerSearch" type="search" placeholder="Buscar por nome ou telefone..." aria-label="Buscar clientes por nome, telefone ou e-mail" value="'+esc(f.customerQuery)+'"></div><div class="os-client-filters"><div class="os-pill-tabs" role="tablist" aria-label="Situação dos clientes">'+(dentalWorkspace()||deliveryPreview()?[['active','Ativos'],['inactive','Inativos']]:[['active','Ativos'],['fixed','Fixos'],['at_risk','Em risco']]).map(([v,label])=>'<button type="button" class="os-pill-tab" role="tab" aria-selected="'+(f.customerStatus===v)+'" data-os-customer-status="'+v+'">'+label+'</button>').join('')+'</div>'+(dentalWorkspace()?'':button('Aniversariantes','customer-birthdays',f.customerStatus==='birthday'?'':'os-outline','gift','aria-pressed="'+(f.customerStatus==='birthday')+'"'))+'<button class="os-icon-button" type="button" data-os-action="export-customers" title="Exportar clientes em CSV" aria-label="Exportar clientes em CSV">'+icon('download')+'</button></div>'+(f.customerStatus==='at_risk'?'<div class="os-client-risk"><span>Sem retornar há mais de</span>'+[30,60,90].map(n=>'<button class="os-button os-small '+(f.customerRisk===n?'':'os-outline')+'" type="button" data-os-customer-risk="'+n+'">'+n+' dias</button>').join('')+'</div>':f.customerStatus==='birthday'?'<p class="os-help" style="margin-bottom:16px">Aniversariantes desta semana, de domingo a sábado.</p>':'')+'<div id="osPageBody">'+loading('Carregando clientes…')+'</div>';
     if(state.route==='servicos')html=title(routeLabel('servicos'),dentalWorkspace()?'Cadastre os procedimentos oferecidos pela clínica, com duração e valores.':'Cadastre, ative e organize os serviços oferecidos pela sua empresa.')+readOnly+'<div id="osPageBody">'+loading('Carregando serviços…')+'</div>';
     if(state.route==='funcionarios'){
@@ -2307,7 +2308,12 @@
   async function loadCustomers(c=context()){
     if(!current(c))return;
     const f=state.filters,read=state.customerRead=(state.customerRead||0)+1;
-    if(deliveryPreview()&&!['active','inactive','birthday'].includes(f.customerStatus)){f.customerStatus='active';f.customerOffset=0;}
+    if(deliveryPreview()){
+      if(!['active','inactive','all'].includes(f.customerStatus)){f.customerStatus='active';f.customerOffset=0;}
+      const data=await request(apiPath('/delivery/crm/customers?'+query({q:f.customerQuery,status:f.customerStatus,limit:50,offset:f.customerOffset})));
+      if(!current(c)||read!==state.customerRead)return;
+      state.data.customers=data;state.data.activeCustomers=number(data.active_total);renderCustomers(data);return;
+    }
     if(f.customerStatus==='fixed'&&!dentalWorkspace()&&!deliveryPreview()){
       const [data,active]=await Promise.all([
         request(apiPath('/appointments/series?limit=200')),
@@ -2352,6 +2358,10 @@
   }
 
   function renderCustomers(data){
+    if(deliveryPreview()&&window.OrionDeliveryCRM){
+      const count=$('osCustomersCount');if(count)count.textContent=number(data.active_total)+' '+(number(data.active_total)===1?'cliente ativo':'clientes ativos');
+      bodyHTML(window.OrionDeliveryCRM.renderList({...deliveryCrmView(),records:data,filters:state.filters}));return;
+    }
     if(state.filters.customerStatus==='fixed'&&!dentalWorkspace()&&!deliveryPreview()){renderFixedCustomers(data);return;}
     const list=rows(data),f=state.filters,count=$('osCustomersCount');if(count)count.textContent=state.data.activeCustomers+' '+(dedicatedPatients()?(state.data.activeCustomers===1?'contato ativo':'contatos ativos'):dentalWorkspace()?(state.data.activeCustomers===1?'paciente ativo':'pacientes ativos'):(state.data.activeCustomers===1?'ativo':'ativos'));
     if(!list.length){const message=dedicatedPatients()?(f.customerQuery?'Nenhum contato encontrado.':'Nenhum contato nesta lista.'):dentalWorkspace()?(f.customerQuery?'Nenhum paciente encontrado.':f.customerStatus==='inactive'?'Nenhum paciente inativo.':'Nenhum paciente cadastrado. Cadastre o primeiro!'):f.customerQuery?'Nenhum cliente encontrado.':f.customerStatus==='at_risk'?'Nenhum cliente em risco neste período.':f.customerStatus==='inactive'?'Nenhum cliente inativo.':f.customerStatus==='birthday'?'Nenhum aniversariante nesta semana.':'Nenhum cliente ainda. Cadastre o primeiro!';bodyHTML('<div class="os-client-empty">'+esc(message)+'</div>');return;}
@@ -4064,7 +4074,18 @@
     });
     void read();
   }
+  function deliveryCrmView(){
+    const c=context();
+    return {...deliveryView(c),managementCall:(path,method,data)=>request(mgmt(path),method,data),
+      ui:{...deliveryView(c).ui,displayName:customerDisplayName,avatar:customerAvatar,whatsapp:customerWhatsappLink,phoneValue:customerPhoneValue},
+      openEditor:(heading,content,submit,message,{label='Salvar',bind}={})=>{
+        if(showDialog('delivery-editor',heading,dialogForm('delivery-editor',content,label),{deliveryCRM:true,deliverySubmit:submit,deliveryMessage:message}))bind?.($('osDialog'));
+      },
+      openProfile:(heading,content,bind)=>{if(showDialog('delivery-details',heading,content,{deliveryCRM:true},true))bind($('osDialog'));}
+    };
+  }
   function showCustomer(record=null){
+    if(deliveryPreview()&&window.OrionDeliveryCRM){const view=deliveryCrmView();if(record)window.OrionDeliveryCRM.profile(view,record);else if(writable())window.OrionDeliveryCRM.edit(view);return;}
     const c=record||{};
     const hasExtra=!!(record&&(c.email||c.birth_date||c.birth_day||c.neighborhood||c.city));
     const expandExtra=dentalWorkspace()||hasExtra;
@@ -5526,7 +5547,7 @@
     const d=state.dialog,f=getValues(form);if(!['site','business-preferences','receipt-settings','automations','loyalty-inline','loyalty-ideas','ai-campaign','ai-consultant'].includes(kind)&&(!d||d.epoch!==state.epoch||d.tenantId!==state.tenantId))return;
     try{
       if(kind==='delivery-editor'){
-        if(!deliveryPreview()||!deliveryRoutes.includes(state.route)||d.type!==kind)return;
+        if(!deliveryPreview()||(!deliveryRoutes.includes(state.route)&&!(state.route==='clientes'&&d.deliveryCRM))||d.type!==kind)return;
         await saveForm(form,()=>d.deliverySubmit(form,f,payload=>requestKey(form,payload)),d.deliveryMessage);
         return;
       }

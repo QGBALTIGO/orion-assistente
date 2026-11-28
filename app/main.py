@@ -317,6 +317,7 @@ async def panel_asset(asset: str) -> FileResponse:
                "orion-professional.css": "text/css", "orion-professional.js": "text/javascript",
                "orion-onboarding.css": "text/css", "orion-onboarding.js": "text/javascript",
                "orion-delivery-catalog.js": "text/javascript", "orion-delivery-orders.js": "text/javascript",
+               "orion-delivery-crm.js": "text/javascript",
                "orion-delivery-dashboard.js": "text/javascript", "orion-delivery-dashboard.css": "text/css",
                "orion-delivery-editor.js": "text/javascript", "orion-delivery-editor.css": "text/css",
                "orion-delivery-driver.js": "text/javascript", "orion-delivery-driver.css": "text/css",

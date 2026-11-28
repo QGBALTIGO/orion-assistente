@@ -200,6 +200,20 @@ async def delivery_credit(tenant_id: UUID, search: str = Query(default="", max_l
     return await run(actor, tenant_id, orders.list_credit, search=search, status=status, offset=offset)
 
 
+@router.get("/crm/customers")
+async def crm_customers(tenant_id: UUID, q: str = Query(default="", max_length=120),
+                        status: Literal["active","inactive","all"] = "active",
+                        limit: int = Query(default=50, ge=1, le=50), offset: int = Query(default=0, ge=0, le=100_000),
+                        actor: Actor = Depends(authenticate)):
+    return await run(actor, tenant_id, delivery_crm.list_customers, q=q, status=status, limit=limit, offset=offset)
+
+
+@router.post("/crm/customers", status_code=201)
+async def crm_enroll_customer(tenant_id: UUID, payload: delivery_crm.CustomerEnrollment,
+                              actor: Actor = Depends(authenticate)):
+    return await run(actor, tenant_id, delivery_crm.enroll_customer, payload, write=True, response_status=201)
+
+
 @router.get("/order-customers")
 async def order_customers(tenant_id: UUID, search: str = Query(max_length=120), actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, orders.lookup_customers, search=search)

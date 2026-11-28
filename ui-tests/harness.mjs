@@ -26,6 +26,7 @@ export function defaultResponse(path) {
   if(path.includes('/subscription-whatsapp/scheduled-messages?'))return {items:[],counts:{active:0,attention:0}};
   if(path.includes('/subscription-whatsapp/campaigns?'))return {items:[],total:0};
   if (path.includes('/management/dashboard')) return { summary: { appointments: 0, completed: 0, customers: 0 } };
+  if (path.includes('/delivery/crm/customers')) return { items: [], total: 0, active_total: 0, limit: 50, offset: 0 };
   if (path.includes('/management/customers')) return { items: [], total: 0 };
   if (path.endsWith('/ai/status')) return { enabled: true, configured: true, remaining_today: 10, daily_limit: 10 };
   if (path.endsWith('/ai/history')) return { items: [] };
@@ -56,6 +57,7 @@ export async function makeSuite({ initialRoute = 'clientes', role = 'owner', res
   window.OrionFields.bind(window.document);
   window.eval(await readFile(new URL('../app/static/orion-appointment-communications.js',import.meta.url),'utf8'));
   window.eval(await readFile(new URL('../app/static/orion-subscription-dashboard.js', import.meta.url), 'utf8'));
+  window.eval(await readFile(new URL('../app/static/orion-delivery-crm.js', import.meta.url), 'utf8'));
   window.eval(await readFile(sourceURL, 'utf8'));
   window.OrionSuite.mount(bridge);
   const document = window.document;

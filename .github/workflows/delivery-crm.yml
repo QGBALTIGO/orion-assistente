@@ -1,0 +1,101 @@
+name: Orion - CRM Delivery
+on:
+  push:
+    branches: [codex/delivery-crm-20261128]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: barber_saas_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-postgres-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -d barber_saas_e2e" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:90bea6939dd9113137860ddafd77acfbc81ff87e3eded3f73d0aa61d82ac2cfe
+      BEFORE: 3afa8b1c069bcbafe498a3e446bd2d673a7f303e
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-crm-${{ github.sha }}
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas_e2e
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/barber_saas_e2e
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/barber_saas_e2e
+      REDIS_URL: redis://127.0.0.1:6379/15
+      SUPPORT_API_TOKEN: synthetic-courier-invite-test-token-never-use-in-production
+      REQUIRE_POSTGRES_TESTS: '1'
+      PANEL_EMAIL_ENABLED: '0'
+      PANEL_EMAIL_LIVE_SEND: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Empacotar somente os arquivos revisados
+        run: python scripts/package_delivery_crm_release.py
+      - name: Banco descartável e migração incremental sem tocar produção
+        env:
+          PGPASSWORD: ci-postgres-only
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -d barber_saas_e2e -v ON_ERROR_STOP=1 \
+            -v db_name=barber_saas_e2e -v runtime_password=ci-runtime-only -v migrator_password=ci-migrator-only -v support_password=ci-support-only \
+            -f infra/postgres/init/001-roles.sql
+          docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$IMAGE" -m alembic upgrade 0118_delivery_route_batches
+          docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$IMAGE" -m alembic upgrade 0119_delivery_invite_email
+          docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$IMAGE" -c 'import os; from scripts.backup_and_migrate_delivery import approved_chain,delivery_schema_ready,require_existing_contracts; raw=os.environ["MIGRATION_DATABASE_URL"]; assert approved_chain()[-1]=="0119_delivery_invite_email"; require_existing_contracts(raw); assert delivery_schema_ready(raw,approved_chain()[1:])'
+      - name: Testar CRM, endereços, permissões e pedidos em PostgreSQL
+        run: |
+          set -euo pipefail
+          docker run --rm --network host \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL -e SUPPORT_API_TOKEN -e REQUIRE_POSTGRES_TESTS \
+            -e PANEL_EMAIL_ENABLED -e PANEL_EMAIL_LIVE_SEND \
+            -v "$GITHUB_WORKSPACE/tests:/srv/app/tests:ro" --entrypoint python "$IMAGE" -m pytest -q -ra -o cache_dir=/tmp/orion-pytest \
+            tests/integration/test_delivery_catalog_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_order_containers_postgres.py -k 'not test_catalog_in_real_panel_at_required_widths'
+      - name: Regressão de interface e navegadores
+        run: |
+          set -euo pipefail
+          cid="$(docker create "$IMAGE")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/srv/app/app/static/." app/static/
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-*.test.mjs ui-tests/disclosure-design.test.mjs ui-tests/orion-focus-modality.test.mjs
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python tests/e2e/browser_delivery_crm.py
+      - name: Publicar imagem homologada
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee crm-image.txt
+          cat crm-image.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crm-qualification
+          path: |
+            crm-image.txt
+            artifacts/delivery-crm/*.png

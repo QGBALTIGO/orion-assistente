@@ -133,6 +133,14 @@ async def test_pickup_payment_and_stock_are_recorded_exactly_once(onboarding_db,
         assert customer_profile["summary"]["average_ticket_cents"] == 2500
         assert customer_profile["summary"]["average_interval_days"] is None
         assert customer_profile["items"][0]["id"] == order["id"]
+        assert customer_profile["items"][0]["products"][0]["quantity"] == 2
+        directory = await http.get(root + "/crm/customers", params={"q":"Cliente","status":"active"})
+        assert directory.status_code == 200, directory.text
+        commercial_record, = directory.json()["items"]
+        assert commercial_record["id"] == str(customer)
+        assert commercial_record["completed"] == 1
+        assert commercial_record["last_purchase_at"] is not None
+        assert commercial_record["open_orders"] == 0
         assert customer_profile["favorites"][0]["quantity"] == 2
         assert (await http.get(root + f"/order-customers/{outsider_customer}/profile")).status_code == 404
         assert [event["action"] for event in detail["history"]] == ["confirmed","fulfilled"]
@@ -441,3 +449,55 @@ async def test_full_return_restores_stock_and_reverses_financial_effect(onboardi
         assert finances["expense"]["id"] == UUID(reversed_order.json()["return_financial_entry_id"])
     else:
         assert set(finances) == {"income"} and finances["income"]["status"] == "cancelled"
+
+
+async def test_crm_enrollment_is_atomic_idempotent_and_addresses_are_reusable(onboarding_db, monkeypatch):
+    ctx = onboarding_db
+    tenant, actor = await business(ctx, monkeypatch)
+    await complete_delivery_setup(ctx, tenant)
+    root = f"/api/v1/tenants/{tenant}/delivery"
+    path = root + "/crm/customers"
+    address_id = str(uuid4())
+    address = {"postal_code":"79002000","street":"Rua de homologação","number":"42",
+               "neighborhood":"Centro","city":"Campo Grande","state":"MS","complement":"Portaria"}
+    payload = {"name":"Cliente da entrega", "phone":"67999990012", "notes":"Prefere água; entregar na portaria.",
+               "email":"synthetic@example.invalid","idempotency_key":uuid4().hex,
+               "delivery_address":{"id":address_id,"label":"Casa","address":address}}
+    async with client(actor) as http:
+        assert (await http.post(path,json={**payload,"phone":None,"idempotency_key":uuid4().hex})).status_code == 422
+        one,two = await asyncio.gather(http.post(path,json=payload),http.post(path,json=payload))
+        assert one.status_code == two.status_code == 201,(one.text,two.text)
+        assert one.json() == two.json()
+        identity = one.json()["id"]
+        assert one.json()["address_id"] == address_id
+        assert (await http.post(path,json={**payload,"name":"Nome diferente"})).status_code == 409
+        assert (await http.post(path,json={**payload,"idempotency_key":uuid4().hex})).status_code == 409
+        directory = (await http.get(path,params={"q":"99990012","status":"active"})).json()
+        row, = directory["items"]
+        assert row["id"] == identity and row["phone"] == "+5567999990012"
+        assert row["address_count"] == 1 and row["address_label"] == "Casa"
+        assert row["address_neighborhood"] == "Centro" and row["address_city"] == "Campo Grande"
+        assert row["notes"] == payload["notes"] and row["completed"] == 0
+        assert directory["active_total"] == 1
+        book = root+f"/order-customers/{identity}/addresses"
+        saved, = (await http.get(book)).json()["items"]
+        assert saved["id"] == address_id and saved["address"]["number"] == "42"
+        assert saved["address"]["complement"] == "Portaria"
+        profile = (await http.get(root+f"/order-customers/{identity}/profile")).json()
+        assert profile["addresses"] == [saved] and profile["address_labels"] == ["Casa"]
+        assert profile["items"] == []
+        assert (await http.put(book+"/"+address_id,json={"label":"Casa","address":{**address,"number":"43"},"expected_revision":1})).status_code == 200
+        after = (await http.get(root+f"/order-customers/{identity}/profile")).json()
+        assert after["addresses"][0]["address"]["number"] == "43"
+        walkin = await http.post(path,json={"name":"Cliente balcão","idempotency_key":uuid4().hex})
+        assert walkin.status_code == 201,walkin.text
+        assert walkin.json()["address_id"] is None
+        assert (await http.get(path,params={"status":"active"})).json()["total"] == 2
+        async with client(Actor("member",account_id=ctx.other)) as outsider:
+            assert (await outsider.get(path)).status_code == 403
+            assert (await outsider.post(path,json={**payload,"idempotency_key":uuid4().hex})).status_code == 403
+        async with ctx.migration.begin() as db:
+            await db.execute(text("INSERT INTO tenant_memberships(tenant_id,account_id,role) VALUES(:t,:a,'viewer')"),{"t":tenant,"a":ctx.other})
+        async with client(Actor("member",account_id=ctx.other)) as viewer:
+            assert (await viewer.get(path)).status_code == 200
+            assert (await viewer.post(path,json={**payload,"idempotency_key":uuid4().hex})).status_code == 403
