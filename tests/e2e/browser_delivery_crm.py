@@ -29,8 +29,8 @@ def run(browser,width,theme):
       const effective_plan={code:'none',name:'Sem acesso ativo',source:'none',status:'inactive',active:false,valid_until:null,version:1,revision:'synthetic-none',features,permissions:Object.fromEntries(features.map(f=>[f,true])),limits:{max_professionals:0,active_professionals:0,excess_professionals:0},manual_assignment:null,commercial_subscription:null,trial:null,platform_workspace:false,delivery_catalog_preview:true};
       const addr={id:aid,label:'Casa',revision:1,address:{postal_code:'79002000',street:'Rua de homologação',number:'42',neighborhood:'Centro',city:'Campo Grande',state:'MS',complement:'Portaria',no_number:false}};
       const rows=[{id,name:'Cliente com nome completo de avaliação',phone:'+5567999990012',active:true,version:1,notes:'Entregar na portaria.',completed:2,address_count:1,address_neighborhood:'Centro',address_city:'Campo Grande',last_purchase_at:'2026-11-27T12:00:00Z'}];
-      window.qa=[];
-      window.OrionSuite.mount({user:{role:'member',name:'Synthetic',email:'synthetic@example.invalid'},tenants:[{id:tenant,name:'Empresa A',slug:'empresa-a',timezone:'America/Sao_Paulo',role:'owner'}],tenantId:tenant,initialRoute:'clientes',openLegacy(){},onRouteChange(){},
+      window.qa=[];window.qaExports=[];
+      window.OrionSuite.mount({user:{role:'member',name:'Synthetic',email:'synthetic@example.invalid'},tenants:[{id:tenant,name:'Empresa A',slug:'empresa-a',timezone:'America/Sao_Paulo',role:'owner'}],tenantId:tenant,initialRoute:'clientes',openLegacy(){},onRouteChange(){},exportRequest:async(path,name)=>{window.qaExports.push({path,name});},
       async request(path,method='GET',data){
         if(path.endsWith('/management/permissions'))return {effective_plan};
         window.qa.push({path,method,data});
@@ -46,6 +46,32 @@ def run(browser,width,theme):
     host=page.locator("#osPageBody")
     expect(host.locator(".od-crm-card")).to_have_count(1)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2"),width
+    toolbar=page.locator(".od-crm-filter-row")
+    tabs=toolbar.locator(".os-pill-tabs")
+    export=toolbar.locator('[data-os-action=export-customers]')
+    filters=tabs.locator(".os-pill-tab")
+    expect(filters).to_have_count(3)
+    def check_filters():
+        g,e=tabs.bounding_box(),export.bounding_box()
+        assert abs(g["y"]-e["y"])<=1.5,(width,g,e)
+        assert abs(g["height"]-e["height"])<=1.5 and g["height"]==44,(width,g,e)
+        bounds=[filters.nth(i).bounding_box() for i in range(3)]
+        assert max(b["width"] for b in bounds)-min(b["width"] for b in bounds)<=1.5,(width,bounds)
+        assert abs(bounds[-1]["x"]+bounds[-1]["width"]-(g["x"]+g["width"]))<=5,(width,g,bounds)
+        assert all(abs(b["y"]-bounds[0]["y"])<=1 for b in bounds),(width,bounds)
+        assert filters.evaluate_all("es=>es.every(e=>e.scrollWidth<=e.clientWidth+1)"),width
+        assert toolbar.evaluate("e=>e.scrollWidth<=e.clientWidth+1"),width
+    check_filters()
+    for status in ("inactive","all","active"):
+        chosen=toolbar.locator(f'[data-os-customer-status={status}]')
+        chosen.click()
+        expect(chosen).to_have_attribute("aria-pressed","true")
+        page.wait_for_function("(status)=>window.qa.some(x=>x.path.includes('/delivery/crm/customers?')&&new URL(x.path,location.href).searchParams.get('status')===status)",arg=status)
+        expect(host.locator(".od-crm-card")).to_have_count(1)
+        check_filters()
+    export.click()
+    page.wait_for_function("window.qaExports.length===1")
+    assert page.evaluate("window.qaExports[0].name==='clientes.csv'&&window.qaExports[0].path.includes('/customers/export.csv')"),width
     page.screenshot(path=ART/f"{browser.browser_type.name}-{width}-{theme}-list.png",full_page=True,animations="disabled")
     page.locator('[data-os-action="new-customer"]').first.click()
     dialog=page.locator("#osDialog")
