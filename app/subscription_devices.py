@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -39,6 +40,11 @@ DELIVERY_CONNECTION_PROFILE = "delivery_connection"
 CONNECTION_ONLY_PROFILES = frozenset({AFFILIATE_WORKSPACE, DELIVERY_CONNECTION_PROFILE})
 TERMINAL = {"succeeded", "failed"}
 LIVE_CONTROL = {"pending", "running", "uncertain"}
+logger = logging.getLogger(__name__)
+# Only the initial, idempotent connection can be reconciled from live status.
+# No logout, relink, send, remove or settings command is ever replayed here.
+DELIVERY_CONNECT_LIVE = {"connecting", "starting", "reconnecting", "qr_ready", "qr_delayed", "qr_expired", "pair_expired", "pairing", "connected"}
+DELIVERY_CONNECT_SETTLED = {"stopped", "disconnected", "disabled", "logged_out", "needs_attention", "error"}
 ERROR_MESSAGES = {
     "DEVICE_CONFLICT": "O dispositivo mudou. Atualize antes de continuar.",
     "DEVICE_NOT_FOUND": "Dispositivo não encontrado.",
@@ -240,6 +246,7 @@ def _safe_runtime(data):
 
 async def device_dto(db, row):
     affiliate = db.info.get("orion_device_profile") in CONNECTION_ONLY_PROFILES
+    delivery = db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE
     runtime = _safe_runtime(row["runtime"])
     status = row["status"]
     if status not in {"disabled", "removing", "removed"}:
@@ -267,8 +274,8 @@ async def device_dto(db, row):
         "metrics": {"available": False} if affiliate else await _metrics(db, row),
         "features": {"transcription": not affiliate and row["settings"]["transcription"]["enabled"],
                      "call_blocking": not affiliate and row["settings"]["calls"]["reject_enabled"]},
-        "capabilities": {"connect": idle and not current, "qr": idle and status in {"starting", "connecting", "qr_ready", "qr_delayed", "qr_expired", "pairing"},
-            "pair": idle and status == "qr_ready", "restart": idle and status != "disabled" and not outbound_degraded,
+        "capabilities": {"connect": idle and not current, "qr": idle and (status in {"starting", "connecting", "qr_ready", "qr_delayed", "qr_expired", "pairing"} or delivery and status == "pair_expired"),
+            "pair": idle and (status == "qr_ready" or delivery and status == "pair_expired"), "restart": idle and status != "disabled" and not outbound_degraded,
             "relink": idle and status != "disabled" and not outbound_degraded, "remove": idle, "settings": idle and not affiliate, "diagnostics": True},
         "pending_operation": operation_dto(pending) if pending else None,
         "last_error": None}
@@ -541,13 +548,69 @@ async def _reconcile_control_result(tenant_id, device_id, operation_id, actor, d
         await _finish_control(db, row, transport, operation, status, error)
 
 
+async def _reconcile_delivery_connect(tenant_id, device_id, operation_id, actor, live, receipt):
+    """Recover a lost connect acknowledgement using a fenced, current status.
+
+    The provider's socket has already been prepared if the exact device is
+    live with its current lease. A stopped session with no live lease can
+    safely be retried after the original bridge request has settled.
+    A missing/malformed status is never evidence of either outcome.
+    """
+    if not isinstance(live, dict):
+        return
+    async with _owner_transaction(tenant_id, actor) as db:
+        if db.info.get("orion_device_profile") != DELIVERY_CONNECTION_PROFILE:
+            return
+        row, transport = await _device(db, tenant_id, device_id, actor=actor, removed=True)
+        operation = (await db.execute(text("""SELECT * FROM subscription_device_operations
+            WHERE tenant_id=:t AND device_id=:d AND id=:o FOR UPDATE"""),
+            {"t":tenant_id,"d":device_id,"o":operation_id})).mappings().one_or_none()
+        if (not operation or operation["action"] != "connect" or operation["status"] not in LIVE_CONTROL
+                or row["removed_at"] is not None or row["generation"] != operation["generation"]
+                or row["revision"] != operation["settings_revision"]):
+            return
+        if (str(live.get("device_id")) != str(device_id)
+                or str(live.get("generation")) != str(row["generation"])
+                or live.get("settings_revision") != row["revision"]):
+            return
+        phase = live.get("status")
+        now = datetime.now(timezone.utc)
+        lease_live = bool(transport["lease_owner"] and transport["lease_expires_at"]
+                          and transport["lease_expires_at"] > now)
+        # A live status belongs to the same active connection and its lease,
+        # even if the original control acknowledgement was lost.
+        if (phase in DELIVERY_CONNECT_LIVE and lease_live
+                and live.get("fence") == transport["fence"]
+                and operation["started_at"] is not None):
+            await _finish_control(db, row, transport, operation, "succeeded", None)
+            await _store_runtime(db, row, live)
+            logger.info("delivery_whatsapp_connect_reconciled result=live status=%s", phase)
+            return
+        # The bridge receipt is the durable evidence. Never resolve a stale
+        # operation merely because a network call failed or a timer elapsed.
+        receipt_matches = isinstance(receipt, dict) and str(receipt.get("operation_id")) == str(operation_id)
+        no_attempt = receipt_matches and receipt.get("recorded") is False
+        uncertain_attempt = (receipt_matches and receipt.get("status") == "uncertain"
+            and str(receipt.get("device_id")) == str(device_id)
+            and str(receipt.get("generation")) == str(row["generation"])
+            and receipt.get("settings_revision") == row["revision"] and receipt.get("action") == "connect")
+        if (phase in DELIVERY_CONNECT_SETTLED and not lease_live
+                and operation["status"] == "uncertain"
+                and operation["created_at"] < now-timedelta(seconds=60)
+                and (no_attempt or uncertain_attempt)):
+            await _finish_control(db, row, transport, operation, "failed", "connection_not_active")
+            await _store_runtime(db, row, live)
+            logger.warning("delivery_whatsapp_connect_reconciled result=retryable status=%s", phase)
+
+
 async def _dispatch_control(transport, row, operation, actor):
     payload = {"operation_id": str(operation["id"]), "device_id": str(row["id"]),
                "generation": str(row["generation"]), "settings_revision": row["revision"],
                **operation["request_payload"]}
     try:
         data = await channels._bridge_control(transport, "device/" + operation["action"], "POST", payload)
-    except HTTPException:
+    except HTTPException as exc:
+        logger.warning("subscription_device_control_unconfirmed action=%s status=%s", operation["action"], exc.status_code)
         # A timeout does not prove that the provider did nothing. The ledger
         # remains reviewable, and repeating the user's key never repeats I/O.
         async with support_session_factory()() as db:
@@ -590,12 +653,22 @@ async def get_operation(tenant_id: UUID, device_id: UUID, operation_id: UUID, re
     if result["operation"]["status"] in LIVE_CONTROL:
         async with _owner_transaction(tenant_id, actor) as db:
             row, transport = await _device(db, tenant_id, device_id, actor=actor, removed=True)
+            delivery_connect = (db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE
+                                and result["operation"]["action"] == "connect")
+        data = None
         try:
             data = await channels._bridge_control(transport, "device/operations/" + str(operation_id), "GET")
             await _reconcile_control_result(tenant_id, device_id, operation_id, actor, data)
         except HTTPException:
             pass
         result = await _operation_response(tenant_id, device_id, operation_id, actor)
+        if delivery_connect and result["operation"]["status"] in LIVE_CONTROL:
+            try:
+                live = await channels._bridge_control(transport, "device/status", "GET")
+                await _reconcile_delivery_connect(tenant_id, device_id, operation_id, actor, live, data)
+            except HTTPException:
+                pass
+            result = await _operation_response(tenant_id, device_id, operation_id, actor)
     return result
 
 

@@ -60,10 +60,21 @@
     host.classList.add('os-devices');
     host.classList.toggle('os-devices-connection-only',bridge.connectionOnly===true);
     host.classList.toggle('os-devices-simple-connect',simple);
-    let qrFailures=0;
+    let qrFailures=0,waitingSince=null;
+    const elapsedWait=()=>waitingSince!==null&&Date.now()-waitingSince>=20000;
+    const resetWait=()=>{waitingSince=null;qrFailures=0;};
+    const noteWait=()=>{if(waitingSince===null)waitingSince=Date.now();};
     const base='/api/v1/tenants/'+encodeURIComponent(bridge.tenantId)+'/subscription-whatsapp/devices';
     const path=(id,suffix='')=>base+'/'+encodeURIComponent(id)+suffix;
-    const request=(url,method='GET',payload)=>bridge.request(url,method,payload);
+    const request=(url,method='GET',payload)=>{
+      if(!simple)return bridge.request(url,method,payload);
+      // A lost response must not leave the controls permanently disabled.
+      // Write timeouts retain the original idempotency key; reads can retry.
+      let deadline;
+      return Promise.race([Promise.resolve().then(()=>bridge.request(url,method,payload)),
+        new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Object.assign(Error('Tempo de resposta excedido'),{status:504})),method==='GET'?22000:30000);})])
+        .finally(()=>clearTimeout(deadline));
+    };
     const current=(epoch,read)=>state.mounted&&state.epoch===epoch&&(read===undefined||state.read===read);
     const device=()=>state.items.find(item=>item.id===state.id)||null;
     const visible=()=>{if(!state.mounted||document.hidden)return false;for(let node=host;node;node=node.parentElement)if(node.hidden||node.classList.contains('hidden')||node.getAttribute('aria-hidden')==='true'||getComputedStyle(node).display==='none')return false;return true;};
@@ -83,7 +94,8 @@
       const next=deviceDTO(value),index=state.items.findIndex(item=>item.id===next.id),old=index>=0?state.items[index]:null;
       if(next.id===state.id&&old&&(old.revision!==next.revision||next.status==='connected'||next.status==='logged_out'||next.status==='pair_failed'))clearCredentials();
       if(index<0)state.items.push(next);else state.items[index]=next;
-      if(next.id===state.id&&state.qr&&next.status!=='qr_ready')clearCredentials();
+      if(next.id===state.id&&state.qr&&next.status!=='qr_ready'&&!(simple&&next.capabilities.qr&&next.status!=='pairing'))clearCredentials();
+      if(simple&&next.status==='connected')resetWait();
       if(next.id===state.id&&state.pair&&next.status!=='pairing')clearCredentials();
       adoptOperation(next);
       return next;
@@ -112,7 +124,8 @@
       if(!state.pending)return '';
       const retry=['create','action'].includes(state.pending.kind)&&!state.operation;
       if(simple){
-        if(!retry)return '<div class="os-sd-simple-progress" role="status">'+loading('Preparando a conexão…')+'</div>';
+        if(!retry)return elapsedWait()?'<div class="os-notice os-devices-feedback"><p>A conexão ainda não foi confirmada pelo servidor.</p>'+button('Verificar conexão','reconcile','os-outline','refresh',state.busy||state.loading?'disabled':'')+'</div>':
+          '<div class="os-sd-simple-progress" role="status">'+loading('Preparando a conexão…')+'</div>';
         return '<div class="os-notice os-devices-feedback"><p>Confirmando a solicitação. Se necessário, retome a mesma tentativa.</p><div class="os-actions">'+button('Tentar novamente','retry-pending')+'</div></div>';
       }
       return '<section class="os-notice os-devices-feedback"><div><strong>Resultado ainda não confirmado</strong><p>Confira o estado antes de repetir a ação. Nenhum novo comando será enviado automaticamente.</p><div class="os-actions">'+button('Conferir estado','reconcile')+(retry?button('Retomar a mesma solicitação','retry-pending','os-ghost'):'')+'</div></div></section>';
@@ -155,7 +168,7 @@
     }
     function renderList(){
       if(simple){
-        const body=!state.loaded?loading('Carregando a conexão…'):
+        const body=!state.loaded?(state.error?'<section class="os-card os-sd-simple-card"><h2>Não foi possível carregar a conexão</h2><div class="os-sd-simple-actions">'+button('Tentar novamente','refresh','','refresh',state.busy||state.loading?'disabled':'')+'</div></section>':loading('Carregando a conexão…')):
           !canManage()?'<p>Seu acesso não permite conectar o WhatsApp.</p>':
           '<section class="os-card os-sd-simple-card"><h2>Vincule seu WhatsApp</h2><p>Escolha como deseja conectar.</p>'+simpleMethods()+
           '<div class="os-sd-simple-actions">'+button('Conectar WhatsApp','create','','link',canWrite()&&!state.loading?'':'disabled')+'</div></section>';
@@ -199,7 +212,15 @@
           (method==='qr'?'QR Code':'Código pelo número')+'</button>').join('')+'</div>';
     }
     const preparedStatus=item=>['starting','connecting','reconnecting','qr_ready','qr_delayed','qr_expired','pair_expired','pairing'].includes(item?.status);
-    const reviewRequired=item=>hasRetainedMessages(item)||['inspect_provider_restriction','inspect_client_compatibility','inspect_session_ownership','inspect_session_state'].includes(item?.connection_health?.action);
+    const reviewRequired=item=>hasRetainedMessages(item)||item?.connection_health?.ingress_storage_unavailable===true||['inspect_provider_restriction','inspect_client_compatibility','inspect_session_ownership','inspect_session_state','inspect_outbound_preparation','review_incoming_messages'].includes(item?.connection_health?.action);
+    const qrAvailable=item=>!!item?.capabilities.qr&&item.status!=='pairing';
+    const pairReady=item=>['qr_ready',...(simple?['pair_expired']:[])].includes(item?.status);
+    const canRefreshQR=item=>simple&&!state.pending&&!state.operation&&!state.pair&&canDevice('restart',item)&&!reviewRequired(item)&&
+      ['qr_ready','qr_delayed','qr_expired','pair_expired','starting','connecting'].includes(item?.status)&&item.phone_verified!==true;
+    function recoveryAction(item){
+      return '<div class="os-sd-simple-actions">'+button(canRefreshQR(item)?'Gerar novo QR Code':'Verificar conexão',
+        canRefreshQR(item)?'recover-qr':'refresh','os-outline','refresh',state.busy||state.loading?'disabled':'')+'</div>';
+    }
     function simpleConnectionBody(item){
       if(item.status==='connected'){
         return '<section class="os-card os-device-connected"><div class="os-square-icon">'+icon('check')+'</div><h2>WhatsApp conectado</h2>'+
@@ -214,6 +235,8 @@
       if(needsRelink(item))return '<section class="os-card os-sd-simple-card"><h2>Conecte novamente</h2><p>O WhatsApp desvinculou este aparelho.</p>'+
         simpleMethods()+'<div class="os-sd-simple-actions">'+(item.capabilities.relink?button('Vincular novamente','relink','','link',canWrite()?'':'disabled'):'')+'</div></section>';
       const methods=simpleMethods();
+      if(preparedStatus(item)||state.pending){if(!state.qr&&!state.pair)noteWait();}
+      else resetWait();
       if(!preparedStatus(item)&&!state.pending){
         return '<section class="os-card os-sd-simple-card"><h2>Vincule seu WhatsApp</h2>'+methods+
           '<div class="os-sd-simple-actions">'+(item.capabilities.connect?button('Conectar WhatsApp','connect','','link',canWrite()?'':'disabled'):
@@ -222,19 +245,19 @@
       let body;
       if(state.method==='qr'){
         body=state.qr?'<div data-sd-qr class="os-sd-simple-qr"><div class="wizard-qr-wrap"><img src="'+esc(state.qr.image)+'" alt="QR Code temporário para conectar o WhatsApp" width="240" height="240"></div><p class="wizard-qr-time">Atualização automática · <strong data-sd-expiry>—</strong></p></div>':
-          '<div class="os-sd-simple-qr-wait" role="status">'+loading('Gerando QR Code…')+'</div>';
+          '<div class="os-sd-simple-qr-wait" role="status">'+(elapsedWait()?'<p>O QR Code ainda não está disponível.</p>':loading('Gerando QR Code…'))+'</div>';
         if(item.status==='pairing'&&!state.qr)body='<p>Conclua a vinculação pelo código no WhatsApp ou aguarde a expiração.</p>';
       }else if(state.pair){
         body='<section class="wizard-code-result" data-sd-pair><h3>Digite este código no WhatsApp</h3><output class="code-box" data-sd-code>'+esc(state.pair.code)+'</output><p class="wizard-qr-time">Expira em <strong data-sd-expiry>—</strong></p><div class="os-sd-simple-actions">'+button('Copiar código','copy-code','','copy')+'</div></section>';
       }else{
-        const enabled=canDevice('pair',item)&&item.status==='qr_ready';
+        const enabled=canDevice('pair',item)&&pairReady(item);
         body='<form class="os-form os-sd-simple-phone" data-sd-form="pair">'+input('Número do WhatsApp','pair_phone',state.phoneDraft,'tel','data-orion-field="phone" data-orion-international="true" inputmode="tel" autocomplete="tel" required placeholder="(67) 99999-9999"')+
           '<button type="submit" class="os-button"'+(enabled?'':' disabled')+'>Gerar código</button>'+
-          (!enabled?'<p class="os-help" role="status">'+(item.status==='pairing'?'Aguardando a confirmação do WhatsApp…':'Preparando a conexão…')+'</p>':'')+'</form>';
+          (!enabled?'<p class="os-help" role="status">'+(item.status==='pairing'?'Aguardando a confirmação do WhatsApp…':elapsedWait()?'O servidor ainda não liberou o código.':'Preparando a conexão…')+'</p>':'')+'</form>';
       }
       return '<section class="os-card os-sd-simple-card">'+methods+body+connectView.instructions(state.method)+
         '<p class="os-sd-simple-caption" role="status">A conexão será confirmada automaticamente.</p>'+
-        (state.error&&!state.pending?'<div class="os-sd-simple-actions">'+button('Tentar novamente','refresh','os-outline','refresh',state.busy?'disabled':'')+'</div>':'')+'</section>';
+        ((state.error||elapsedWait())&&!state.pending&&!state.qr&&!state.pair?recoveryAction(item):'')+'</section>';
     }
     function renderConnection(){
       const item=device();if(!item){paint(feedbackHTML()+loading('Conferindo a conexão…'));return;}
@@ -294,6 +317,7 @@
     function schedule(delay=simple?2500:5000){
       clearTimeout(pollTimer);pollTimer=null;
       if(!visible()||state.busy||state.loading||state.dialog||state.view==='settings')return;
+      if(simple&&state.operation?.status==='uncertain')delay=Math.max(delay,4000);
       if(state.pending&&!state.operation&&state.pending.kind!=='pair'&&!simple)return;
       pollTimer=setTimeout(()=>{pollTimer=null;if(state.operation)void pollOperation();else if(state.view==='connect')void loadDetail();else void loadList(true);},delay);
     }
@@ -331,7 +355,7 @@
         if(previous!=='connected'&&item.status==='connected')feedback('');
       }catch(error){if(current(epoch,read)){state.stale=true;feedback(errorMessage(error),true);}}
       finally{if(current(epoch,read)){state.loading=false;render();schedule();}}
-      if(current(epoch,read)&&state.method==='qr'&&(simple||opening||previous!=='qr_ready')&&device()?.status==='qr_ready'&&!state.qr)await showQR();
+      if(current(epoch,read)&&state.method==='qr'&&!state.qr&&(simple?qrAvailable(device()):(opening||previous!=='qr_ready')&&device()?.status==='qr_ready'))await showQR();
     }
     function navigate(view,id=null){
       pause();state.epoch++;state.view=view;state.id=id;state.loading=false;state.stale=false;state.method='qr';state.phoneDraft='';state.settings=null;state.settingsRevision=null;state.settingsStale=false;state.formFingerprint=null;lastHTML='';closeDialog(true);feedback('');
@@ -339,7 +363,7 @@
     async function openConnection(id){
       if(!state.items.some(item=>item.id===id))return;
       const method=state.method;
-      navigate('connect',id);if(simple)state.method=method;
+      navigate('connect',id);if(simple){state.method=method;resetWait();}
       render();if(!simple||!state.operation)await loadDetail(true);
     }
     async function back(){
@@ -502,7 +526,7 @@
       const retry=state.pending?.kind==='action'&&state.pending.key===key;
       const item=state.items.find(row=>row.id===id);
       if(state.busy||!canManage()||(!retry&&!canDevice(action,item)))return;
-      const epoch=state.epoch;state.pending={kind:'action',action,id,revision,key};setBusy(true);state.read++;clearCredentials();clearTimeout(pollTimer);pollTimer=null;
+      const epoch=state.epoch;state.pending={kind:'action',action,id,revision,key};if(simple){resetWait();noteWait();}setBusy(true);state.read++;clearCredentials();clearTimeout(pollTimer);pollTimer=null;
       try{
         const result=await request(path(id,'/actions'),'POST',{expected_revision:revision,idempotency_key:key,action});
         if(!current(epoch))return;
@@ -511,7 +535,7 @@
         if(action==='connect'||action==='relink'){state.view='connect';state.id=id;}
       }catch(error){if(current(epoch)){if(!uncertain(error))state.pending=null;state.stale=Number(error.status)===409;setBusy(false);closeDialog(true);feedback(errorMessage(error),true);}}
       finally{if(current(epoch)){setBusy(false);render();schedule(state.operation?2000:simple?2500:5000);}}
-      if(current(epoch)&&state.id===id&&['connect','relink'].includes(action)&&device()?.status==='qr_ready')await showQR();
+      if(current(epoch)&&state.id===id&&['connect','relink',...(simple?['restart']:[])].includes(action)&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
     }
     async function pollOperation(){
       if(!visible()||state.busy||state.loading||!state.operation)return;
@@ -520,10 +544,10 @@
         const result=await request(path(op.device_id,'/operations/'+encodeURIComponent(op.id)));
         if(!current(epoch)||state.operation?.id!==op.id)return;
         await acceptOperation(result,op.device_id,op.action,op.id);
-        ready=result.operation.status==='succeeded'&&['connect','relink'].includes(op.action);
+        ready=result.operation.status==='succeeded'&&['connect','relink',...(simple?['restart']:[])].includes(op.action);
       }catch(error){if(current(epoch)){feedback(errorMessage(error),true);}}
       finally{if(current(epoch)){state.loading=false;render();if(simple||state.operation?.status!=='uncertain')schedule(state.operation?.status==='uncertain'?4000:state.operation?2000:simple?2500:5000);}}
-      if(current(epoch)&&ready&&state.id===op.device_id&&device()?.status==='qr_ready')await showQR();
+      if(current(epoch)&&ready&&state.id===op.device_id&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
     }
     async function reconcile(){
       if(state.busy)return;
@@ -549,6 +573,7 @@
     async function showQR(){
       const item=device();
       if(state.view!=='connect'||state.method!=='qr'||state.qr||!canDevice('qr',item)||state.pair||item.status==='pairing')return;
+      if(simple)noteWait();
       const epoch=state.epoch,id=item.id,revision=item.revision,read=++state.read;setBusy(true);clearCredentials();clearTimeout(pollTimer);pollTimer=null;
       try{
         const result=await request(path(id,'/qr'));
@@ -557,14 +582,14 @@
         // scoped null result is normal, not a failed connection.
         if(simple&&result?.device_id===id&&result.revision===revision&&result.image===null&&result.expires_in_ms===0){feedback('');return;}
         if(result?.device_id!==id||result.revision!==revision||typeof result.expires_in_ms!=='number'||!Number.isFinite(result.expires_in_ms)||result.expires_in_ms<=0||result.expires_in_ms>45000||typeof result.image!=='string'||result.image.length>240000||!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(result.image))throw Error('invalid_qr_response');
-        state.qr={image:result.image,expiresAt:Date.now()+result.expires_in_ms};qrFailures=0;feedback('');
-        expiryTimer=setTimeout(()=>{clearCredentials();if(current(epoch)&&state.id===id){feedback(simple?'':'Este QR Code expirou. Confira o estado antes de mostrar outro.');render();if(simple)schedule(0);}},result.expires_in_ms);
+        state.qr={image:result.image,expiresAt:Date.now()+result.expires_in_ms};resetWait();feedback('');
+        expiryTimer=setTimeout(()=>{clearCredentials();if(current(epoch)&&state.id===id){feedback(simple?'':'Este QR Code expirou. Confira o estado antes de mostrar outro.');if(simple)noteWait();render();if(simple)schedule(0);}},result.expires_in_ms);
       }catch(error){if(current(epoch,read)){clearCredentials();qrFailures++;feedback(simple&&qrFailures<3?'':Number(error.status)?errorMessage(error):'Não há um QR Code válido disponível. Atualize o estado da conexão.',!simple||qrFailures>=3);}}
       finally{if(current(epoch)){setBusy(false);render();schedule();}}
     }
     async function pair(form){
       const item=device();
-      if(!form.reportValidity()||state.method!=='code'||!canDevice('pair',item)||item.status!=='qr_ready'||state.pair)return;
+      if(!form.reportValidity()||state.method!=='code'||!canDevice('pair',item)||!pairReady(item)||state.pair)return;
       let phone;try{phone=fields.phoneValue(form.querySelector('[data-sd-field="pair_phone"]').value,{required:true,allowInternational:true}).slice(1);}catch(error){feedback(error.message,true);return;}
       if(!/^[1-9]\d{7,14}$/.test(phone)){feedback('Informe um número completo com DDD.',true);return;}
       const epoch=state.epoch,id=item.id,revision=item.revision,read=++state.read;
@@ -616,11 +641,21 @@
         if(simple&&state.pair)return;
         if(simple&&target.dataset.sdMethod!==state.method)clearCredentials();
         state.method=target.dataset.sdMethod==='code'?'code':'qr';render();schedule();
-        if(state.method==='qr'&&device()?.status==='qr_ready')await showQR();
+        if(state.method==='qr'&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
         else host.querySelector('#sd-pair-phone')?.focus({preventScroll:true});
         return;
       }
       if(action==='refresh'){if(state.pending)await reconcile();else if(state.view==='connect')await loadDetail();else await loadList();return;}
+      if(action==='recover-qr'&&simple){
+        // Re-read before requesting a non-destructive restart. Do not touch
+        // a session that was linked, moved, or flagged while waiting.
+        await loadDetail();
+        const item=device();
+        if(!state.qr&&canRefreshQR(item)&&visible()){
+          await performAction('restart',item.id,item.revision,crypto.randomUUID());
+        }
+        return;
+      }
       if(action==='back'){await back();return;}
       if(action==='reconcile'){await reconcile();return;}
       if(action==='retry-pending'){

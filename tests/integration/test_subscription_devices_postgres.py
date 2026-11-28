@@ -734,3 +734,52 @@ async def test_platform_operator_device_binding_is_readonly_and_current_with_rea
     with pytest.raises(HTTPException) as expired:
         await review._device_binding(device_id)
     assert expired.value.status_code == 409
+
+@pytest.mark.asyncio
+async def test_delivery_whatsapp_connection_recovers_lost_ack_and_idle_attempt(device_case, monkeypatch):
+    c=device_case
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE business_onboarding
+            SET configuration=jsonb_set(configuration,'{niche}',to_jsonb(CAST(:niche AS text))) WHERE tenant_id=:t"""),
+            {"niche":"delivery_distribuicao","t":c.tenant})
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS",str(c.tenant))
+    await create(c)
+    # The real broker grants a permit and a lease, but the final reply and
+    # finish callback are lost. Only an exact live fenced status settles it.
+    c.bridge.lose_finish=True
+    c.bridge.timeout_after_result=True
+    started=await action(c,"connect")
+    assert started["operation"]["status"]=="uncertain"
+    oid=started["operation"]["id"]
+    c.bridge.results[oid]={**scope(c),"operation_id":oid,"action":"connect","status":"uncertain"}
+    original=c.bridge.transport
+    async def live_transport(row,command,method,payload=None):
+        result=await original(row,command,method,payload)
+        if command=="device/status":
+            return {**result,"fence":c.bridge.connections[str(row["id"])]["fence"]}
+        return result
+    monkeypatch.setattr(channels,"_bridge_control",live_transport)
+    endpoint=c.prefix+f"/{c.device['id']}/operations/{oid}"
+    settled=await c.client.get(endpoint)
+    assert settled.status_code==200,settled.text
+    assert settled.json()["operation"]["status"]=="succeeded"
+    assert settled.json()["device"]["status"]=="qr_ready"
+    assert (await c.client.get(c.prefix+f"/{c.device['id']}/qr")).json()["image"]
+    assert len([v for v in c.bridge.calls if v[1]=="device/connect"])==1
+
+    # Simulate a prior connect that returned an uncertain durable receipt,
+    # retired its socket and relinquished its lease. No auth reset or repeat.
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE subscription_device_operations
+            SET status='uncertain',finished_at=NULL,created_at=clock_timestamp()-interval '2 minutes' WHERE id=:o"""),{"o":UUID(oid)})
+        await db.execute(text("UPDATE qr_channels SET lease_owner=NULL,lease_expires_at=NULL WHERE id=:c"),{"c":c.row["id"]})
+    async def stopped_transport(row,command,method,payload=None):
+        if command=="device/status":
+            return {**scope(c),"status":"stopped","phone":None,"phone_verified":False}
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",stopped_transport)
+    settled=await c.client.get(endpoint)
+    assert settled.status_code==200,settled.text
+    assert settled.json()["operation"]["status"]=="failed"
+    assert settled.json()["device"]["capabilities"]["connect"] is True
+    assert len([v for v in c.bridge.calls if v[1]=="device/connect"])==1

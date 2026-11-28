@@ -467,3 +467,39 @@ test('Delivery does not restart or relink a connected session with retained mess
   assert.equal(h.document.querySelector('[data-sd-action=connect],[data-sd-action=restart],[data-sd-action=relink]'),null);
   await h.tick(10000);assert.equal(h.calls.some(c=>c.method==='POST'),false);
 });
+
+test('Delivery retries an empty QR during preparation and offers a bounded non-destructive recovery',async t=>{
+  let qrReads=0;
+  const preparing=ready({status:'qr_delayed'});
+  const h=await makeDevices({simple:true,data:listing([preparing]),respond(path,method,payload,server){
+    if(path.endsWith('/qr')){qrReads++;return {device_id:deviceId,revision:1,image:null,expires_in_ms:0};}
+    if(path.endsWith('/actions')&&method==='POST'){
+      assert.equal(payload.action,'restart');server.data=listing([ready()]);
+      return operation('restart',ready(),'succeeded');
+    }
+  }});
+  t.after(()=>h.close());await h.tick(25000);
+  assert.ok(qrReads>=2);
+  assert.match(h.document.querySelector('.os-sd-simple-qr-wait').textContent,/ainda não está disponível/);
+  assert.equal(h.document.querySelector('[data-sd-action=recover-qr]').disabled,false);
+  assert.equal(writes(h).length,0);
+  h.click('[data-sd-action=recover-qr]');await flush();
+  assert.equal(writes(h).length,1);assert.equal(writes(h)[0].data.action,'restart');
+  assert.equal(h.document.querySelector('dialog'),null);assert.deepEqual(h.errors,[]);
+});
+test('Delivery recovers from an unavailable initial read instead of showing a permanent spinner',async t=>{
+  let first=true;
+  const h=await makeDevices({simple:true,data:listing([]),respond(path,method){
+    if(path===base&&method==='GET'&&first){first=false;throw failure(503);}
+  }});
+  t.after(()=>h.close());assert.match(h.document.querySelector('.os-sd-simple-card h2').textContent,/Não foi possível carregar/);
+  h.click('[data-sd-action=refresh]');await flush();
+  assert.ok(h.document.querySelector('[data-sd-action=create]'));assert.equal(writes(h).length,0);
+});
+test('Delivery releases a hanging status request and keeps the retry available',async t=>{
+  const late=deferred();
+  const h=await makeDevices({simple:true,data:listing([]),respond(path,method){if(path===base&&method==='GET')return late.promise;}});
+  t.after(()=>h.close());await h.tick(22000);
+  assert.match(h.document.querySelector('.os-sd-simple-card h2').textContent,/Não foi possível carregar/);
+  assert.equal(h.document.querySelector('[data-sd-action=refresh]').disabled,false);assert.equal(writes(h).length,0);
+});
