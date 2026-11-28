@@ -60,3 +60,41 @@ test('Delivery theme is not enabled on a different niche',async t=>{
   assert.equal(h.document.querySelector('#appView').classList.contains('os-delivery-workspace'),false);
   assert.equal(h.document.querySelector('.os-delivery-kicker'),null);
 });
+
+test('orders search automatically and preserve explicit advanced filter drafts',async t=>{
+  const h=await makeSuite({initialRoute:'pedidos-delivery',permissions:preview,configureWindow:w=>w.eval(orderSource),
+    respond:path=>path.includes('/delivery/orders?')?{items:[],offset:0,limit:25,has_more:false}:defaultResponse(path)});
+  t.after(()=>h.close());await flush();
+  const form=h.document.querySelector('#osDeliveryOrderFilters');
+  const reads=()=>h.calls.filter(c=>c.path.includes('/delivery/orders?'));
+  const params=()=>new URL(reads().at(-1).path,'https://orion.test').searchParams;
+  assert.equal(form.querySelectorAll('button[type=submit]').length,1);
+  assert.ok(form.querySelector('.od-filter-pair [name=state]'));
+  assert.ok(form.querySelector('.od-filter-pair [name=channel]'));
+  assert.ok(form.querySelector('.od-filter-dates [name=start]'));
+  assert.ok(form.querySelector('.od-filter-dates [name=end]'));
+  h.click('.od-advanced summary');
+  h.fill('[name=channel]','whatsapp');
+  const before=reads().length;
+  h.fill('[name=search]','Maria');
+  await new Promise(r=>setTimeout(r,340));await flush();
+  assert.equal(reads().length,before+1);
+  assert.equal(params().get('search'),'Maria');
+  assert.notEqual(params().get('channel'),'whatsapp');
+  h.fill('[name=start]','2026-11-01');h.fill('[name=end]','2026-11-28');
+  h.submit('#osDeliveryOrderFilters');await flush();
+  assert.equal(params().get('channel'),'whatsapp');
+  assert.equal(params().get('start'),'2026-11-01');
+  assert.equal(params().get('end'),'2026-11-28');
+  h.fill('[name=search]','pending');
+  h.click('[data-os-action=delivery-order-clear]');await flush();
+  const after=reads().length;
+  await new Promise(r=>setTimeout(r,340));await flush();
+  assert.equal(reads().length,after);
+  assert.equal(form.elements.search.value,'');
+  assert.notEqual(params().get('search'),'pending');
+  assert.equal(form.elements.start.value,'');
+  assert.equal(form.elements.end.value,'');
+  assert.equal(form.querySelector('.od-advanced').open,false);
+  assert.equal(h.errors.length,0);
+});

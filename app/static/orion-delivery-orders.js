@@ -633,15 +633,18 @@
       creditOnly?'Controle os vencimentos e os recebimentos confirmados.':deliveryOnly?'Organize os despachos e acompanhe suas entregas.':'Gerencie os pedidos de balcão, retirada, loja e WhatsApp.',
       creditOnly?routeButton('Ver pedidos','pedidos-delivery','os-outline os-small','deliveryReceipt'):
       canWrite()?button('Novo pedido','delivery-new-order','','plus'):'')+
-      '<form id="osDeliveryOrderFilters" class="os-filter-row od-compact-filters">'+
+      '<form id="osDeliveryOrderFilters" class="os-filter-row od-compact-filters'+(boardEnabled?' od-orders-filters':'')+'">'+
       '<div class="od-search-line">'+field('Buscar','search','search',filters.search,'maxlength="120" placeholder="Número ou cliente"')+
-      '<button type="submit" class="os-button os-outline">'+ui.icon('search')+'Filtrar</button></div>'+
-      '<details class="od-advanced"'+(filters.advancedOpen||filters.state!=='all'||filters.channel!=='all'?' open':'')+'><summary><svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-delivery-filter-icon><path d="M3 5h18M6 12h12M10 19h4"/></svg><span>Filtros e visualização</span>'+ui.icon('chevron')+'</summary><div class="od-advanced-grid">'+
-      (boardEnabled?selectField('Visualização','orderView',[['list','Lista'],['board','Kanban']],filters.orderView):'')+
+      (boardEnabled?'<span class="od-search-icon" aria-hidden="true">'+ui.icon('search')+'</span>':
+        '<button type="submit" class="os-button os-outline">'+ui.icon('search')+'Filtrar</button>')+'</div>'+
+      '<details class="od-advanced"'+(filters.advancedOpen||filters.state!=='all'||filters.channel!=='all'||filters.start||filters.end?' open':'')+'><summary><svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-delivery-filter-icon><path d="M3 5h18M6 12h12M10 19h4"/></svg><span>'+ (boardEnabled?'Filtros':'Filtros e visualização') +'</span>'+ui.icon('chevron')+'</summary><div class="od-advanced-grid">'+
+      (boardEnabled?'<div class="od-order-view">'+selectField('Visualização','orderView',[['list','Lista'],['board','Kanban']],filters.orderView)+'</div><div class="od-filter-pair">':'')+
       selectField('Status','state',creditOnly?creditStatuses:[['all','Todos'],...Object.entries(statusLabels)],filters.state)+
       (creditOnly?'':selectField('Origem','channel',[['all','Todas'],...Object.entries(salesChannels)],filters.channel))+
+      (boardEnabled?'</div><div class="od-filter-pair od-filter-dates">':'')+
       (creditOnly?'':field(deliveryOnly?'Entrega de':'De','start','date',filters.start)+
         field(deliveryOnly?'Entrega até':'Até','end','date',filters.end))+
+      (boardEnabled?'</div>':'')+
       '</div><div class="od-filter-footer"><button type="button" class="os-button os-ghost" data-os-action="delivery-order-clear">Limpar filtros</button><button type="submit" class="os-button">Aplicar filtros</button></div></details></form>'+
       '<div id="osDeliveryOrderList" aria-live="polite"></div>';
     window.OrionFields.refresh(host);
@@ -649,6 +652,24 @@
     const form=host.querySelector('#osDeliveryOrderFilters');
     const advanced=form.querySelector('.od-advanced');
     advanced.addEventListener('toggle',()=>{filters.advancedOpen=advanced.open;});
+    let searchTimer;
+    if(boardEnabled){
+      const input=form.elements.search;
+      const applySearch=()=>{
+        clearTimeout(searchTimer);
+        if(!current()||input.value===filters.search)return;
+        filters.search=input.value;filters.offset=0;
+        for(const lane of Object.keys(offsets))delete offsets[lane];
+        void load();
+      };
+      input.addEventListener('input',()=>{
+        clearTimeout(searchTimer);
+        searchTimer=setTimeout(applySearch,280);
+      });
+      input.addEventListener('keydown',event=>{
+        if(event.key==='Enter'&&!event.isComposing){event.preventDefault();applySearch();}
+      });
+    }
 
     function orderCard(order) {
       const actions = itemAttr('order',order.id);
@@ -878,6 +899,7 @@
     host.addEventListener('submit',event=>{
       if (event.target.id!=='osDeliveryOrderFilters') return;
       event.preventDefault();
+      clearTimeout(searchTimer);
       for(const lane of Object.keys(offsets))delete offsets[lane];
       Object.assign(filters,Object.fromEntries(new FormData(event.target)),{offset:0});
       void load();
@@ -888,6 +910,7 @@
       event.stopPropagation();
       if (action==='delivery-order-retry') {await load();return;}
       if (action==='delivery-order-clear'){
+        clearTimeout(searchTimer);
         Object.assign(filters,{search:'',state:'all',channel:'all',start:'',end:'',offset:0});
         for(const lane of Object.keys(offsets))delete offsets[lane];
         for(const name of ['search','state','channel','start','end'])if(form.elements[name])form.elements[name].value=filters[name];

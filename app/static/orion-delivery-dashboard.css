@@ -600,3 +600,46 @@ body:has(.os-delivery-workspace) #osDialog.os-delivery-dialog .os-delivery-custo
   .od-advanced-grid{grid-template-columns:minmax(0,1fr)}
   .od-order-identity>.os-square-icon{display:none}
 }
+
+/* Orders: one search control; aligned, independent filter groups. */
+.os-delivery-workspace #page-suite .od-orders-filters .od-search-line{
+  position:relative;display:block;
+}
+.os-delivery-workspace #page-suite .od-orders-filters .od-search-line input[type=search]{
+  padding-inline-start:38px;
+}
+.os-delivery-workspace #page-suite .od-orders-filters .od-search-icon{
+  position:absolute;inset-inline-start:12px;bottom:0;height:42px;display:flex;align-items:center;
+  color:var(--os-muted);pointer-events:none
+}
+.od-orders-filters .od-search-icon .os-icon{width:18px;height:18px}
+.os-delivery-workspace #page-suite .od-orders-filters .od-advanced-grid{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:10px 0 12px;align-items:start
+}
+.od-orders-filters .od-filter-pair{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:start;min-width:0
+}
+.od-orders-filters .od-filter-pair>.os-field,.od-orders-filters .od-order-view>.os-field{
+  min-width:0;width:100%;max-width:100%;margin:0;box-sizing:border-box
+}
+.os-delivery-workspace #page-suite .od-orders-filters .od-order-view>.os-field{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:9px
+}
+.os-delivery-workspace #page-suite .od-orders-filters :is(select,input[type=date]){
+  width:100%;min-width:0;max-width:100%;min-height:42px;box-sizing:border-box;margin:0
+}
+.od-orders-filters .od-filter-dates input[type=date]{padding-inline:8px}
+.od-orders-filters .od-filter-footer{align-items:center;flex-wrap:nowrap;gap:8px}
+.od-orders-filters .od-filter-footer>.os-button{min-width:0;white-space:normal}
+@media(min-width:900px){
+  .os-delivery-workspace #page-suite .od-orders-filters .od-advanced-grid{
+    grid-template-columns:minmax(120px,.75fr) minmax(0,2fr) minmax(0,2fr);align-items:end
+  }
+  .os-delivery-workspace #page-suite .od-orders-filters .od-order-view>.os-field{
+    display:flex;flex-direction:column;align-items:stretch;gap:6px
+  }
+}
+@media(max-width:340px){
+  .od-orders-filters .od-filter-pair{gap:6px}
+  .od-orders-filters .od-filter-footer>.os-button{padding-inline:9px}
+}
