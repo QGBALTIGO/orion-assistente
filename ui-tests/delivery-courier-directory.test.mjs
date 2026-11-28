@@ -46,4 +46,47 @@ test('viewer can see roster but cannot create or view access grants',async t=>{
   assert.equal(h.document.querySelector('[data-os-action=logistics-new-courier]'),null);
   assert.equal(h.document.querySelector('[data-os-action=logistics-driver-access]'),null);
   assert.equal(h.calls.some(c=>c.path.includes('/access-directory')),false);
+  assert.equal(h.document.querySelector('.od-courier-status .os-badge').textContent,'Ativo');
+  assert.equal(h.document.querySelector('.od-courier-access'),null);
+});
+
+test('courier directory keeps search and focus, distinguishes access and availability, and pages server results',async t=>{
+  const people=[
+    {id:ID,name:'Ana Souza',active:true,phone:'+5567999999901',email:'ana@example.test',linked:true,shift_started_at:'2026-11-28T12:00:00Z',available:true,open_orders:2,revision:1},
+    {id:ID+'-2',name:'Bruno Lima',active:true,email:'bruno@example.test',linked:false,shift_started_at:null,available:false,open_orders:0,revision:1},
+    {id:ID+'-3',name:'Carlos <teste>',active:false,email:null,revision:1}
+  ];
+  const h=await makeSuite({initialRoute:'entregadores-delivery',permissions:preview,configureWindow:w=>w.eval(source),
+    respond:url=>{
+      if(url.includes('/logistics/couriers/access-directory?')){
+        const p=new URL(url,'https://orion.test').searchParams;
+        const rows=people.filter(c=>(p.get('active_only')!=='true'||c.active)&&c.name.toLowerCase().includes((p.get('search')||'').toLowerCase()));
+        return {items:rows,offset:Number(p.get('offset')||0),limit:25,has_more:false,portal_path:PORTAL,summary:{total:3,active:2,authorized:2,in_shift:1}};
+      }
+      return defaultResponse(url);
+    }});
+  t.after(()=>h.close());await flush();
+  const doc=h.document;
+  assert.equal(doc.querySelectorAll('.od-courier-metrics .os-metric').length,4);
+  assert.equal(doc.querySelectorAll('.od-courier-row').length,3);
+  assert.deepEqual([...doc.querySelectorAll('.od-courier-status .os-badge')].map(e=>e.textContent),['Disponível','Fora do expediente','Inativo']);
+  assert.equal(doc.querySelector('.od-courier-avatar').textContent,'AS');
+  assert.equal(doc.querySelectorAll('.od-courier-row h3')[2].textContent,'Carlos <teste>');
+  assert.equal(doc.querySelector('.od-courier-help').open,false);
+  assert.equal(doc.querySelectorAll('[data-os-action=logistics-new-courier]').length,1);
+  const input=doc.querySelector('[name=logistics_courier_search]');
+  input.focus();h.fill('[name=logistics_courier_search]','Ana');
+  await new Promise(r=>setTimeout(r,360));await flush();
+  assert.equal(doc.querySelector('[name=logistics_courier_search]'),input);
+  assert.equal(doc.activeElement,input);
+  assert.equal(doc.querySelectorAll('.od-courier-row').length,1);
+  assert.equal(doc.querySelector('.od-courier-identity h3').textContent,'Ana Souza');
+  assert.equal(doc.querySelector('.od-courier-metrics .os-metric strong').textContent,'3');
+  h.fill('[name=logistics_courier_search]','');
+  const status=doc.querySelector('[name=logistics_courier_status]');
+  status.value='active';status.dispatchEvent(new h.window.Event('change',{bubbles:true}));await flush();
+  assert.equal(doc.querySelectorAll('.od-courier-row').length,2);
+  assert.ok(h.calls.at(-1).path.includes('active_only=true'));
+  assert.equal(doc.querySelector('[data-courier-results]').hasAttribute('aria-busy'),false);
+  assert.deepEqual(h.errors,[]);
 });

@@ -17,13 +17,13 @@
     const states=brazilianStates.map(state=>[state,state]);
     const nameAttr=(kind,id)=>'data-os-logistics-'+kind+'="'+esc(id)+'"';
     const number=(value,min,max)=>window.OrionFields.parseDecimal(value,{required:true,scale:0,min,max});
-    let policy,couriers,version=0,monitorTimer,monitorRead=0;
+    let policy,couriers,version=0,monitorTimer,monitorRead=0,courierSearchTimer;
     const stopMonitor=()=>{clearTimeout(monitorTimer);monitorRead++;};
     filters.search ??= '';
     filters.offset ??= 0;
     filters.active_only ??= false;
-    host.innerHTML=(couriersOnly?title('Entregadores','Cadastre sua equipe, libere acessos e acompanhe a disponibilidade.',routeButton('Ver entregas','entregas-delivery','os-outline','deliveryTruck')):title('Logística','Acompanhe a operação, organize as rotas e configure as entregas.',routeButton('Ver entregadores','entregadores-delivery','os-outline','users')))+
-      '<div id="osDeliveryLogisticsSections" aria-live="polite"></div>';
+    host.innerHTML=(couriersOnly?title('Entregadores','Gerencie a equipe e o acesso ao aplicativo.',canWrite()?button('Novo entregador','logistics-new-courier','','plus'):routeButton('Ver entregas','entregas-delivery','os-outline','deliveryTruck')):title('Logística','Acompanhe a operação, organize as rotas e configure as entregas.',routeButton('Ver entregadores','entregadores-delivery','os-outline','users')))+
+      '<div id="osDeliveryLogisticsSections"'+(couriersOnly?'':' aria-live="polite"')+'></div>';
     const output=host.querySelector('#osDeliveryLogisticsSections');
 
     function table(columns,rows) {
@@ -98,41 +98,85 @@
           command('Próxima','logistics-courier-next','chevron',couriers.has_more?'':'disabled')+'</div></div>':'')+'</section>';
     }
 
-    function courierDirectory(){
+    function courierOverview(){
       const sum=couriers.summary;
+      if(!sum)return '';
+      return '<div class="od-courier-metrics" aria-label="Resumo da equipe">'+
+        [['Entregadores',sum.total,'users'],['Ativos',sum.active,'check'],['Com acesso',sum.authorized,'shieldCheck'],['Em expediente',sum.in_shift,'clock']].map(([label,value,symbol])=>
+          '<div class="os-card os-metric"><div class="os-metric-head"><span>'+esc(label)+'</span>'+icon(symbol)+'</div><strong>'+esc(String(value))+'</strong></div>').join('')+'</div>';
+    }
+
+    function courierDirectory(){
+      const portal=couriers.portal_path;
+      return '<div data-courier-overview>'+courierOverview()+'</div>'+
+        '<section class="os-card od-courier-team" aria-labelledby="odCourierTeamHeading">'+
+        '<header class="od-courier-toolbar"><h2 id="odCourierTeamHeading">Equipe de entregas</h2>'+
+        (portal?'<a class="os-button os-outline os-small od-courier-portal" href="'+esc(portal)+'" target="_blank" rel="noopener noreferrer">'+icon('external')+'Central do entregador</a>':'')+'</header>'+
+        '<form id="osDeliveryCouriersFilter" class="od-courier-filters" role="search">'+
+        '<div class="od-courier-search">'+field('Buscar','logistics_courier_search','search',filters.search,'maxlength="120" placeholder="'+(canManagePolicy()?'Nome ou contato':'Nome ou telefone')+'"')+
+        '<span aria-hidden="true">'+icon('search')+'</span></div>'+
+        selectField('Situação','logistics_courier_status',[['all','Todos'],['active','Ativos']],filters.active_only?'active':'all')+
+        '<button type="submit" hidden>Buscar</button></form>'+
+        '<div data-courier-results aria-live="polite"></div>'+
+        '<footer class="od-courier-footer">'+
+        (canManagePolicy()?'<details class="od-courier-help"><summary>Como liberar o acesso?</summary><p>Cadastre o entregador com o e-mail dele. Em Gerenciar acesso, copie e envie o convite. Ele confirma o e-mail e define a própria senha, ou usa uma conta Orion existente. Não precisa de outra empresa ou assinatura.</p></details>':'')+
+        (canWrite()?routeButton('Ver entregas','entregas-delivery','os-ghost os-small','deliveryTruck'):'')+'</footer></section>';
+    }
+
+    function courierResults(){
       const authorized=canManagePolicy();
       const rows=couriers.items.map(c=>{
-        const status=!c.active?'Inativo':c.shift_started_at?(c.available?'Disponível':'Indisponível'):'Fora do expediente';
-        const access=!c.active?'Acesso bloqueado':!c.email?'Sem acesso':c.linked?'Conta vinculada':'Acesso liberado · primeiro acesso';
-        const actions=[];
-        if(canWrite())actions.push(['Editar','logistics-edit-courier','edit',nameAttr('courier',c.id)]);
-        if(authorized&&c.active)actions.push([c.email?'Gerenciar acesso':'Criar acesso','logistics-driver-access','user',nameAttr('courier',c.id)]);
-        return '<article class="os-card os-item-card os-delivery-order-card"><div class="os-delivery-order-head"><div class="od-order-identity"><span class="os-square-icon">'+icon('users')+'</span><div><h3>'+esc(c.name)+'</h3><p class="os-help">'+esc(c.phone?window.OrionFields.phoneDisplay(c.phone):'Telefone não informado')+'</p></div></div>'+badge(c.active?'active':'inactive',status)+'</div>'+
-          (authorized?'<p><strong>'+esc(access)+'</strong>'+(c.email?'<br><small>'+esc(c.email)+'</small>':'')+'</p><p class="os-help">'+esc(String(c.open_orders||0))+' pedido(s) sob responsabilidade</p>':'')+
-          writableActions(actions)+'</article>';
+        const status=!c.active?'Inativo':!authorized?'Ativo':c.shift_started_at?(c.available?'Disponível':'Indisponível'):'Fora do expediente';
+        const tone=!c.active?'inactive':!authorized?'active':c.shift_started_at?(c.available?'available':'hold'):'inactive';
+        const access=!c.active?'Acesso bloqueado':!c.email?'Sem acesso':c.linked?'Conta vinculada':'Acesso liberado';
+        const accessTone=!c.active||!c.email?'inactive':c.linked?'active':'pending';
+        const initials=String(c.name||'').trim().split(/\s+/u).filter(Boolean).slice(0,2).map(part=>Array.from(part)[0]).join('').toLocaleUpperCase('pt-BR')||'E';
+        const key=nameAttr('courier',c.id);
+        let actions=canWrite()?command('Editar','logistics-edit-courier','edit',key):'';
+        if(authorized&&c.active)actions+=command(c.email?'Gerenciar acesso':'Criar acesso','logistics-driver-access','lock',key);
+        return '<article class="od-courier-row'+(authorized?' od-courier-authorized':'')+'">'+
+          '<div class="od-courier-profile"><span class="od-courier-avatar" aria-hidden="true">'+esc(initials)+'</span><div class="od-courier-identity"><h3>'+esc(c.name)+'</h3><p>'+esc(c.phone?window.OrionFields.phoneDisplay(c.phone):'Telefone não informado')+'</p></div>'+
+          '<div class="od-courier-status">'+badge(tone,status)+'</div></div>'+
+          (authorized?'<div class="od-courier-details"><div class="od-courier-access"><span class="od-courier-label">Acesso ao aplicativo</span>'+badge(accessTone,access)+
+            (c.email?'<small>'+esc(c.email)+'</small>':'')+(c.active&&c.email&&!c.linked?'<small>Aguardando primeiro acesso</small>':'')+
+            '</div><div class="od-courier-orders"><span class="od-courier-label">Pedidos em aberto</span><strong>'+esc(String(c.open_orders??0))+'</strong></div></div>':'')+
+          (actions?'<div class="os-actions od-courier-actions">'+actions+'</div>':'')+'</article>';
       });
-      const portal=couriers.portal_path;
-      return (sum?'<div class="od-logistics-overview">'+[['Equipe',sum.total,'users'],['Ativos',sum.active,'check'],['Acessos liberados',sum.authorized,'user'],['Em expediente',sum.in_shift,'clock']].map(([label,value,symbol])=>'<div class="os-card"><span class="os-square-icon">'+icon(symbol)+'</span><div><small>'+esc(label)+'</small><strong>'+esc(String(value))+'</strong></div></div>').join('')+'</div>':'')+
-        '<section class="os-card os-section-gap"><div class="os-card-header"><div><h2>Equipe de entregas</h2><p>O acesso é individual e restrito a esta empresa.</p></div>'+
-        (canWrite()?button('Novo entregador','logistics-new-courier','', 'plus'):'')+'</div>'+
-        (portal?'<div class="os-actions"><a class="os-button os-outline" href="'+esc(portal)+'" target="_blank" rel="noopener noreferrer">Abrir Central do Entregador</a></div>':'')+
-        '<form id="osDeliveryCouriersFilter" class="os-filter-row">'+field('Buscar','logistics_courier_search','search',filters.search,'maxlength="120"')+
-        selectField('Situação','logistics_courier_status',[['all','Todos'],['active','Ativos']],filters.active_only?'active':'all')+
-        '<button type="submit" class="os-button os-outline">Filtrar</button></form></section>'+
-        '<div class="os-delivery-courier-directory">'+(rows.length?rows.join(''):empty('users','Nenhum entregador encontrado','Cadastre sua equipe para começar.'))+'</div>'+
-        ((couriers.offset||couriers.has_more)?'<div class="os-pagination"><span>Página '+(couriers.offset/couriers.limit+1)+'</span><div class="os-actions">'+command('Anterior','logistics-courier-prev','left',couriers.offset?'':'disabled')+command('Próxima','logistics-courier-next','chevron',couriers.has_more?'':'disabled')+'</div></div>':'')+
-        (authorized?'<section class="os-card os-section-gap"><h2>Como funciona o primeiro acesso</h2><p>1. Cadastre o entregador e informe o e-mail dele.</p><p>2. Em Gerenciar acesso, copie o convite e envie ao entregador.</p><p>3. O entregador cria sua própria senha e confirma o e-mail, ou entra com sua conta Orion existente. Não é necessário criar outra empresa nem assinar outro plano.</p></section>':'');
+      const filtered=!!(filters.search||filters.active_only);
+      return '<div class="od-courier-results-heading"><span>'+esc(String(rows.length))+' '+(rows.length===1?'entregador':'entregadores')+' nesta página</span></div>'+
+        (rows.length?'<div class="os-delivery-courier-directory">'+rows.join('')+'</div>':
+          empty('users','Nenhum entregador encontrado',filtered?'Experimente alterar a busca ou a situação.':'Cadastre sua equipe para começar.'))+
+        ((couriers.offset||couriers.has_more)?'<div class="os-pagination"><span>Página '+(couriers.offset/couriers.limit+1)+'</span><div class="os-actions">'+
+          command('Anterior','logistics-courier-prev','left',couriers.offset?'':'disabled')+command('Próxima','logistics-courier-next','chevron',couriers.has_more?'':'disabled')+'</div></div>':'');
+    }
+
+    function applyCourierFilters(form){
+      clearTimeout(courierSearchTimer);
+      if(!current()||!form.isConnected)return;
+      const names=form.elements,search=names.logistics_courier_search.value.trim(),active_only=names.logistics_courier_status.value==='active';
+      if(filters.search===search&&filters.active_only===active_only)return;
+      Object.assign(filters,{search,active_only,offset:0});
+      void read();
     }
 
     async function read() {
       const ticket=++version;
       stopMonitor();
-      output.innerHTML=loading(couriersOnly?'Carregando entregadores…':'Carregando logística…');
+      const previousResults=couriersOnly?output.querySelector('[data-courier-results]'):null;
+      if(previousResults)previousResults.setAttribute('aria-busy','true');
+      else output.innerHTML=loading(couriersOnly?'Carregando entregadores…':'Carregando logística…');
       try {
         if(couriersOnly){
           couriers=await call('/logistics/couriers'+(canManagePolicy()?'/access-directory':'')+'?'+query(filters));
           if(!current()||ticket!==version)return;
-          output.innerHTML=courierDirectory();window.OrionFields.refresh(output);return;
+          if(!previousResults){
+            output.innerHTML=courierDirectory();
+            window.OrionFields.refresh(output);
+          }else output.querySelector('[data-courier-overview]').innerHTML=courierOverview();
+          const results=output.querySelector('[data-courier-results]');
+          results.innerHTML=courierResults();
+          results.removeAttribute('aria-busy');
+          return;
         }
         const responses=await Promise.all([call('/logistics?include_offering=true'),call('/logistics/couriers?'+query(filters))]);
         if (!current()||ticket!==version) return;
@@ -152,7 +196,9 @@
         window.OrionFields.refresh(output);
       } catch (ex) {
         if (current()&&ticket===version) {
-          output.innerHTML=error(ex.message)+command('Tentar novamente','logistics-retry','refresh');
+          const target=previousResults||output;
+          target.innerHTML=error(ex.message)+command('Tentar novamente','logistics-retry','refresh');
+          target.removeAttribute('aria-busy');
         }
       }
     }
@@ -292,10 +338,12 @@
     }
 
     function editCourier(courier) {
-      const content='<div class="os-form-grid">'+field('Nome','logistics_courier_name','text',courier?.name||'','required maxlength="120"')+
+      const content=(couriersOnly?'<div class="od-courier-editor">':'')+
+        '<div class="'+(couriersOnly?'od-courier-editor-fields':'os-form-grid')+'">'+field('Nome','logistics_courier_name','text',courier?.name||'','required maxlength="120" placeholder="Nome completo"')+
         field('Telefone','logistics_courier_phone','tel',courier?.phone||'','autocomplete="tel" maxlength="40"')+'</div>'+
         checkField('Entregador ativo','logistics_courier_active',courier?.active??true)+
-        (!courier&&couriersOnly&&canManagePolicy()?'<div class="os-section-gap"><h3>Acesso à Central do Entregador</h3>'+field('E-mail do entregador','driver_email','email','','maxlength="254" autocomplete="off"')+'<p class="os-help">Preencha para liberar o acesso junto com o cadastro. Ele definirá a própria senha e confirmará o e-mail. Deixe vazio para cadastrar sem liberar acesso.</p></div>':'');
+        (!courier&&couriersOnly&&canManagePolicy()?'<section class="od-courier-editor-section"><h3>'+icon('shieldCheck')+'Acesso ao aplicativo</h3>'+field('E-mail do entregador (opcional)','driver_email','email','','maxlength="254" autocomplete="off"')+'<p class="os-help">Informe o e-mail para liberar o acesso. O entregador confirma o e-mail e cria a própria senha.</p></section>':'')+
+        (couriersOnly?'</div>':'');
       openEditor(courier?'Editar entregador':'Novo entregador',content,async(form,values,key)=>{
         const data={name:values.logistics_courier_name,phone:values.logistics_courier_phone||null,
           active:form.elements.logistics_courier_active.checked};
@@ -312,11 +360,21 @@
     host.addEventListener('submit',event=>{
       if (event.target.id!=='osDeliveryCouriersFilter'||!current()) return;
       event.preventDefault();
+      if(couriersOnly){applyCourierFilters(event.target);return;}
       const names=event.target.elements;
       Object.assign(filters,{search:names.logistics_courier_search.value.trim(),offset:0,active_only:names.logistics_courier_status.value==='active'});
       void read();
     });
+    host.addEventListener('input',event=>{
+      if(!couriersOnly||!current()||!event.target.matches('#osDeliveryCouriersFilter [name=logistics_courier_search]'))return;
+      clearTimeout(courierSearchTimer);
+      const form=event.target.form;
+      courierSearchTimer=setTimeout(()=>applyCourierFilters(form),280);
+    });
     host.addEventListener('change',event=>{
+      if(couriersOnly&&current()&&event.target.matches('#osDeliveryCouriersFilter [name=logistics_courier_status]')){
+        applyCourierFilters(event.target.form);return;
+      }
       if(!event.target.matches('[data-logistics-auto]')||!current()||!canManagePolicy())return;
       clearTimeout(monitorTimer);
       if(event.target.checked)void readMonitor(output.querySelector('[data-logistics-positions]'));
@@ -333,11 +391,12 @@
           if(!current()||!node.isConnected)return;
           const link=new URL(grant.portal_path.replace(/\/$/,'')+'/',location.origin),invite=new URL(link.href);
           invite.searchParams.set('primeiro-acesso','1');
-          const content=field('E-mail do entregador','driver_email','email',grant.email||'','maxlength="254" autocomplete="off"')+
-            '<p class="os-help">Salve para autorizar este e-mail. A conta será confirmada pelo próprio entregador. Apague o e-mail e salve para revogar a autorização.</p>'+
+          const content='<div class="od-courier-editor">'+field('E-mail do entregador','driver_email','email',grant.email||'','maxlength="254" autocomplete="off"')+
+            '<p class="os-help">Salve o e-mail para autorizar o acesso. Para revogar, apague o e-mail e salve.</p>'+
+            '<section class="od-courier-editor-section"><h3>'+icon('link')+'Convite de primeiro acesso</h3>'+
             field('Link de primeiro acesso','driver_portal','text',invite.href,'readonly')+
-            '<div class="os-actions"><button class="os-button os-outline" type="button" data-copy-driver>Copiar convite</button><a class="os-button os-outline" href="'+esc(link.href)+'" target="_blank" rel="noopener noreferrer">Abrir aplicativo</a></div>'+
-            '<p class="os-help" data-driver-copy-status aria-live="polite">'+(grant.email?'Convite disponível para o e-mail autorizado.':'Salve o e-mail antes de compartilhar o convite.')+'</p>';
+            '<div class="os-actions od-courier-invite-actions"><button class="os-button os-outline" type="button" data-copy-driver>'+icon('copy')+'Copiar convite</button><a class="os-button os-outline" href="'+esc(link.href)+'" target="_blank" rel="noopener noreferrer">'+icon('external')+'Abrir aplicativo</a></div>'+
+            '<p class="os-help" data-driver-copy-status aria-live="polite">'+(grant.email?'Convite disponível para o e-mail autorizado.':'Salve o e-mail antes de compartilhar o convite.')+'</p></section></div>';
           openEditor('Acesso do entregador',content,async(form,values)=>{
             const email=values.driver_email.trim().toLowerCase()||null;
             if(email!==grant.email)await call(path,'PUT',{email,expected_revision:grant.revision});
@@ -376,6 +435,7 @@
         return;
       }
       if (action==='logistics-courier-prev'||action==='logistics-courier-next') {
+        if(output.querySelector('[data-courier-results][aria-busy=true]'))return;
         filters.offset=Math.max(0,couriers.offset+(action==='logistics-courier-next'?couriers.limit:-couriers.limit));
         void read();return;
       }

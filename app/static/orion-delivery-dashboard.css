@@ -643,3 +643,92 @@ body:has(.os-delivery-workspace) #osDialog.os-delivery-dialog .os-delivery-custo
   .od-orders-filters .od-filter-pair{gap:6px}
   .od-orders-filters .od-filter-footer>.os-button{padding-inline:9px}
 }
+
+/* Dedicated courier directory: use Orion's tokens, not the order-card layout. */
+.os-delivery-workspace #page-suite[data-os-current-route="entregadores-delivery"] #osDeliveryLogisticsSections{
+  display:grid;gap:12px;min-width:0
+}
+.od-courier-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;min-width:0}
+.os-delivery-workspace #page-suite .od-courier-metrics .os-metric{padding:13px 14px;min-height:76px}
+.od-courier-metrics .os-metric-head{font-size:12px;line-height:1.4;gap:4px;margin-bottom:6px;align-items:flex-start}
+.od-courier-metrics .os-metric-head>span{min-width:0;overflow-wrap:anywhere}
+.od-courier-metrics .os-metric-head .os-icon{width:17px;height:17px;flex:none}
+.od-courier-metrics .os-metric>strong{font-size:23px;line-height:1.15;letter-spacing:-.02em}
+[data-courier-overview]:empty{display:none}
+.os-delivery-workspace #page-suite[data-os-current-route="entregadores-delivery"] .od-courier-team{padding:0!important;overflow:hidden;container-type:inline-size}
+.od-courier-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 14px 10px;min-width:0}
+.od-courier-toolbar h2{font:650 17px/1.35 var(--os-display);letter-spacing:-.01em;margin:0}
+.od-courier-toolbar .od-courier-portal{font-size:12px;gap:6px;flex:none;min-height:36px}
+.od-courier-portal .os-icon{width:14px;height:14px}
+.od-courier-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(105px,180px);gap:9px;align-items:end;padding:0 14px 12px;min-width:0}
+.od-courier-filters .os-field{width:100%;min-width:0;margin:0}
+.od-courier-search{position:relative;min-width:0}
+.os-delivery-workspace #page-suite .od-courier-filters :is(input[type=search],select){
+  width:100%;height:42px;min-height:42px;margin:0;box-sizing:border-box
+}
+.os-delivery-workspace #page-suite .od-courier-search input[type=search]{padding-inline-start:36px}
+.od-courier-search>span{position:absolute;inset-inline-start:11px;bottom:0;height:42px;display:flex;align-items:center;pointer-events:none;color:var(--os-muted)}
+.od-courier-search>span>.os-icon{width:17px;height:17px}
+.od-courier-results-heading{display:flex;align-items:center;padding:8px 14px;font-size:12px;color:var(--os-muted);background:var(--os-bg);border-block:1px solid var(--os-border)}
+.os-delivery-courier-directory{display:grid;min-width:0}
+.od-courier-row{display:grid;gap:12px;padding:13px 14px;min-width:0;border-bottom:1px solid var(--os-border)}
+.od-courier-row:last-child{border-bottom:0}
+.od-courier-profile{display:flex;align-items:center;gap:9px;min-width:0}
+.od-courier-avatar{display:grid;place-items:center;flex:0 0 40px;height:40px;border-radius:12px;background:var(--os-tint);color:var(--os-primary);font:650 14px/1 var(--os-display)}
+.od-courier-identity{min-width:0;flex:1}
+.od-courier-identity h3{margin:0;font:650 15px/1.35 var(--os-display);overflow-wrap:anywhere}
+.od-courier-identity p{margin:3px 0 0;color:var(--os-muted);font-size:12px;line-height:1.35;overflow-wrap:anywhere}
+.od-courier-status{min-width:0;max-width:44%;flex:0 1 auto;align-self:flex-start}
+.od-courier-row .os-badge{white-space:normal;text-align:center;line-height:1.3;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+.od-courier-details{display:grid;grid-template-columns:minmax(0,1fr) minmax(92px,auto);gap:12px;align-items:start;min-width:0}
+.od-courier-access,.od-courier-orders{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+.od-courier-label{font-size:11px;line-height:1.4;color:var(--os-muted)}
+.od-courier-access small{font-size:11px;color:var(--os-muted);overflow-wrap:anywhere;line-height:1.4}
+.od-courier-orders strong{font:650 18px/1.3 var(--os-display);overflow-wrap:anywhere}
+.od-courier-actions.os-actions{display:flex;flex-wrap:nowrap;justify-content:flex-end;align-items:center;gap:7px;margin:0;min-width:0}
+.od-courier-actions .os-button{white-space:normal;min-width:0;flex:0 1 auto;font-size:12px;padding-inline:10px}
+.od-courier-actions .os-button .os-icon{flex:none}
+.od-courier-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 10px;border-top:1px solid var(--os-border);padding:9px 14px}
+.od-courier-footer:empty{display:none}
+.od-courier-help{min-width:0;flex:1 1 155px;color:var(--os-muted);font-size:12px}
+.od-courier-help summary{font-weight:600;min-height:34px;display:flex;align-items:center;cursor:pointer}
+.od-courier-help p{margin:7px 0;line-height:1.55}
+.od-courier-footer .os-button{flex:0 0 auto;font-size:12px}
+[data-courier-results][aria-busy=true]{opacity:.65}
+.od-courier-editor{display:grid;gap:13px;min-width:0}
+.od-courier-editor-fields{display:grid;gap:10px;min-width:0}
+.od-courier-editor .os-field{margin:0;min-width:0}
+.od-courier-editor-section{display:grid;gap:9px;border:1px solid var(--os-border);background:var(--os-bg);border-radius:12px;padding:12px;min-width:0}
+.od-courier-editor-section h3{display:flex;align-items:center;gap:7px;font:650 14px/1.4 var(--os-display);margin:0}
+.od-courier-editor-section h3>.os-icon{width:17px;height:17px;color:var(--os-primary);flex:none}
+.od-courier-editor .os-help{margin:0;line-height:1.5}
+.od-courier-invite-actions.os-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0}
+.od-courier-invite-actions .os-button{min-width:0;flex:1 1 120px;font-size:12px;white-space:normal}
+@container (min-width:760px){
+  .od-courier-row{grid-template-columns:minmax(210px,1fr) auto;align-items:center;gap:16px}
+  .od-courier-row.od-courier-authorized{grid-template-columns:minmax(210px,1.15fr) minmax(220px,1fr) 222px}
+  .od-courier-actions.os-actions{align-self:center}
+}
+@media(max-width:767px){
+  .od-courier-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .os-delivery-workspace #page-suite .od-courier-metrics .os-metric{padding:10px 11px;min-height:66px}
+  .od-courier-metrics .os-metric>strong{font-size:21px}
+  .od-courier-toolbar{padding:12px 11px 10px;flex-wrap:wrap}
+  .od-courier-toolbar h2{font-size:16px}
+  .od-courier-filters{padding:0 11px 11px;grid-template-columns:minmax(0,1fr) minmax(88px,112px);gap:8px}
+  .od-courier-results-heading{padding-inline:11px}
+  .od-courier-row{padding:12px 11px;gap:10px}
+  .od-courier-avatar{flex-basis:35px;height:35px;border-radius:10px;font-size:13px}
+  .od-courier-actions.os-actions .os-button{min-height:38px}
+  .od-courier-footer{padding:8px 11px}
+}
+@media(max-width:360px){
+  .od-courier-toolbar .od-courier-portal{min-height:34px}
+  .od-courier-profile{display:grid;grid-template-columns:35px minmax(0,1fr);gap:4px 8px;align-items:center}
+  .od-courier-avatar{grid-row:1/3;align-self:start}
+  .od-courier-status{grid-column:2;max-width:100%;justify-self:start}
+  .od-courier-details{gap:8px;grid-template-columns:minmax(0,1fr) 90px}
+  .od-courier-filters{grid-template-columns:minmax(0,1fr) 90px;gap:6px}
+  .od-courier-actions.os-actions{gap:6px}
+  .od-courier-actions.os-actions .os-button{padding-inline:8px}
+}
