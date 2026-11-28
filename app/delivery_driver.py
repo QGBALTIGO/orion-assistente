@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from app import commercial_service as commerce, delivery_catalog as catalog, delivery_logistics as logistics
 from app import delivery_route_batches as route_batches
+from app import email_outbox, email_transport
 from app.business_profile_schemas import ProfileModel
 from app.commercial_schemas import IdempotencyKey
 from app.delivery_payments import ReceivedMethod, Tender
@@ -25,10 +26,10 @@ class Grant(ProfileModel):
     @classmethod
     def valid_email(cls,value):
         if value is None: return None
-        value=value.strip().lower()
-        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",value):
-            raise ValueError("Informe o e-mail verificado que o entregador usa na Orion")
-        return value
+        try:
+            return email_transport.normalize_recipient(value)
+        except ValueError:
+            raise ValueError("Informe um e-mail válido para o entregador") from None
 
 
 class Enroll(logistics.CourierCreate):
@@ -158,13 +159,19 @@ async def grant_state(db,tenant,courier):
     await logistics.active_courier(db,tenant,courier)
     row=(await db.execute(text("""SELECT email,revision,shift_started_at,available FROM delivery_driver_access
         WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":courier})).mappings().first()
-    return {**(dict(row) if row else {"email":None,"revision":0,"shift_started_at":None,"available":False}),
-            "portal_path":f"/entregador/{tenant}"}
+    result = dict(row) if row else {"email":None,"revision":0,"shift_started_at":None,"available":False}
+    delivery = (await email_outbox.courier_invitation_delivery(db,tenant,courier,result["revision"])
+                if result["email"] else email_outbox.delivery_result("manual"))
+    return {**result,"portal_path":f"/entregador/{tenant}","email_delivery":delivery}
 
 
 async def set_grant(db,tenant,access,courier,payload):
     await logistics.lock_policy(db,tenant,exclusive=True)
-    await logistics.active_courier(db,tenant,courier,lock=True)
+    person = await logistics.active_courier(db,tenant,courier,lock=True)
+    prior = (await db.execute(text("SELECT email,revision FROM delivery_driver_access WHERE tenant_id=:t AND courier_id=:c"),
+                              {"t":tenant,"c":courier})).mappings().first()
+    if prior and prior["revision"] == payload.expected_revision and prior["email"] == payload.email:
+        return await grant_state(db,tenant,courier)
     await route_batches.release_reservations(db,tenant,courier)
     args={"t":tenant,"c":courier,"email":payload.email,"actor":access.account_id,"rev":payload.expected_revision}
     if payload.expected_revision==0:
@@ -176,7 +183,13 @@ async def set_grant(db,tenant,access,courier,payload):
             WHERE tenant_id=:t AND courier_id=:c AND revision=:rev RETURNING revision"""),args)
     if revision is None: raise HTTPException(409,"O vínculo mudou. Abra o cadastro novamente.")
     await audit(db,tenant,"driver_access_changed","delivery_courier",courier)
-    return await grant_state(db,tenant,courier)
+    result = await grant_state(db,tenant,courier)
+    if payload.email:
+        business = await db.scalar(text("SELECT name FROM tenants WHERE id=:t"),{"t":tenant})
+        result["email_delivery"] = await email_outbox.enqueue_courier_invite(
+            db,tenant_id=tenant,courier_id=courier,revision=revision,recipient=payload.email,
+            business_name=business,courier_name=person["name"])
+    return result
 
 
 async def identity(db,tenant,claims):
@@ -388,5 +401,6 @@ async def enroll(db,tenant,access,payload):
         courier=await logistics.create_courier(db,tenant,access,logistics.CourierCreate(
             name=payload.name,phone=payload.phone,active=True,idempotency_key=key))
         grant=await set_grant(db,tenant,access,courier["id"],Grant(email=payload.email,expected_revision=0))
-        return {**courier,"email":grant["email"],"access_revision":grant["revision"],"portal_path":grant["portal_path"]}
+        return {**courier,"email":grant["email"],"access_revision":grant["revision"],"portal_path":grant["portal_path"],
+                "email_delivery":grant["email_delivery"]}
     return await catalog.run_once(db,tenant,payload,"courier_enroll",None,write)

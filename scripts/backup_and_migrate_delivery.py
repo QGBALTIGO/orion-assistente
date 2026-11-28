@@ -77,6 +77,7 @@ PHASES = (
     "0116_delivery_manual_pix",
     "0117_delivery_whatsapp_intake",
     "0118_delivery_route_batches",
+    "0119_delivery_invite_email",
 )
 TABLES = {
     "0116_delivery_manual_pix": ("delivery_pix_settings", "delivery_pix_orders"),
@@ -93,6 +94,7 @@ TABLES = {
     "0109_delivery_catalog_editor": ("delivery_product_profiles",),
 }
 COLUMNS = {
+    "0119_delivery_invite_email": (("panel_email_outbox", "courier_id"), ("panel_email_outbox", "courier_revision")),
     "0118_delivery_route_batches": (("delivery_driver_assignments", "route_batch_id"), ("delivery_driver_assignments", "route_position")),
     "0113_delivery_order_intake": tuple(("delivery_order_details", key) for key in
         ("intake_channel", "tender_preference", "change_for_cents", "operator_note")),
@@ -201,6 +203,22 @@ def delivery_schema_ready(raw, phases):
           AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.delivery_driver_assignments')
             AND conname='ck_delivery_route_position' AND convalidated)
           AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.delivery_driver_batch_position') AND indisunique AND indisvalid)
+    """):
+        return False
+    if "0119_delivery_invite_email" in phases and not read_contract(raw, """
+        SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.panel_email_outbox')
+            AND conname='ck_email_courier_source' AND convalidated)
+          AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.uq_email_courier_revision') AND indisunique AND indisvalid)
+          AND NOT has_table_privilege('app_runtime','public.panel_email_outbox','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+          AND (SELECT count(*)=3 AND coalesce(bool_and(p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog']
+            AND has_function_privilege(e.allowed,p.oid,'EXECUTE') AND NOT has_function_privilege(e.denied,p.oid,'EXECUTE')
+            AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                WHERE a.grantee=0 AND a.privilege_type='EXECUTE')),false)
+            FROM (VALUES
+              ('public.queue_delivery_courier_invite(uuid,uuid,integer,text,text,timestamptz)','app_runtime','app_support'),
+              ('public.delivery_courier_invite_status(uuid,uuid,integer)','app_runtime','app_support'),
+              ('public.current_delivery_courier_invite(uuid)','app_support','app_runtime')
+            ) e(signature,allowed,denied) JOIN pg_proc p ON p.oid=to_regprocedure(e.signature))
     """):
         return False
     columns = [column for phase in phases for column in COLUMNS.get(phase, ())]

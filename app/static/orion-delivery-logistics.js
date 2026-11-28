@@ -119,7 +119,7 @@
         '<button type="submit" hidden>Buscar</button></form>'+
         '<div data-courier-results aria-live="polite"></div>'+
         '<footer class="od-courier-footer">'+
-        (canManagePolicy()?'<details class="od-courier-help"><summary><span class="od-courier-help-label">'+icon('info')+'Como liberar o acesso?</span></summary><p>Cadastre o entregador com o e-mail dele. Em Gerenciar acesso, copie e envie o convite. Ele confirma o e-mail e define a própria senha, ou usa uma conta Orion existente. Não precisa de outra empresa ou assinatura.</p></details>':'')+
+        (canManagePolicy()?'<details class="od-courier-help"><summary><span class="od-courier-help-label">'+icon('info')+'Como liberar o acesso?</span></summary><p>Cadastre o entregador com o e-mail dele. A Orion envia o convite automaticamente. Em Gerenciar acesso, você também pode copiar o link. Ele confirma o e-mail e define a própria senha, ou usa uma conta Orion existente. Não precisa de outra empresa ou assinatura.</p></details>':'')+
         (canWrite()?routeButton('Ver entregas','entregas-delivery','os-ghost os-small','deliveryTruck'):'')+'</footer></section>';
     }
 
@@ -340,12 +340,20 @@
       },'Remoção concluída.',{label:'Remover'});
     }
 
+    function invitationSaved(prefix,saved){
+      const status=saved?.email_delivery?.status;
+      if(status==='queued')return prefix+' Convite por e-mail na fila de envio.';
+      if(status==='accepted')return prefix+' Convite aceito pelo serviço de e-mail.';
+      if(status==='uncertain')return prefix+' Envio em verificação.';
+      if(status&&status!=='manual')return prefix+' Envio indisponível. Confira o convite em Gerenciar acesso.';
+      return prefix;
+    }
     function editCourier(courier) {
       const content=(couriersOnly?'<div class="od-courier-editor">':'')+
         '<div class="'+(couriersOnly?'od-courier-editor-fields':'os-form-grid')+'">'+field('Nome','logistics_courier_name','text',courier?.name||'','required maxlength="120" placeholder="Nome completo"')+
         field('Telefone','logistics_courier_phone','tel',courier?.phone||'','autocomplete="tel" maxlength="40"')+'</div>'+
         checkField('Entregador ativo','logistics_courier_active',courier?.active??true)+
-        (!courier&&couriersOnly&&canManagePolicy()?'<section class="od-courier-editor-section"><h3>'+icon('shieldCheck')+'Acesso ao aplicativo</h3>'+field('E-mail do entregador (opcional)','driver_email','email','','maxlength="254" autocomplete="off"')+'<p class="os-help">Informe o e-mail para liberar o acesso. O entregador confirma o e-mail e cria a própria senha.</p></section>':'')+
+        (!courier&&couriersOnly&&canManagePolicy()?'<section class="od-courier-editor-section"><h3>'+icon('shieldCheck')+'Acesso ao aplicativo</h3>'+field('E-mail do entregador (opcional)','driver_email','email','','maxlength="254" autocomplete="off"')+'<p class="os-help">Ao salvar com e-mail, a Orion envia o convite automaticamente. O entregador confirma o e-mail e cria a própria senha.</p></section>':'')+
         (couriersOnly?'</div>':'');
       openEditor(courier?'Editar entregador':'Novo entregador',content,async(form,values,key)=>{
         const data={name:values.logistics_courier_name,phone:values.logistics_courier_phone||null,
@@ -357,7 +365,8 @@
           {...data,expected_revision:courier.revision}):email?await call('/logistics/couriers/enroll','POST',{...enrollment,idempotency_key:key(enrollment)}):await call('/logistics/couriers','POST',{...data,idempotency_key:key(data)});
         if (!saved?.id) throw Error('Confira o cadastro antes de repetir.');
         if (!courier) Object.assign(filters,{search:'',offset:0,active_only:false});
-      },'Entregador salvo.');
+        return saved;
+      },saved=>invitationSaved('Entregador salvo.',saved));
     }
 
     host.addEventListener('submit',event=>{
@@ -395,15 +404,15 @@
           const link=new URL(grant.portal_path.replace(/\/$/,'')+'/',location.origin),invite=new URL(link.href);
           invite.searchParams.set('primeiro-acesso','1');
           const content='<div class="od-courier-editor">'+field('E-mail do entregador','driver_email','email',grant.email||'','maxlength="254" autocomplete="off"')+
-            '<p class="os-help">Salve o e-mail para autorizar o acesso. Para revogar, apague o e-mail e salve.</p>'+
+            '<p class="os-help">Ao salvar um novo e-mail, o convite é enviado automaticamente. Para revogar, apague o e-mail e salve.</p>'+
             '<section class="od-courier-editor-section"><h3>'+icon('link')+'Convite de primeiro acesso</h3>'+
             field('Link de primeiro acesso','driver_portal','text',invite.href,'readonly')+
             '<div class="os-actions od-courier-invite-actions"><button class="os-button os-outline" type="button" data-copy-driver>'+icon('copy')+'Copiar convite</button><a class="os-button os-outline" href="'+esc(link.href)+'" target="_blank" rel="noopener noreferrer">'+icon('external')+'Abrir aplicativo</a></div>'+
-            '<p class="os-help" data-driver-copy-status aria-live="polite">'+(grant.email?'Convite disponível para o e-mail autorizado.':'Salve o e-mail antes de compartilhar o convite.')+'</p></section></div>';
+            '<p class="os-help" data-driver-copy-status aria-live="polite">'+(grant.email?esc(grant.email_delivery?.message||'Convite disponível para o e-mail autorizado.'):'Salve o e-mail antes de compartilhar o convite.')+'</p></section></div>';
           openEditor('Acesso do entregador',content,async(form,values)=>{
             const email=values.driver_email.trim().toLowerCase()||null;
-            if(email!==grant.email)await call(path,'PUT',{email,expected_revision:grant.revision});
-          },'Acesso do entregador salvo.',{label:'Salvar acesso',bind:dialog=>{
+            if(email!==grant.email)return await call(path,'PUT',{email,expected_revision:grant.revision});
+          },saved=>invitationSaved('Acesso do entregador salvo.',saved),{label:'Salvar acesso',bind:dialog=>{
             const form=dialog.querySelector('form'),copy=dialog.querySelector('[data-copy-driver]'),status=dialog.querySelector('[data-driver-copy-status]');
             const sync=()=>{copy.disabled=!grant.email||form.elements.driver_email.value.trim().toLowerCase()!==grant.email;};
             form.elements.driver_email.addEventListener('input',sync);sync();

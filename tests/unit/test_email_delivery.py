@@ -33,7 +33,7 @@ def mail_settings(monkeypatch):
 @pytest.mark.parametrize("kind", sorted(transport.KINDS))
 def test_all_templates_have_text_html_canonical_url_and_escape_business(kind):
     payload = transport.render_message("Person@EXAMPLE.TEST", kind, code="012345",
-        invitation_token="A" * 43, business_name='<img src=x onerror="bad()"> & Cia')
+        invitation_token="A" * 43, driver_tenant_id=uuid4(), courier_name="Entregador", business_name='<img src=x onerror="bad()"> & Cia')
     assert set(payload) == {"from", "to", "subject", "text", "html"}
     assert payload["to"] == ["person@example.test"]
     assert "https://orion.example.test/" in payload["html"] and "https://orion.example.test/" in payload["text"]
@@ -239,3 +239,35 @@ async def test_pre_migration_scanner_does_not_swallow_other_database_errors(monk
     monkeypatch.setattr(catalog_api,"support_session_factory",lambda: DB)
     with pytest.raises(SQLAlchemyError,match="synthetic_sql_failure"):
         await outbox.scan_email_outbox({"redis":Cache()})
+
+
+def test_courier_template_is_branded_and_only_links_to_tenant_driver_portal():
+    tenant=uuid4()
+    payload=transport.render_message("person@example.test","courier_invite",
+        driver_tenant_id=tenant,courier_name='<b>Ana</b>',business_name='<img src=x> Distribuidora')
+    assert payload["subject"]=="Seu convite para a Central do Entregador — Orion"
+    url=f"https://orion.example.test/entregador/{tenant}/?primeiro-acesso=1"
+    assert url in payload["text"] and url in payload["html"]
+    assert "Abrir Central do Entregador" in payload["html"]
+    assert "&lt;b&gt;Ana&lt;/b&gt;" in payload["html"] and "<img src=x>" not in payload["html"]
+    assert "confirme o e-mail" in payload["text"]
+    assert "Não é necessário criar outra empresa" in payload["text"]
+    assert "/convite#token=" not in payload["html"]
+    for invalid in (None, "https://external.example/path", "invalid"):
+        with pytest.raises(ValueError,match="invalid_courier_tenant"):
+            transport.render_message("person@example.test","courier_invite",driver_tenant_id=invalid)
+
+@pytest.mark.asyncio
+async def test_courier_enqueue_uses_only_scoped_encrypted_function():
+    class DB:
+        async def scalar(self, sql, params):
+            assert "public.queue_delivery_courier_invite" in str(sql)
+            assert "person@example.test" not in json.dumps(params,default=str)
+            payload=json.loads(transport.cipher().decrypt(params["payload"].encode()))
+            assert payload["to"]==["person@example.test"]
+            assert str(params["tenant"]) in payload["text"]
+            assert params["revision"]==1
+            return "pending"
+    result=await outbox.enqueue_courier_invite(DB(),tenant_id=uuid4(),courier_id=uuid4(),revision=1,
+        recipient="person@example.test",business_name="Empresa",courier_name="Pessoa")
+    assert result["status"]=="queued"

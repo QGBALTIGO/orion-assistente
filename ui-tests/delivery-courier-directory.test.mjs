@@ -14,7 +14,7 @@ test('owner finds dedicated Entregadores and enrolls verified-email access in on
       const path=url.split('?')[0];
       if(path.endsWith('/logistics/couriers/enroll')&&method==='POST'){
         enrollment=data;const c={id:ID,name:data.name,phone:data.phone,active:true,revision:1,email:data.email,access_revision:1,linked:false,open_orders:0};
-        rows=[c];return c;
+        rows=[c];return {...c,email_delivery:{status:'queued',message:'Convite na fila de envio de e-mail.'}};
       }
       if(path.endsWith('/logistics/couriers/access-directory'))return {items:rows,offset:0,limit:25,has_more:false,portal_path:PORTAL,summary:{total:rows.length,active:rows.length,authorized:rows.length,in_shift:0}};
       if(path.endsWith('/logistics/couriers/'+ID+'/portal'))return {email:rows[0].email,revision:1,portal_path:PORTAL};
@@ -30,6 +30,7 @@ test('owner finds dedicated Entregadores and enrolls verified-email access in on
   h.document.querySelector('#osDialog button[type=submit]').click();await flush();
   assert.equal(enrollment.email,'motorista@example.test');
   assert.equal(enrollment.name,'Entregador teste');
+  assert.match(h.document.querySelector('#osToastRegion').textContent,/Convite por e-mail na fila de envio/);
   assert.match(h.document.querySelector('#osDeliveryLogisticsSections').textContent,/Acesso liberado/);
   h.click('[data-os-action=logistics-driver-access]');await flush();
   assert.match(h.document.querySelector('#osDialog [name=driver_portal]').value,/\?primeiro-acesso=1$/);

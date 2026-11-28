@@ -110,6 +110,31 @@ async def enqueue(db, *, kind, recipient, dedupe_key, account_id=None, tenant_id
     return delivery_result({"pending": "queued", "dead": "failed"}.get(row["status"], row["status"]))
 
 
+async def enqueue_courier_invite(db, *, tenant_id, courier_id, revision, recipient, business_name, courier_name):
+    """Insert in the same tenant transaction, through the narrow definer function."""
+    if not transport.configured():
+        return delivery_result("disabled")
+    recipient = transport.normalize_recipient(recipient)
+    if not transport.allowed_recipient(recipient):
+        return delivery_result("suppressed")
+    payload = transport.render_message(recipient, "courier_invite", driver_tenant_id=tenant_id,
+                                       business_name=business_name, courier_name=courier_name)
+    encrypted = transport.cipher().encrypt(json.dumps(payload, ensure_ascii=False,
+        sort_keys=True, separators=(",", ":")).encode()).decode()
+    expiry = datetime.now(timezone.utc) + MAX_RETRY_AGE - timedelta(seconds=60)
+    status = await db.scalar(text("""SELECT public.queue_delivery_courier_invite(
+        :tenant,:courier,:revision,:recipient,:payload,:expiry)"""), {
+        "tenant": tenant_id, "courier": courier_id, "revision": revision,
+        "recipient": recipient_digest(recipient), "payload": encrypted, "expiry": expiry})
+    return delivery_result({"pending": "queued", "dead": "failed"}.get(status, status))
+
+
+async def courier_invitation_delivery(db, tenant_id, courier_id, revision):
+    status = await db.scalar(text("SELECT public.delivery_courier_invite_status(:t,:c,:r)"),
+                             {"t": tenant_id, "c": courier_id, "r": revision})
+    return delivery_result({"pending": "queued", "dead": "failed"}.get(status, status) if status else "manual")
+
+
 async def invitation_delivery(db, invitation):
     if not invitation.get("email"):
         return delivery_result("manual")
@@ -126,6 +151,12 @@ async def _source_is_current(db, row):
             WHERE id=:id AND used_at IS NULL AND expires_at>clock_timestamp() FOR SHARE"""),
             {"id": row["token_id"]})).scalar_one_or_none()
         return current is not None
+    if row["kind"] == "courier_invite":
+        email = await db.scalar(text("SELECT public.current_delivery_courier_invite(:id)"), {"id": row["id"]})
+        try:
+            return bool(email) and hmac.compare_digest(row["recipient_digest"], recipient_digest(email))
+        except (ValueError, TypeError):
+            return False
     if row["kind"] == "team_invite":
         current = (await db.execute(text("""SELECT id FROM management_team_invitations
             WHERE id=:id AND status='pending' AND expires_at>clock_timestamp() FOR SHARE"""),

@@ -5,6 +5,7 @@ exceptions. A provider receipt means accepted, never delivered to the mailbox.
 """
 from email.utils import parseaddr
 from html import escape
+from uuid import UUID
 import hmac
 import os
 import re
@@ -13,7 +14,7 @@ from cryptography.fernet import Fernet
 import httpx
 
 KINDS = frozenset({"verify", "reset", "password_changed", "team_invite",
-                   "team_access_approved", "team_access_revoked"})
+                   "team_access_approved", "team_access_revoked", "courier_invite"})
 
 
 class EmailProviderError(Exception):
@@ -79,7 +80,8 @@ def _plain(value, limit=120):
     return "".join(c for c in value if ord(c) >= 32 and ord(c) != 127)[:limit]
 
 
-def render_message(recipient, kind, *, code=None, invitation_token=None, business_name=None, origin=None, professional_portal=False):
+def render_message(recipient, kind, *, code=None, invitation_token=None, business_name=None, origin=None, professional_portal=False,
+                   driver_tenant_id=None, courier_name=None):
     """Freeze the complete provider payload once; retries must be identical."""
     recipient = normalize_recipient(recipient)
     if kind not in KINDS:
@@ -90,6 +92,7 @@ def render_message(recipient, kind, *, code=None, invitation_token=None, busines
         raise ValueError("invalid_email_origin")
     business = _plain(business_name) or "sua empresa"
     link = canonical + "/panel"
+    cta = "Acessar Orion"
     if kind in {"verify", "reset"}:
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
             raise ValueError("invalid_email_code")
@@ -111,6 +114,26 @@ def render_message(recipient, kind, *, code=None, invitation_token=None, busines
                 "Você recebeu um convite para " + business + ". Entre com o e-mail que recebeu este convite e solicite acesso. O proprietário revisará a solicitação. O convite expira em sete dias. Se não esperava este convite, ignore a mensagem.")
         link = canonical + "/convite#token=" + invitation_token
         content = '<p>' + escape(body) + '</p>'
+    elif kind == "courier_invite":
+        try:
+            tenant = str(UUID(str(driver_tenant_id)))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("invalid_courier_tenant") from None
+        name = _plain(courier_name) or "entregador"
+        subject = "Seu convite para a Central do Entregador — Orion"
+        link = canonical + "/entregador/" + tenant + "/?primeiro-acesso=1"
+        cta = "Abrir Central do Entregador"
+        hello = "Olá, " + name + "!"
+        intro = "A empresa " + business + " liberou seu acesso à Central do Entregador Orion."
+        instructions = ("Se já possui uma conta Orion, entre com o mesmo e-mail que recebeu este convite. "
+                        "Caso contrário, crie sua conta, defina sua senha e confirme o e-mail. "
+                        "Não é necessário criar outra empresa ou contratar um plano.")
+        safety = "Se não esperava este convite, ignore esta mensagem. O convite não substitui a confirmação do e-mail."
+        body = hello + "\n\n" + intro + "\n\n" + instructions + "\n\n" + safety
+        content = ('<p style="font-weight:bold;font-size:20px;margin:0 0 12px">' + escape(hello) + '</p>'
+                   '<p>' + escape(intro) + '</p><div style="padding:14px 16px;background:#f5f8fc;border-radius:10px">'
+                   '<strong>Como começar</strong><p style="margin:8px 0 0">' + escape(instructions)
+                   + '</p></div><p style="font-size:13px;color:#65738a">' + escape(safety) + '</p>')
     elif kind == "password_changed":
         subject = "Sua senha foi alterada — Orion"
         body = "A senha da sua conta Orion foi alterada. As sessões anteriores foram invalidadas. Se não reconhece esta alteração, recupere sua senha no site oficial. Nunca compartilhe códigos de acesso."
@@ -129,7 +152,7 @@ def render_message(recipient, kind, *, code=None, invitation_token=None, busines
             '<img src="' + escape(canonical, quote=True) + '/brand/orion-email-logo.png" width="176" height="61" '
             'alt="Orion — Recepcionista Digital" style="display:block;border:0;width:176px;max-width:100%;height:auto;margin:0 0 28px"></a>'
             + content + '<p style="margin:24px 0"><a href="' + escape(link, quote=True)
-            + '" style="display:inline-block;background:#347fff;color:#ffffff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Acessar Orion</a></p>'
+            + '" style="display:inline-block;background:#347fff;color:#ffffff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">' + escape(cta) + '</a></p>'
             '<p style="margin:24px 0 0;padding-top:20px;border-top:1px solid #dce4ef;font-size:12px;color:#65738a">'
             'Mensagem automática do Orion. Não responda com senhas ou códigos.</p></td></tr></table></td></tr></table></body></html>')
     return {"from": sender(), "to": [recipient], "subject": subject,
