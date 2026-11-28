@@ -1,51 +1,25 @@
-FROM python:3.12-slim-bookworm
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
+# Immutable inventory-only overlay on the current production API.
+FROM ghcr.io/qgbaltigo/orion-assistente-api@sha256:5dc0124234f01c64cd707a4cd2e6878cd827c778b4eea1cb4741451394a2a121 AS candidate
 WORKDIR /srv/app
-# PostgreSQL 16 matches the production server. These clients are used only by
-# the explicit one-time migration script; the normal startup remains unchanged.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl openssh-client \
-    && install -d /usr/share/postgresql-common/pgdg \
-    && curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
-       --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
-       --connect-timeout 15 --max-time 90 \
-       https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-       -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-    && echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-client-16 ffmpeg \
-    && ffmpeg -version >/dev/null && ffprobe -version >/dev/null \
-    && pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 16\.' \
-    && pg_restore --version | grep -E '^pg_restore \(PostgreSQL\) 16\.' \
-    && rm -rf /var/lib/apt/lists/*
-# Fixed upstream release and digest, independent of a mutable image tag.
-# The production Railway service uses Linux amd64.
-RUN curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-       --http1.1 --retry 5 --retry-all-errors --retry-delay 2 \
-       --connect-timeout 15 --max-time 90 \
-       https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.gz \
-       -o /tmp/orion-chisel.gz \
-    && echo 'f3f180f1d93aa72cce4e6386f98cc06569a0146fbd65eb4423cf83e6434bcfe6  /tmp/orion-chisel.gz' | sha256sum -c - \
-    && gzip -dc /tmp/orion-chisel.gz > /usr/local/bin/chisel \
-    && echo '811362311f13ac4bdc42fe4e7650aca618a68e3a40f930de88536d18b14d2b52  /usr/local/bin/chisel' | sha256sum -c - \
-    && chmod 0755 /usr/local/bin/chisel \
-    && /usr/local/bin/chisel --version | grep -F '1.12.0' \
-    && rm /tmp/orion-chisel.gz
-COPY pyproject.toml requirements.lock ./
-COPY app/ ./app/
-COPY alembic/ ./alembic/
-COPY alembic.ini ./
-COPY tests/ ./tests/
-COPY scripts/ ./scripts/
-COPY landing/ ./landing/
-RUN pip install --no-cache-dir -c requirements.lock ".[test]" \
-    && python -m pip check \
-    && useradd --uid 10001 --create-home appuser
+COPY deploy/inventory-baseline.sha256 /tmp/inventory-baseline.sha256
+RUN sha256sum -c /tmp/inventory-baseline.sha256
+COPY app/delivery_api.py app/delivery_catalog.py /srv/app/app/
+COPY app/static/orion-delivery-catalog.js app/static/orion-delivery-editor.css app/static/orion-delivery-editor.js /srv/app/app/static/
+COPY deploy/inventory-candidate.sha256 /tmp/inventory-candidate.sha256
+RUN sha256sum -c /tmp/inventory-candidate.sha256 && python -B -c 'from app.delivery_api import router; assert any(r.path.endswith("/availability") and "PATCH" in r.methods for r in router.routes)'
 
+# Only this disposable build stage contains a test database and test packages.
+FROM candidate AS qualification
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-16 redis-server && rm -rf /var/lib/apt/lists/*
+COPY tests/ /srv/app/tests/
+COPY infra/postgres/init/001-roles.sql /tmp/inventory-test-roles.sql
+COPY scripts/qualify_inventory_overlay.sh /tmp/qualify_inventory_overlay.sh
+RUN --network=none env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 /bin/sh /tmp/qualify_inventory_overlay.sh
+
+# This COPY is a dependency on successful qualification; no database or test
+# environment is copied into the final image. Inherit the production start user.
+FROM candidate AS release
+COPY --from=qualification /tmp/orion-inventory-qualified /tmp/orion-inventory-qualified
+LABEL org.opencontainers.image.revision="0542d46f53cf8fbfae0b1e2153bd4cde9ff596f0"
 USER appuser
-EXPOSE 8000
-CMD ["python", "-m", "scripts.start_api"]
