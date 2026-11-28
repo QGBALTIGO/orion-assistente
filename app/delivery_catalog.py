@@ -336,7 +336,7 @@ async def require_unreserved_product(db, tenant, product_id):
     # product-before-inventory ordering. A failed check rolls back the edit.
     stocks = (await db.execute(text("""
         SELECT i.reserved_quantity FROM commercial_inventory i
-        JOIN commercial_variants v ON (v.tenant_id,v.id)=(i.tenant_id,v.variant_id)
+        JOIN commercial_variants v ON (v.tenant_id,v.id)=(i.tenant_id,i.variant_id)
         WHERE v.tenant_id=:t AND v.product_id=:p
         ORDER BY i.variant_id FOR UPDATE OF i
     """), {"t": tenant, "p": product_id})).scalars().all()
