@@ -186,7 +186,7 @@ test('Delivery customer opens a commercial history without scheduling permission
   const h=await makeSuite({initialRoute:'clientes',permissions:plan,respond:path=>{
     if(path.includes('/delivery/order-customers/')&&path.includes('/profile?'))return profile;
     if(path.endsWith('/management/customers/'+id))return record;
-    if(path.includes('/management/customers?'))return {items:[record],total:1};
+    if(path.includes('/delivery/crm/customers?'))return {items:[record],total:1,active_total:1,limit:50,offset:0};
     return defaultResponse(path);
   }});
   t.after(()=>h.close());await flush();

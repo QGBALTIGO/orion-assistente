@@ -1,0 +1,79 @@
+name: Orion - CRM Delivery
+on:
+  pull_request:
+    branches: [codex/delivery-inventory-polish-20261128]
+    paths:
+      - 'app/static/orion-delivery-editor.css'
+      - 'tests/e2e/browser_delivery_crm.py'
+      - '.github/workflows/delivery-crm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualify:
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/delivery-crm-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:124b66e4bdfbf4dae785739ae24afd401f93dc0624a3e4383888c444d94f25c4
+      BEFORE: b03ca3078f0390540bc02a1d7b6c24c25d5b279a
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-crm-filter-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Overlay CSS revisado sobre producao
+        run: |
+          set -euo pipefail
+          f=app/static/orion-delivery-editor.css
+          mkdir -p release-overlay/source/app/static
+          cp "$f" "release-overlay/source/$f"
+          docker pull "$BASE"
+          cid="$(docker create "$BASE")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/srv/app/$f" release-overlay/baseline
+          git show "$BEFORE:$f" > release-overlay/expected
+          cmp release-overlay/baseline release-overlay/expected
+          printf 'FROM %s\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision="%s"\n' "$BASE" "$GITHUB_SHA" > release-overlay/Dockerfile
+          docker build --platform linux/amd64 -t "$IMAGE" release-overlay
+          docker rm "$cid"
+          cid="$(docker create "$IMAGE")"
+          docker cp "$cid:/srv/app/app/static/." app/static/
+          cmp "$f" "release-overlay/source/$f"
+      - name: Testar filtros e regressao de CRM em Chromium e WebKit
+        run: |
+          set -euo pipefail
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-*.test.mjs ui-tests/disclosure-design.test.mjs ui-tests/orion-focus-modality.test.mjs
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python tests/e2e/browser_delivery_crm.py
+      - name: Publicar imagem homologada
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee crm-filter-image.txt
+          sha256sum app/static/orion-delivery-editor.css
+          cat crm-filter-image.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crm-filter-qualification
+          path: |
+            crm-filter-image.txt
+            artifacts/delivery-crm/*.png
