@@ -410,7 +410,14 @@ async def detail(db, tenant, kind, identity):
     )
     if not result:
         raise HTTPException(404, "Documento não encontrado.")
-    return result[0]
+    record = result[0]
+    if kind == "incoming":
+        record["purchase_id"] = await db.scalar(
+            text("""SELECT purchase_id FROM fiscal_purchase_links
+            WHERE tenant_id=:t AND establishment_id=:e AND incoming_id=:i"""),
+            {"t": tenant, "e": est["id"], "i": identity},
+        )
+    return record
 
 
 async def archive(db, tenant, actor, identity, action="incoming.downloaded"):

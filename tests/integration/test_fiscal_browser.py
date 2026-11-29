@@ -1,7 +1,6 @@
 """Open the real panel against PostgreSQL and Redis and save a synthetic establishment."""
 
 import asyncio
-from pathlib import Path
 import socket
 import subprocess
 from urllib.parse import urlsplit
@@ -126,6 +125,57 @@ async def test_authentic_fiscal_panel(fiscal, monkeypatch, tmp_path, browser_nam
                         page.get_by_text("Empresa de teste do navegador", exact=True)
                     ).to_be_visible()
                     assert await page.evaluate("document.documentElement.scrollWidth") <= 390
+
+                    from uuid import uuid4
+                    from fiscal_fixtures import ISSUER, certificate as synthetic_certificate, incoming
+                    from test_delivery_catalog_postgres import new_product
+                    from test_delivery_orders_postgres import stock
+
+                    product = (await http.post(root + "/catalog", json=new_product())).json()
+                    profile = (
+                        await http.post(
+                            root + "/fiscal/profiles",
+                            json={
+                                "name": "Teste web",
+                                "ncm": "00000000",
+                                "origin": "0",
+                                "unit": "UN",
+                                "tax_unit": "UN",
+                            },
+                        )
+                    ).json()
+                    linked = await http.put(
+                        root + "/fiscal/variants/" + product["variant_id"],
+                        json={"profile_id": profile["id"]},
+                    )
+                    assert linked.status_code == 200
+                    vendor = await http.post(
+                        root + "/suppliers",
+                        json={
+                            "name": "Fornecedor sintético",
+                            "cnpj": ISSUER,
+                            "idempotency_key": uuid4().hex,
+                        },
+                    )
+                    assert vendor.status_code == 201
+                    await page.get_by_role("button", name="Recebidos", exact=True).click()
+                    await page.get_by_role("button", name="Importar XML", exact=True).click()
+                    test_key, test_cert, _, _ = synthetic_certificate()
+                    await form.get_by_label("XML do fornecedor").set_input_files(
+                        {
+                            "name": "entrada-teste.xml",
+                            "mimeType": "application/xml",
+                            "buffer": incoming(test_key, test_cert, environment="1"),
+                        }
+                    )
+                    await form.get_by_role("button", name="Importar", exact=True).click()
+                    await page.get_by_role("button", name="Conferir entrada", exact=True).click()
+                    await form.locator('select[name="item_0"]').select_option(product["variant_id"])
+                    await form.get_by_role("checkbox").check()
+                    await form.get_by_role("button", name="Registrar entrada", exact=True).click()
+                    await expect(form).to_be_hidden()
+                    assert (await stock(http, root))[0] == 6
+
                 finally:
                     await browser.close()
         finally:

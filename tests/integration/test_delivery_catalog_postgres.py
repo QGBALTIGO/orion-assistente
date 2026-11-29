@@ -308,6 +308,11 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     Math.abs(a.top-b.top)>2 || Math.abs(a.bottom-b.bottom)>2 ||
                     a.right>b.left+1 || a.width<60)
                   failures.push('Misaligned input or filter button');
+              }else if(input && search?.matches('.od-inventory-search')) {
+                full(input,'live search input');
+                const icon=search.querySelector('.od-inventory-search-icon');
+                if(!icon||!visible(icon)||rect(icon).left<rect(input).left||rect(icon).right>rect(input).right)
+                  failures.push('Live search icon outside input');
               }else failures.push('Missing search input or button');
               if(!filterIcon||filterIcon.querySelector('path')?.getAttribute('d')!=='M3 5h18M6 12h12M10 19h4')
                 failures.push('Incorrect filter icon');
@@ -390,7 +395,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     await page.set_viewport_size({"width":390,"height":844})
                     await page.get_by_role("button", name="Novo produto").click()
                     product_form = page.locator("#osDeliveryProductForm")
-                    await product_form.get_by_label("Preencher com um modelo").select_option("agua-20l")
+                    await product_form.get_by_label("Usar modelo (opcional)", exact=True).select_option("agua-20l")
                     await expect(product_form.get_by_label("Nome do produto")).to_have_value("Água mineral 20 L")
                     await product_form.get_by_label("Nome do produto").fill("Água de homologação")
                     await product_form.get_by_label("Preço de venda").fill("12,50")
@@ -398,7 +403,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     await product_form.locator('input[name="allow_storefront"]').check()
                     await product_form.get_by_role("button",name="Salvar produto").click()
                     await expect(product_form).to_be_hidden()
-                    await page.get_by_role("button",name="Ajustar estoque").click()
+                    await page.get_by_role("button",name="Estoque",exact=True).click()
                     dialog = page.get_by_role("dialog")
                     await dialog.get_by_label("Quantidade").fill("2")
                     await dialog.get_by_role("button",name="Salvar").click()
@@ -413,7 +418,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     await assert_delivery_layout(page, ("catalog filters",theme,width,"expanded/collapsed"))
                     await advanced.locator("summary").click()
                     assert await advanced.evaluate("(el) => el.open")==was_open
-                    await page.get_by_role("button",name="Ajustar estoque").click()
+                    await page.get_by_role("button",name="Estoque",exact=True).click()
                     dialog = page.get_by_role("dialog")
                     await expect(dialog).to_be_visible()
                     bounds = await dialog.bounding_box()
@@ -701,13 +706,13 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                         await expect(page.locator("#osCustomersCount")).to_contain_text("ativo")
                         await expect(page.get_by_role("tab",name="Fixos",exact=True)).to_have_count(0)
                         await expect(page.get_by_role("tab",name="Em risco",exact=True)).to_have_count(0)
-                        await page.get_by_role("tab",name="Inativos",exact=True).click()
+                        await page.get_by_role("button",name="Inativos",exact=True).click()
                         await expect(page.locator("#osPageBody")).to_contain_text("Nenhum cliente inativo")
-                        await page.get_by_role("tab",name="Ativos",exact=True).click()
+                        await page.get_by_role("button",name="Ativos",exact=True).click()
                         # Wait for the async permission refresh and active customer render.
-                        await expect(page.get_by_role("tab",name="Ativos",exact=True)).to_have_attribute("aria-selected","true")
+                        await expect(page.get_by_role("button",name="Ativos",exact=True)).to_have_attribute("aria-pressed","true")
                         await expect(page.locator("#osPageBody")).not_to_contain_text("Nenhum cliente inativo")
-                        await expect(page.locator("#osCustomersCount")).to_have_text(re.compile(r"^\d+ ativ(?:o|os)$"))
+                        await expect(page.locator("#osCustomersCount")).to_have_text(re.compile(r"^\d+ clientes? ativos?$"))
                         await page.get_by_role("button",name="Novo cliente",exact=True).click()
                         await expect(page.locator("#osDialog [data-os-form=customer]")).to_be_visible()
                         await page.keyboard.press("Escape")

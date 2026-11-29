@@ -45,6 +45,7 @@ async def fiscal(onboarding_db, monkeypatch):
         finally:
             async with ctx.migration.begin() as db:
                 for table in (
+                    "fiscal_purchase_links",
                     "fiscal_audit",
                     "fiscal_inbox",
                     "fiscal_drafts",
@@ -218,3 +219,69 @@ async def test_certificate_password_envelope_access_and_remove(fiscal, monkeypat
         await http.post(path + "/certificate/manage", json={"action": "remove", "password": password})
     ).status_code == 200
     assert (await http.get(path + "/setup")).json()["certificate"] is None
+
+
+async def test_reviewed_incoming_uses_existing_stock_and_payable_exactly_once(fiscal):
+    from fiscal_fixtures import ISSUER
+    from uuid import uuid4
+
+    ctx, tenant, http, root = fiscal
+    path = root + "/fiscal"
+    await http.put(path + "/setup", json=company())
+    product = (await http.post(root + "/catalog", json=new_product())).json()
+    profile = (
+        await http.post(
+            path + "/profiles",
+            json={
+                "name": "Item de ensaio",
+                "ncm": "00000000",
+                "origin": "0",
+                "unit": "UN",
+                "tax_unit": "UN",
+            },
+        )
+    ).json()
+    await http.put(path + "/variants/" + product["variant_id"], json={"profile_id": profile["id"]})
+    vendor = (
+        await http.post(
+            root + "/suppliers",
+            json={"name": "Fornecedor sintético", "cnpj": ISSUER, "idempotency_key": uuid4().hex},
+        )
+    ).json()
+    key, cert, _, _ = certificate()
+    action = {
+        "supplier_id": vendor["id"],
+        "counted": True,
+        "due_on": "2026-12-15",
+        "items": [{"line": 1, "variant_id": product["variant_id"]}],
+    }
+
+    # Synthetic XML is processed only by this isolated test database and never sent over a network.
+    async def put_doc(env):
+        raw = incoming(key, cert, environment=env)
+        return (await http.post(path + "/incoming", json={"xml": b64encode(raw).decode()})).json()["id"]
+
+    trial = await put_doc("2")
+    assert (await http.post(f"{path}/incoming/{trial}/purchase", json=action)).status_code == 409
+    identity = await put_doc("1")
+    route = f"{path}/incoming/{identity}/purchase"
+    assert (await http.post(route, json={**action, "counted": False})).status_code == 422
+    assert (await http.post(route, json={**action, "supplier_id": str(uuid4())})).status_code == 422
+    before = await stock(http, root)
+    assert before[0] == 5
+    results = await asyncio.gather(*(http.post(route, json=action) for _ in range(6)))
+    assert {r.status_code for r in results} == {200}, [r.text for r in results]
+    purchase = results[0].json()["purchase_id"]
+    assert {r.json()["purchase_id"] for r in results} == {purchase}
+    assert (await stock(http, root))[0] == before[0] + 1
+    assert (await http.get(f"{path}/incoming/{identity}")).json()["purchase_id"] == purchase
+    assert (await http.post(route, json={**action, "due_on": "2026-12-16"})).status_code == 409
+    async with ctx.runtime() as db:
+        async with tenant_transaction(db, tenant):
+            assert (
+                await db.execute(
+                    text("""SELECT count(*),sum(f.amount_cents),min(f.status) FROM fiscal_purchase_links l
+                JOIN delivery_purchases p ON (p.tenant_id,p.id)=(l.tenant_id,l.purchase_id)
+                JOIN financial_entries f ON (f.tenant_id,f.id)=(p.tenant_id,p.financial_entry_id)""")
+                )
+            ).one() == (1, 100, "pending")

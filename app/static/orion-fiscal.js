@@ -50,6 +50,7 @@
         items.map(row=>'<tr><td data-label="Documento">'+esc(models[row.model])+'</td><td data-label="'+(incoming?'Fornecedor':'Pedido')+'">'+
           esc(incoming?row.supplier:String(row.order_id).slice(0,8))+'</td><td data-label="Valor">'+money(row.total_cents)+'</td><td data-label="Situação">'+
           (incoming?'Conferência pendente':'Rascunho')+'</td><td>'+action('detail','Ver detalhes','os-outline os-small','fileCheck','data-id="'+esc(row.id)+'"')+
+          (incoming&&row.environment==='1'?action('review','Conferir entrada','os-outline os-small','box','data-id="'+esc(row.id)+'"'):'')+
           '</td></tr>').join('')+'</tbody></table></div>':
         empty('fileCheck',incoming?'Nenhum XML recebido':'Nenhum rascunho no período',
           incoming?'Importe a NF-e enviada pelo fornecedor.':'Prepare o documento nos detalhes de um pedido.');
@@ -156,6 +157,60 @@
           await api('/profiles','POST',fields);
         },'Perfil fiscal cadastrado.');
     }
+    async function reviewPurchase(id){
+      const doc=await api('/incoming/'+encodeURIComponent(id));
+      if(doc.purchase_id)return openDetails('Entrada registrada',pair('Compra',doc.purchase_id));
+      if(doc.environment!=='1')throw Error('XML de homologação não movimenta estoque nem financeiro.');
+      const lines=doc.details.items;
+      if(!lines.length||lines.length>60)throw Error('A conferência integrada aceita até 60 itens por compra.');
+      const [vendors,initial]=await Promise.all([
+        call('/suppliers?active_only=true&search='+encodeURIComponent(doc.issuer)),
+        call('/catalog?offset=0')
+      ]);
+      const vendorOptions=vendors.items.filter(v=>v.active&&v.cnpj===doc.issuer).map(v=>[v.id,v.name]);
+      if(!vendorOptions.length)throw Error('Cadastre um fornecedor ativo com o CNPJ '+doc.issuer+' em Produtos e estoque.');
+      const options=items=>items.filter(v=>v.product_active!==false&&v.variant_active!==false).map(v=>[v.variant_id,[v.name,v.variant_name,v.sku].filter(Boolean).join(' · ')]);
+      const productOptions=options(initial.items);
+      const selectProduct=(line,index)=>selectField((index+1)+'. '+line.xProd+' · '+line.qCom+' '+line.uCom,
+        'item_'+index,[['','Selecionar produto'],...productOptions]);
+      const fields=selectField('Fornecedor','supplier_id',vendorOptions)+
+        field('Buscar produtos no catálogo','catalog_search','search','','maxlength="120"')+
+        '<p data-review-feedback class="os-help" aria-live="polite"></p>'+
+        lines.map(selectProduct).join('')+selectField('Condição financeira','payment',[
+          ['due','A pagar'],['cash','Pago em dinheiro'],['pix','Pago por Pix'],['debit_card','Pago no débito'],
+          ['credit_card','Pago no crédito'],['bank_transfer','Pago por transferência'],['other','Pago por outro meio']])+
+        field('Vencimento','due_on','date',ui.dateKey())+
+        checkField('Conferi fisicamente os itens e autorizo a entrada no estoque e o lançamento financeiro.','counted',false);
+      openEditor('Conferir entrada de mercadorias',info('Total da NF-e: '+money(doc.details.total_cents))+formGrid(fields),
+        async(form,values)=>{
+          const items=lines.map((_,i)=>({line:i+1,variant_id:values['item_'+i]}));
+          if(items.some(i=>!i.variant_id))throw Error('Selecione um produto para cada item da NF-e.');
+          if(!form.elements.counted.checked)throw Error('Confirme o recebimento físico dos itens.');
+          if(values.payment==='due'&&!values.due_on)throw Error('Informe o vencimento.');
+          await api('/incoming/'+encodeURIComponent(id)+'/purchase','POST',{items,supplier_id:values.supplier_id,
+            counted:true,due_on:values.payment==='due'?values.due_on:null,payment_method:values.payment==='due'?null:values.payment});
+        },'Entrada registrada no estoque e no financeiro.',{label:'Registrar entrada',bind:dialog=>{
+          const form=dialog.querySelector('form'),query=form.elements.catalog_search,feedback=form.querySelector('[data-review-feedback]');
+          let generation=0,timer;
+          form.elements.payment.onchange=()=>{form.elements.due_on.disabled=form.elements.payment.value!=='due';};
+          query.addEventListener('input',()=>{
+            const request=++generation;clearTimeout(timer);
+            timer=setTimeout(async()=>{
+              try{
+                const matches=await call('/catalog?search='+encodeURIComponent(query.value.trim())+'&offset=0');
+                if(!form.isConnected||generation!==request)return;
+                const candidates=options(matches.items);
+                for(let i=0;i<lines.length;i++){
+                  const select=form.elements['item_'+i],selected=select.value,previous=select.selectedOptions[0]?.textContent;
+                  const choices=new Map([['','Selecionar produto'],...(selected?[[selected,previous]]:[]),...candidates]);
+                  select.replaceChildren(...Array.from(choices,([value,label])=>new Option(label,value,false,value===selected)));
+                }
+                feedback.textContent=candidates.length?'':'Nenhum produto encontrado para esta busca.';
+              }catch(e){if(form.isConnected&&generation===request)feedback.textContent=e.message;}
+            },250);
+          });
+        }});
+    }
     async function handle(event){
       const control=event.target.closest('[data-fiscal]');
       if(!control||!host.contains(control)||!current())return;
@@ -170,10 +225,11 @@
       if(op==='profile')return createProfile();
       if(op==='certificate'||op==='removeCert')return editCertificate(op==='removeCert');
       if(op==='detail')return show(id);
+      if(op==='review')return reviewPurchase(id);
       if(op==='import')return openEditor('Importar NF-e',field('XML do fornecedor','xmlfile','file','','accept=".xml,application/xml,text/xml" required')+
         info('Até 512 KiB. O arquivo ficará disponível para conferência.'),async form=>{
           await api('/incoming','POST',{xml:await fileValue(form.elements.xmlfile,524288)});
-        },'XML recebido para conferência.');
+        },'XML recebido para conferência.',{label:'Importar'});
       if(op==='export')return openEditor('Exportar XMLs recebidos',formGrid(field('De','start','date',ui.dateKey(),'required')+
         field('Até','end','date',ui.dateKey(),'required')),async (_form,f)=>{
           const days=(Date.parse(f.end)-Date.parse(f.start))/86400000;

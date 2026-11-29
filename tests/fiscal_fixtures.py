@@ -58,7 +58,7 @@ def certificate(holder=ISSUER, expired=False):
     return key, leaf, ca, pfx
 
 
-def incoming(key, certificate, recipient=BUYER):
+def incoming(key, certificate, recipient=BUYER, environment="2"):
     body = "502611" + ISSUER + "55" + "001" + "000000001" + "1" + "12345678"
     access = body + check_digit(body)
     ns = "http://www.portalfiscal.inf.br/nfe"
@@ -89,7 +89,7 @@ def incoming(key, certificate, recipient=BUYER):
             ("tpImp", "1"),
             ("tpEmis", "1"),
             ("cDV", access[-1]),
-            ("tpAmb", "2"),
+            ("tpAmb", environment),
             ("finNFe", "1"),
             ("indFinal", "1"),
             ("indPres", "1"),
@@ -161,7 +161,9 @@ def incoming(key, certificate, recipient=BUYER):
         "vNF",
     ]
     group(
-        group(info, "total"), "ICMSTot", [(i, "1.00" if i in {"vProd", "vNF"} else "0.00") for i in totals]
+        group(info, "total"),
+        "ICMSTot",
+        [(i, "1.00" if i in {"vProd", "vNF"} else "0.00") for i in totals],
     )
     group(info, "transp", [("modFrete", "9")])
     group(group(info, "pag"), "detPag", [("tPag", "01"), ("vPag", "1.00")])
@@ -172,7 +174,7 @@ def incoming(key, certificate, recipient=BUYER):
         proof,
         "infProt",
         [
-            ("tpAmb", "2"),
+            ("tpAmb", environment),
             ("verAplic", "TESTE"),
             ("chNFe", access),
             ("dhRecbto", "2026-11-29T10:01:00-04:00"),

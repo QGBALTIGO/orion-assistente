@@ -6,8 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
-BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:30f9545eefa26af4dedc90e8482d834a78e4062bd19e99560dcfff6a89d8d58f"
-PREDECESSOR = "501c96c1dedc49b2c2136f88642c25140cc171b8"
+BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:7c132c22fe1c3769421cf97929c63d3310dc65cc37eaff304b00fe233cd379cd"
+PREDECESSOR = "6d6b7df68be7034bb15e390d2efacfd2dd03a1ae"
 SHARED = [
     "alembic.ini",
     "app/main.py",
@@ -44,8 +44,9 @@ def main():
             "git", "diff", "--no-ext-diff", PREDECESSOR, revision, "--", *SHARED, capture_output=True
         ).stdout
         # git apply reads only the targeted hunks and refuses divergent context.
-        cmd("git", "apply", "--check", "-", cwd=tree, input=patch)
-        cmd("git", "apply", "-", cwd=tree, input=patch)
+        if patch:
+            cmd("git", "apply", "--check", "-", cwd=tree, input=patch)
+            cmd("git", "apply", "-", cwd=tree, input=patch)
         for name in (
             "app/fiscal",
             "app/static/orion-fiscal.js",

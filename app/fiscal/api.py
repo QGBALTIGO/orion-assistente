@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from app.catalog_api import Actor, authenticate
 from app.delivery_api import run as delivery_run
 from app.plan_permissions import plan_state
-from app.fiscal import store
+from app.fiscal import store, receipts
 from app.fiscal.domain import Establishment, DraftOrder, ProductProfile, Series, TaxProfile
 from app.fiscal.xml import LIMIT
 from app.workspace_policy import fiscal_workspace_enabled
@@ -130,6 +130,13 @@ async def original(tenant_id: UUID, identity: UUID, actor: Actor = Depends(authe
         )
 
     return await run(actor, tenant_id, download, write=True, publish=True)
+
+
+@router.post("/incoming/{identity}/purchase")
+async def receive(
+    tenant_id: UUID, identity: UUID, payload: receipts.Review, actor: Actor = Depends(authenticate)
+):
+    return await run(actor, tenant_id, receipts.post, identity, payload, write=True, publish=True)
 
 
 @router.get("/incoming/{identity}/conference.pdf")

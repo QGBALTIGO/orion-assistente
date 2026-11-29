@@ -16,7 +16,7 @@ from scripts.backup_and_migrate_delivery import main as delivery_predeploy
 from scripts.backup_and_migrate_exceptional_overlap import release_lock
 
 CORE = "0119_delivery_invite_email"
-TARGET = "0121_fiscal_certificates"
+TARGET = "0122_fiscal_receipts"
 
 
 def fiscal_revision(raw):
@@ -28,7 +28,9 @@ def fiscal_revision(raw):
                 is None
             ):
                 return None
-            return db.exec_driver_sql("SELECT version_num FROM public.alembic_fiscal_version").scalar_one()
+            return db.exec_driver_sql(
+                "SELECT version_num FROM public.alembic_fiscal_version"
+            ).scalar_one()
     finally:
         engine.dispose()
 
@@ -38,7 +40,11 @@ def main():
         raise RuntimeError("Falha ao validar o esquema comercial.")
     raw, url = connection_values()
     runtime = make_url(os.environ["APP_DATABASE_URL"])
-    if (runtime.host, runtime.port or 5432, runtime.database) != (url.host, url.port or 5432, url.database):
+    if (runtime.host, runtime.port or 5432, runtime.database) != (
+        url.host,
+        url.port or 5432,
+        url.database,
+    ):
         raise RuntimeError("Banco do aplicativo divergente.")
     with release_lock(raw):
         if migrated_version(raw) != CORE:
@@ -47,7 +53,7 @@ def main():
         if current == TARGET:
             print(f"orion_fiscal_schema_ready core={CORE} fiscal={TARGET}", flush=True)
             return
-        if current is not None:
+        if current not in {None, "0121_fiscal_certificates"}:
             raise RuntimeError("Revisão fiscal de origem inesperada.")
         with TemporaryDirectory() as folder:
             perform_backup(
