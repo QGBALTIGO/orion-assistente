@@ -1,11 +1,11 @@
 """Fiscal data access. All methods run in Orion's existing tenant transaction."""
 
+import json
 from datetime import datetime, time, timedelta
 from hashlib import sha256
 from io import BytesIO
-import json
 from uuid import uuid4
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZIP_DEFLATED, ZipFile
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -397,7 +397,7 @@ async def workspace(db, tenant, period, offset):
 async def detail(db, tenant, kind, identity):
     est = await establishment(db, tenant)
     statement = (
-        "SELECT id,order_id,model,snapshot,total_cents,status,created_at FROM fiscal_drafts"
+        "SELECT id,order_id,order_revision,model,snapshot,total_cents,status,created_at FROM fiscal_drafts"
         if kind == "drafts"
         else "SELECT id,access_key,issuer,recipient,environment,reported_protocol,details,sha256,received_at FROM fiscal_inbox"
     )
@@ -417,7 +417,46 @@ async def detail(db, tenant, kind, identity):
             WHERE tenant_id=:t AND establishment_id=:e AND incoming_id=:i"""),
             {"t": tenant, "e": est["id"], "i": identity},
         )
+    if kind == "drafts":
+        hml = await rows(
+            db,
+            """SELECT state,access_key,number,series,last_code,reason,protocol,attempts
+          FROM fiscal_submissions WHERE tenant_id=:t AND establishment_id=:e AND draft_id=:d""",
+            t=tenant,
+            e=est["id"],
+            d=identity,
+        )
+        record["homologation"] = hml[0] if hml else None
     return record
+
+
+async def authorized_sale(db, tenant, actor, identity):
+    from app.fiscal.sales_xml import processed
+
+    est = await establishment(db, tenant)
+    found = await rows(
+        db,
+        """SELECT s.signed_xml,s.access_key,s.protocol,s.digest,s.model,
+        s.sha256 AS signed_sha,e.xml AS evidence,e.sha256 AS evidence_sha FROM fiscal_submissions s
+        JOIN fiscal_submission_evidence e USING(tenant_id,establishment_id,draft_id)
+        WHERE s.tenant_id=:t AND s.establishment_id=:est AND s.draft_id=:d AND s.state='authorized'
+        AND e.cstat IN ('100','150') ORDER BY e.created_at DESC LIMIT 1""",
+        t=tenant,
+        est=est["id"],
+        d=identity,
+    )
+    if not found:
+        raise HTTPException(404, "Documento autorizado de homologação não encontrado.")
+    row = found[0]
+    raw, proof = bytes(row["signed_xml"]), bytes(row["evidence"])
+    if sha256(raw).hexdigest() != row["signed_sha"] or sha256(proof).hexdigest() != row["evidence_sha"]:
+        raise HTTPException(503, "Falha de integridade do documento fiscal.")
+    try:
+        data = processed(raw, proof, row["model"], row["access_key"], row["digest"], row["protocol"])
+    except ValueError:
+        raise HTTPException(503, "Falha na conferência do protocolo.") from None
+    await audit(db, tenant, est["id"], actor, "homologation.download", identity)
+    return row["access_key"], row["model"], data
 
 
 async def archive(db, tenant, actor, identity, action="incoming.downloaded"):

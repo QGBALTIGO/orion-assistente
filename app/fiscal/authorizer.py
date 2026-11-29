@@ -1,13 +1,13 @@
 """Read-only MS homologation transport. No URL, SOAP action or operation comes from the customer."""
 
+import os
+import ssl
 from contextlib import ExitStack
 from dataclasses import dataclass
 from hmac import compare_digest
-import os
-import ssl
 
-from cryptography.hazmat.primitives import serialization
 import httpx
+from cryptography.hazmat.primitives import serialization
 from lxml import etree
 
 from app.fiscal import xml
@@ -35,7 +35,9 @@ def service(model: str, by_key: bool) -> Service:
         url = f"https://{host}/ws/{name}"
     elif model == "57":
         name, method = (
-            ("CTeConsultaV4", "cteConsultaCT") if by_key else ("CTeStatusServicoV4", "cteStatusServicoCT")
+            ("CTeConsultaV4", "cteConsultaCT")
+            if by_key
+            else ("CTeStatusServicoV4", "cteStatusServicoCT")
         )
         url = f"https://homologacao.cte.ms.gov.br/ws/{name}"
     else:
@@ -81,7 +83,8 @@ def interpret(raw, model, key=None, expected_digest=None):
     if wrapper.tag == qualified + target.method + "Response" and len(wrapper) == 1:
         wrapper = wrapper[0]
     if (
-        wrapper.tag not in {qualified + target.prefix + "ResultMsg", qualified + target.method + "Result"}
+        wrapper.tag
+        not in {qualified + target.prefix + "ResultMsg", qualified + target.method + "Result"}
         or len(wrapper) != 1
     ):
         raise ValueError("Resposta fora do contrato do serviço.")
@@ -148,6 +151,10 @@ def consult(model, context, *, key=None, expected_digest=None):
     if key and not expected_digest:
         raise ValueError("Informe o digest do XML original para conciliar a chave.")
     target, data = envelope(model, key)
+    return interpret(exchange(target, data, context), model, key, expected_digest)
+
+
+def exchange(target, data, context):
     headers = {
         "Content-Type": f'application/soap+xml; charset=utf-8; action="{target.namespace}/{target.method}"',
         "Accept-Encoding": "identity",
@@ -168,4 +175,4 @@ def consult(model, context, *, key=None, expected_digest=None):
                     answer.extend(chunk)
     except httpx.HTTPError:
         raise ConnectionError("Consulta não confirmada. Preserve a chave original.") from None
-    return interpret(bytes(answer), model, key, expected_digest)
+    return bytes(answer)

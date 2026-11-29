@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [codex/delivery-reports-design-parity-20261129]
     types: [opened, synchronize, reopened]
+    paths-ignore: ['docs/**']
 permissions:
   contents: read
 jobs:
@@ -56,7 +57,7 @@ jobs:
           alembic upgrade head
           alembic -n fiscal upgrade head
       - name: PostgreSQL, assinatura, isolamento e regressão
-        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py
+        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/unit/test_fiscal_sales_xml.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io

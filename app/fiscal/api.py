@@ -1,8 +1,8 @@
 """Delivery entry points for the shared fiscal workspace."""
 
+import json
 from base64 import b64decode
 from binascii import Error as Base64Error
-import json
 from datetime import date
 from typing import Literal
 from uuid import UUID
@@ -11,10 +11,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.catalog_api import Actor, authenticate
 from app.delivery_api import run as delivery_run
-from app.plan_permissions import plan_state
-from app.fiscal import store, receipts
-from app.fiscal.domain import Establishment, DraftOrder, ProductProfile, Series, TaxProfile
+from app.fiscal import receipts, store
+from app.fiscal.domain import (
+    DraftOrder,
+    Establishment,
+    ProductProfile,
+    Series,
+    TaxProfile,
+)
 from app.fiscal.xml import LIMIT
+from app.plan_permissions import plan_state
 from app.workspace_policy import fiscal_workspace_enabled
 
 
@@ -166,6 +172,48 @@ async def conference(tenant_id: UUID, identity: UUID, actor: Actor = Depends(aut
     )
 
 
+@router.get("/drafts/{identity}/homologation/{layout}")
+async def homologated_artifact(
+    tenant_id: UUID,
+    identity: UUID,
+    layout: Literal["xml", "a4", "58", "80"],
+    actor: Actor = Depends(authenticate),
+):
+    from app.fiscal.pdf import conference_preview
+
+    async def fetch_document(db, tenant, access):
+        key, model, raw = await store.authorized_sale(db, tenant, access, identity)
+        if layout != "xml" and ((model == "55" and layout != "a4") or (model == "65" and layout == "a4")):
+            raise HTTPException(422, "Formato de impressão incompatível com o modelo.")
+        return Response(
+            raw,
+            media_type="application/xml",
+            headers={
+                "Content-Disposition": f'attachment; filename="homologacao-{key}.xml"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    source = await run(actor, tenant_id, fetch_document, write=True, publish=True)
+    if layout == "xml":
+        return source
+    try:
+        pdf = await conference_preview(source.body, layout)
+    except (ValueError, RuntimeError):
+        raise HTTPException(
+            503, "A impressão do documento de homologação não ficou disponível."
+        ) from None
+    return Response(
+        pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="homologacao-{identity}.pdf"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/accounting/received.zip")
 async def export(tenant_id: UUID, start: date, end: date, actor: Actor = Depends(authenticate)):
     async def download(db, tenant, access):
@@ -195,8 +243,10 @@ async def get_detail(
 @router.post("/certificate/manage")
 async def certificate(tenant_id: UUID, request: Request, actor: Actor = Depends(authenticate)):
     from asyncio import to_thread
-    from argon2.exceptions import VerificationError, InvalidHashError
+
+    from argon2.exceptions import InvalidHashError, VerificationError
     from sqlalchemy import text
+
     from app import account_auth
     from app.fiscal import certificates
 

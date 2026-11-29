@@ -299,6 +299,16 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                   failures.push('Compact filter not aligned: '+label+' '+[r.left,r.right,left,right].join(','));
               };
               const search = form.querySelector('.od-search-line'), advanced = form.querySelector('.od-advanced');
+              if(form.classList.contains('od-report-filters')) {
+                const period=form.querySelector('.od-report-period'), searchInput=form.querySelector('input[type=search]');
+                if(period) { full(period,'report period'); if(!period.querySelector('[aria-pressed=true]'))failures.push('Missing active period'); }
+                if(searchInput) full(searchInput,'report text filter');
+                full(advanced,'advanced report filters'); full(advanced?.querySelector('summary'),'report filter summary');
+                const summary=advanced?.querySelector('summary');
+                if(!summary?.querySelector('svg')||!summary.textContent.includes('Filtros')||!advanced.querySelector('button[type=submit]'))
+                  failures.push('Missing report filter controls');
+                continue;
+              }
               const input = search?.querySelector('input[type=search]'), button = search?.querySelector('button[type=submit]');
               const summary = advanced?.querySelector('summary'), filterIcon = summary?.querySelector('[data-delivery-filter-icon]');
               full(search,'search row'); full(advanced,'advanced section'); full(summary,'advanced summary');
@@ -308,9 +318,9 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     Math.abs(a.top-b.top)>2 || Math.abs(a.bottom-b.bottom)>2 ||
                     a.right>b.left+1 || a.width<60)
                   failures.push('Misaligned input or filter button');
-              }else if(input && search?.matches('.od-inventory-search')) {
+              }else if(input && search?.querySelector('.od-inventory-search-icon, .od-search-icon')) {
                 full(input,'live search input');
-                const icon=search.querySelector('.od-inventory-search-icon');
+                const icon=search.querySelector('.od-inventory-search-icon, .od-search-icon');
                 if(!icon||!visible(icon)||rect(icon).left<rect(input).left||rect(icon).right>rect(input).right)
                   failures.push('Live search icon outside input');
               }else failures.push('Missing search input or button');
@@ -635,7 +645,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                 panels = (
                     ("dashboard-delivery", company_name, "heading", "Pedidos do dia"),
                     ("clientes", "Clientes", "button", "Novo cliente"),
-                    ("financeiro", "Financeiro", None, "Ticket médio"),
+                    ("financeiro", "Financeiro", "heading", "Lançamentos"),
                     ("pedidos-delivery", "Pedidos", "button", "Novo pedido"),
                     ("entregas-delivery", "Entregas", "button", "Novo pedido"),
                     ("vasilhames-delivery", "Vasilhames", "button", "Novo vasilhame"),
@@ -714,11 +724,11 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                         await expect(page.locator("#osPageBody")).not_to_contain_text("Nenhum cliente inativo")
                         await expect(page.locator("#osCustomersCount")).to_have_text(re.compile(r"^\d+ clientes? ativos?$"))
                         await page.get_by_role("button",name="Novo cliente",exact=True).click()
-                        await expect(page.locator("#osDialog [data-os-form=customer]")).to_be_visible()
+                        await expect(page.get_by_role("dialog").get_by_label("CEP (opcional)",exact=True)).to_be_visible()
                         await page.keyboard.press("Escape")
                         await expect(page.get_by_role("dialog")).to_be_hidden()
                     if route == "financeiro":
-                        await expect(page.locator(".os-finance-metrics")).to_be_visible()
+                        await expect(page.locator("[data-finance-workspace] .os-delivery-dashboard-metrics")).to_be_visible()
                         await page.get_by_role("button",name="Novo lançamento",exact=True).click()
                         await expect(page.locator("#osDialog [data-os-form=finance]")).to_be_visible()
                         await page.locator("#osDialog .os-close").click()

@@ -36,6 +36,8 @@ def package(paths):
             "retConsSit" + prefix,
             "retConsStatServ" + suffix,
         ]
+        if family == "nfe":
+            names.extend(["enviNFe","retEnviNFe"])
         queue = [name + "_v" + version + ".xsd" for name in names]
         while queue:
             name = queue.pop()
