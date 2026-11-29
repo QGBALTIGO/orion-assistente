@@ -1039,8 +1039,9 @@
           '<button type="button" class="os-pill-tab" role="tab" aria-selected="'+(f.staffTab===v)+'" data-os-staff-tab="'+v+'">'+l+'</button>').join('')+
         '</div><div id="osPageBody">'+loading('Carregando profissionais…')+'</div>';
     }
-    if(state.route==='financeiro')html='<div class="os-title-row os-finance-heading'+(deliveryPreview()?' os-delivery-title':'')+'">'+
-      '<div class="os-finance-title-line">'+(deliveryPreview()?'<span class="os-delivery-kicker">'+icon('wallet')+' Gestão financeira</span>':'')+'<h1>Financeiro</h1></div>'+
+    if(state.route==='financeiro'&&deliveryPreview())html=deliveryFinanceHeading(can)+readOnly+'<div id="osPageBody">'+loading('Carregando movimentações…')+'</div>';
+    else if(state.route==='financeiro')html='<div class="os-title-row os-finance-heading">'+
+      '<div class="os-finance-title-line"><h1>Financeiro</h1></div>'+
       '<div class="os-actions os-finance-toolbar os-finance-period-row">'+financeMonthPicker()+button('Hoje','finance-today','os-outline os-small')+button('Novo lançamento','new-expense','os-finance-add','plus',can?'':'disabled')+'</div></div>'+
       readOnly+'<div id="osPageBody">'+loading('Carregando movimentações…')+'</div>';
     if(state.route==='desempenho')html='<div class="os-title-row os-finance-heading os-performance-heading"><div class="os-finance-title-line"><h1>'+esc(routeLabel('desempenho'))+'</h1></div><div class="os-actions">'+button('Atualizar','refresh-performance','os-outline os-small','refresh')+'</div></div>'+performancePeriodFilters()+'<div id="osPageBody">'+loading('Calculando o desempenho…')+'</div>';
@@ -1062,6 +1063,104 @@
     pageHTML(html);
   }
   function periodFilters(){return '<form id="osPeriodForm" class="os-filter-row"><div class="os-field"><label for="osPeriodStart">De</label><input id="osPeriodStart" name="start_date" type="date" value="'+esc(state.filters.periodStart)+'" required></div><div class="os-field"><label for="osPeriodEnd">Até</label><input id="osPeriodEnd" name="end_date" type="date" value="'+esc(state.filters.periodEnd)+'" required></div>'+button('Este mês','period-month','os-outline','calendar')+'<button type="submit" class="os-button">Aplicar</button></form>';}
+  function deliveryFinanceRange(){
+    const f=state.filters,today=dateKey(),month=today.slice(0,7),last=dayDate(month+'-01');last.setUTCMonth(last.getUTCMonth()+1,0);
+    const start=f.periodStart,end=f.periodEnd,chosen=f.financeRangeChoice;
+    if(chosen?.start===start&&chosen?.end===end)return chosen.type;
+    if(start===today&&end===today)return 'today';
+    if(start===shiftDay(today,-6)&&end===today)return 'week';
+    if(start===shiftDay(today,-29)&&end===today)return '30';
+    if(start&&end&&start.endsWith('-01')&&start.slice(0,7)===end.slice(0,7)){
+      const d=dayDate(start);d.setUTCMonth(d.getUTCMonth()+1,0);
+      if(end===d.toISOString().slice(0,10))return 'month';
+    }
+    return 'custom';
+  }
+  function deliveryFinanceHeading(can){
+    const f=state.filters,active=deliveryFinanceRange();
+    const filters=[['today','Hoje'],['week','7 dias'],['30','30 dias'],['month','Mês']].map(([key,label])=>
+      button(label,'finance-range','os-fin-period-choice'+(active===key?' is-active':''),'','data-finance-range="'+key+'" aria-pressed="'+(active===key)+'"')).join('');
+    const dateLabel=active==='today'?fmtDate(f.periodStart):fmtDate(f.periodStart)+' – '+fmtDate(f.periodEnd);
+    return '<div class="os-fin-delivery-heading"><div class="os-fin-delivery-title"><div><h1>Financeiro</h1><p>Entradas, saídas e movimentações do seu negócio.</p></div>'+
+      button('Novo lançamento','new-expense','os-fin-delivery-add','plus',can?'':'disabled')+'</div>'+
+      '<div class="os-fin-delivery-period"><div class="os-fin-period-choices" role="group" aria-label="Período financeiro">'+filters+'</div>'+
+      '<div class="os-fin-delivery-dates">'+(active==='month'?financeMonthPicker():'<span class="os-fin-date-label">'+icon('calendar')+esc(dateLabel)+'</span>')+
+      button('Personalizado','custom-period','os-outline os-small','calendar', 'aria-pressed="'+(active==='custom')+'"')+'</div></div></div>';
+  }
+  function setDeliveryFinanceRange(value){
+    const f=state.filters,today=dateKey();if(!['today','week','30','month'].includes(value))return false;
+    if(value==='month')setMonth(today.slice(0,7));
+    else{f.periodStart=shiftDay(today,value==='today'?0:value==='week'?-6:-29);f.periodEnd=today;}
+    f.financeOffset=0;f.financeChartGroup='';f.financeRangeChoice={type:value,start:f.periodStart,end:f.periodEnd};return true;
+  }
+  function previousFinancePeriod(){
+    const {periodStart:start,periodEnd:end}=state.filters;
+    const days=Math.round((dayDate(end)-dayDate(start))/86400000)+1;
+    if(!Number.isFinite(days)||days<1||days>366)return null;
+    const previous={start_date:shiftDay(start,-days),end_date:shiftDay(start,-1)};
+    return previous.start_date<'1900-01-01'?null:previous;
+  }
+  function deliveryFinanceMetrics(s,previous){
+    const available=value=>value!==null&&value!==undefined&&Number.isSafeInteger(Number(value));
+    const value=(key)=>available(s[key])?money(s[key]):'—';
+    const compare=(key)=>{
+      if(!available(s[key])||!available(previous?.[key]))return '';
+      const diff=Number(s[key])-Number(previous[key]);if(!Number.isSafeInteger(diff))return '';
+      return '<small class="os-fin-comparison">'+esc(diff===0?'Sem mudança no período anterior':(diff>0?'+ ':'− ')+money(Math.abs(diff))+' vs. período anterior')+'</small>';
+    };
+    const metricCard=(key,label,symbol,note,cls='')=>'<div class="os-card os-metric os-fin-kpi" data-finance-kpi="'+key+'"><div class="os-metric-head"><span>'+esc(label)+'</span>'+icon(symbol)+'</div><strong class="'+cls+'">'+esc(value(key))+'</strong><small>'+esc(note)+'</small>'+compare(key)+'</div>';
+    const income=number(s.income_cents),balance=number(s.balance_cents),count=number(s.count);
+    const pendingAvailable=available(s.pending_income_cents)&&available(s.pending_expense_cents)&&available(s.balance_cents);
+    const simulated=pendingAvailable?balance+number(s.pending_income_cents)-number(s.pending_expense_cents):null;
+    const margin=income>0?new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(balance/income*100)+'%':'—';
+    return '<div class="os-finance-metrics os-fin-delivery-metrics"><section class="os-card os-metric os-fin-result" data-finance-kpi="balance_cents"><div class="os-metric-head"><span>Resultado do período</span>'+icon('wallet')+'</div><strong class="'+(balance<0?'os-negative':balance>0?'os-positive':'')+'">'+esc(value('balance_cents'))+'</strong><small>Entradas recebidas menos despesas pagas. Não é o saldo bancário.</small>'+compare('balance_cents')+
+      '<div class="os-fin-result-facts"><div><span>Margem de caixa</span><b>'+esc(margin)+'</b></div><div><span>Lançamentos</span><b>'+count.toLocaleString('pt-BR')+'</b></div></div></section>'+
+      metricCard('income_cents','Entradas','arrowUp','Recebidas',income>0?'os-positive':'')+
+      metricCard('expense_cents','Saídas','arrowDown','Pagas',number(s.expense_cents)>0?'os-negative':'')+
+      metricCard('pending_income_cents','A receber','clock','Pendências do caixa')+
+      metricCard('pending_expense_cents','A pagar','calendarClock','Pendências do caixa')+'</div>'+
+      (simulated!==null&&Number.isSafeInteger(simulated)?'<section class="os-card os-fin-pending-impact"><div>'+icon('activity')+'<div><strong>Resultado se as pendências forem liquidadas</strong><small>Simulação do período, sem previsão de datas ou saldo inicial.</small></div></div><b class="'+(simulated<0?'os-negative':'')+'">'+money(simulated)+'</b></section>':'');
+  }
+  function deliveryFinanceCashChart(aggregate){
+    const f=state.filters,s=aggregate.summary||aggregate,start=f.periodStart,end=f.periodEnd;
+    const days=Math.round((dayDate(end)-dayDate(start))/86400000)+1;
+    if(!Number.isFinite(days)||days<1||days>366)return '<p class="os-finance-empty">Selecione um período válido.</p>';
+    const group=['day','week','month'].includes(f.financeChartGroup)?f.financeChartGroup:days<=14?'day':days<=90?'week':'month';
+    const buckets=new Map(),dayBucket=day=>group==='month'?day.slice(0,7)+'-01':group==='week'?shiftDay(start,Math.floor((dayDate(day)-dayDate(start))/604800000)*7):day;
+    for(let i=0;i<days;i++){const day=shiftDay(start,i),key=dayBucket(day);if(!buckets.has(key))buckets.set(key,{date:day,end:day,income_cents:0,expense_cents:0});else buckets.get(key).end=day;}
+    for(const row of rows(aggregate.daily||s.daily)){const day=String(row.date||'');if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||day<start||day>end)continue;const bucket=buckets.get(dayBucket(day));if(bucket){bucket.income_cents+=number(row.income_cents);bucket.expense_cents+=number(row.expense_cents);}}
+    const series=[...buckets.values()],max=Math.max(1,...series.flatMap(row=>[row.income_cents,row.expense_cents]));
+    const controls='<div class="os-fin-chart-groups" role="group" aria-label="Agrupamento do fluxo de caixa">'+[['day','Dia'],['week','Semana'],['month','Mês']].map(([key,label])=>button(label,'finance-chart-group','os-fin-period-choice'+(group===key?' is-active':''),'','data-finance-group="'+key+'" aria-pressed="'+(group===key)+'"')).join('')+'</div>';
+    const top='<div class="os-fin-chart-top"><div><h2>Fluxo de caixa</h2><p>Movimentações efetivamente pagas e recebidas</p></div>'+controls+'</div>';
+    const legend='<div class="os-fin-cash-legend"><span><i class="os-fin-in"></i>Entradas</span><span><i class="os-fin-out"></i>Saídas</span></div>';
+    if(!series.some(row=>row.income_cents>0||row.expense_cents>0))return top+legend+'<div class="os-fin-chart-empty">'+icon('chart')+'<strong>Nenhuma movimentação liquidada</strong><span>O gráfico será preenchido quando houver entradas ou saídas pagas no período.</span></div>';
+    const shortDate=d=>d.slice(8,10)+'/'+d.slice(5,7);
+    const detail=row=>(row.date===row.end?fmtDate(row.date):fmtDate(row.date)+' a '+fmtDate(row.end))+' · Entradas: '+money(row.income_cents)+' · Saídas: '+money(row.expense_cents)+' · Resultado: '+money(row.income_cents-row.expense_cents);
+    return top+legend+'<div class="os-fin-cash-detail" id="osFinanceChartDetail" aria-live="polite">Toque em uma coluna para ver os valores.</div><div class="os-fin-cash-scroll"><div class="os-fin-cash-bars" style="--fin-buckets:'+series.length+'">'+series.map(row=>{
+      const label=group==='month'?new Intl.DateTimeFormat('pt-BR',{month:'short',timeZone:'UTC'}).format(dayDate(row.date)):shortDate(row.date);
+      const description=detail(row);
+      return '<button type="button" class="os-fin-cash-point" data-os-action="finance-chart-point" data-finance-detail="'+esc(description)+'" aria-label="'+esc(description)+'" title="'+esc(description)+'" aria-pressed="false"><span class="os-fin-cash-pair"><i class="os-fin-in" style="height:'+Math.max(0,row.income_cents/max*100)+'%"></i><i class="os-fin-out" style="height:'+Math.max(0,row.expense_cents/max*100)+'%"></i></span><span class="os-fin-cash-label">'+esc(label)+'</span></button>';
+    }).join('')+'</div></div>';
+  }
+  function deliveryFinancePaymentMix(s){
+    const items=rows(s.by_payment_method).filter(row=>number(row.income_cents)>0).sort((a,b)=>number(b.income_cents)-number(a.income_cents));
+    return '<section class="os-card os-fin-category"><h2>Recebimentos por forma de pagamento</h2><p class="os-fin-section-caption">Somente entradas liquidadas</p>'+categoryTotals(items.map(row=>({category:paymentLabels[row.payment_method]||row.payment_method||'Não informado',amount_cents:row.income_cents})),'income')+'</section>';
+  }
+  function deliveryFinanceCategory(items,kind){
+    return categoryTotals(rows(items).filter(x=>number(x[kind+'_cents'])>0).sort((a,b)=>number(b[kind+'_cents'])-number(a[kind+'_cents'])).map(x=>({category:x.category,amount_cents:x[kind+'_cents']})),kind);
+  }
+  function deliveryFinanceLedger(data,aggregate){
+    const f=state.filters,list=rows(data),s=aggregate.summary||aggregate;
+    const chart='<section class="os-card os-fin-cash-card" id="osFinanceCashChart">'+deliveryFinanceCashChart(aggregate)+'</section>';
+    const choices=[['all','Todos'],['income','Entradas'],['expense','Saídas'],['pending','Pendentes']];
+    const selected=f.financeStatus==='pending'&&!f.financeKind?'pending':!f.financeStatus&&f.financeKind?f.financeKind:!f.financeStatus&&!f.financeKind?'all':'';
+    const shortcuts=choices.map(([key,label])=>button(label,'finance-quick-filter','os-fin-period-choice'+(selected===key?' is-active':''),'','data-finance-filter="'+key+'" aria-pressed="'+(selected===key)+'"')).join('');
+    const filters='<div id="osFinanceFilters" class="os-filter-row os-finance-filters'+(f.financeFiltersOpen?'':' hidden')+'"><select id="osFinanceKind" aria-label="Tipo"><option value="">Todos os tipos</option><option value="income"'+(f.financeKind==='income'?' selected':'')+'>Receitas</option><option value="expense"'+(f.financeKind==='expense'?' selected':'')+'>Despesas</option></select><select id="osFinanceStatus" aria-label="Situação"><option value="">Todos os status</option>'+['paid','pending','cancelled'].map(v=>'<option value="'+v+'"'+(f.financeStatus===v?' selected':'')+'>'+statusLabels[v]+'</option>').join('')+'</select>'+button('Limpar','finance-clear-filters','os-outline os-small','refresh')+'</div>';
+    const ledger='<section class="os-card os-finance-transactions"><div class="os-card-header"><div><h2>Lançamentos</h2><p>'+number(data.total).toLocaleString('pt-BR')+' registro(s) no filtro</p></div>'+button('Filtros','finance-filters','os-outline os-small','settings','aria-expanded="'+(f.financeFiltersOpen?'true':'false')+'" aria-controls="osFinanceFilters"')+'</div><div class="os-fin-ledger-choices" role="group" aria-label="Tipo de lançamento">'+shortcuts+'</div>'+filters+(list.length?financeTable(data):empty('wallet','Nenhum lançamento encontrado','Registre uma entrada ou saída ou altere os filtros.',writable()?button('Novo lançamento','new-expense','os-outline os-small','plus'):''))+'</section>';
+    return '<div class="os-finance-layout os-fin-delivery-layout">'+chart+
+      '<div class="os-fin-credit-shortcut os-card"><div>'+icon('deliveryDeferred')+'<div><h2>Vendas a prazo</h2><p>Consulte saldos dos pedidos, vencimentos e recebimentos.</p></div></div>'+routeButton('Ver vendas a prazo','vendas-prazo-delivery','os-outline os-small','chevron')+'</div>'+
+      ledger+deliveryFinancePaymentMix(s)+'<section class="os-card os-fin-category"><h2>Despesas por categoria</h2><p class="os-fin-section-caption">Maiores saídas pagas</p>'+deliveryFinanceCategory(s.by_category,'expense')+'</section><section class="os-card os-fin-category"><h2>Receitas por categoria</h2><p class="os-fin-section-caption">Maiores entradas recebidas</p>'+deliveryFinanceCategory(s.by_category,'income')+'</section></div>';
+  }
   function financeMonthPicker(){const day=state.filters.periodStart||dateKey(),label=new Intl.DateTimeFormat('pt-BR',{timeZone:'UTC',month:'long',year:'numeric'}).format(dayDate(day));return '<div class="os-month-picker">'+button('','finance-prev','os-ghost os-small','left','aria-label="Mês anterior"')+'<label class="os-month-label"><span>'+esc(label)+'</span><input id="osFinanceMonth" type="month" value="'+esc(day.slice(0,7))+'" aria-label="Escolher mês do financeiro"></label>'+button('','finance-next','os-ghost os-small','chevron','aria-label="Próximo mês"')+'</div>';}
   function setMonth(value){const d=dayDate(value+'-01');d.setUTCMonth(d.getUTCMonth()+1,0);state.filters.periodStart=value+'-01';state.filters.periodEnd=d.toISOString().slice(0,10);state.filters.financeOffset=0;}
   function setPerformancePeriod(value){if(!['today','week','month','30','90'].includes(value))return;const today=dateKey();state.filters.performancePoint='';state.filters.performancePeriod=value;state.filters.performanceDay=today;if(value==='month'){resetPeriod();return;}state.filters.periodStart=shiftDay(today,value==='today'?0:value==='week'?-6:value==='30'?-29:-89);state.filters.periodEnd=today;}
@@ -1086,12 +1185,14 @@
       if(!['entries','history'].includes(f.financeTab))f.financeTab='entries';
       f.financeReceivables=false;
       const history=f.financeTab==='history';
-      const [entries,summary]=await Promise.all([
+      const previous=previousFinancePeriod();
+      const [entries,summary,prior]=await Promise.all([
         request(mgmt('/finance?'+query({start_date:f.periodStart,end_date:f.periodEnd,kind:history?'':f.financeKind,status:history?'':f.financeStatus,limit:100,offset:f.financeOffset||0}))),
-        request(mgmt('/finance/summary?'+periodQuery()))
+        request(mgmt('/finance/summary?'+periodQuery())),
+        previous?request(mgmt('/finance/summary?'+query(previous))).catch(()=>null):Promise.resolve(null)
       ]);
       if(!current(c))return;
-      Object.assign(state.data,{finance:entries,financeSummary:summary,commissions:{items:[]},dre:{summary:{}},professionals:[],financeAdvances:{items:[]},financePayments:{items:[]},settlements:{items:[]},receiptSummary:{count:0}});
+      Object.assign(state.data,{finance:entries,financeSummary:summary,financePrevious:prior?.summary||prior,commissions:{items:[]},dre:{summary:{}},professionals:[],financeAdvances:{items:[]},financePayments:{items:[]},settlements:{items:[]},receiptSummary:{count:0}});
       renderFinance(entries);return;
     }
     if(!permitted(financeFeature(state.filters.financeTab)))state.filters.financeTab='entries';
@@ -2660,10 +2761,10 @@
   function renderFinance(data){
     const aggregate=state.data.financeSummary||{},s=aggregate.summary||aggregate,list=rows(data),tab=state.filters.financeTab,income=number(s.income_cents),balance=number(s.balance_cents),dre=state.data.dre?.summary||{},count=number(s.count);
     const ticket=s.average_ticket_cents;
-    let html='<div class="os-finance-metrics">'+metric('Receitas',money(income),'arrowUp','','os-positive')+metric('Despesas',money(s.expense_cents),'arrowDown','','os-negative')+metric('Saldo/Lucro',money(balance),'wallet','',balance<0?'os-negative':'os-positive')+metric('Margem',(income?balance/income*100:0).toFixed(1)+'%','chart')+metric('Ticket médio',ticket!=null?money(ticket):'—','credit')+metric('Lançamentos',count,'list')+'</div>'+financeTabs();
-    if(tab==='entries'){
-      if(deliveryPreview())html+='<div class="os-actions os-receipt-toolbar">'+routeButton('Vendas a prazo','vendas-prazo-delivery','os-outline os-small','deliveryDeferred')+'</div>';
-      else html+='<div class="os-actions os-receipt-toolbar">'+button('A receber · '+number(state.data.receiptSummary?.count),'finance-receivables','os-outline os-small','','aria-pressed="'+!!state.filters.financeReceivables+'"')+button('Configurar recebimentos','receipt-settings','os-ghost os-small','settings')+'</div>'+(state.filters.financeReceivables?'<p class="os-help os-receipt-scope">Pendências de atendimentos de todos os meses. O resumo acima continua mostrando o mês selecionado.</p>':'');
+    let html=deliveryPreview()?deliveryFinanceMetrics(s,state.data.financePrevious)+financeTabs():'<div class="os-finance-metrics">'+metric('Receitas',money(income),'arrowUp','','os-positive')+metric('Despesas',money(s.expense_cents),'arrowDown','','os-negative')+metric('Saldo/Lucro',money(balance),'wallet','',balance<0?'os-negative':'os-positive')+metric('Margem',(income?balance/income*100:0).toFixed(1)+'%','chart')+metric('Ticket médio',ticket!=null?money(ticket):'—','credit')+metric('Lançamentos',count,'list')+'</div>'+financeTabs();
+    if(tab==='entries'&&deliveryPreview())html+=deliveryFinanceLedger(data,aggregate);
+    else if(tab==='entries'){
+      html+='<div class="os-actions os-receipt-toolbar">'+button('A receber · '+number(state.data.receiptSummary?.count),'finance-receivables','os-outline os-small','','aria-pressed="'+!!state.filters.financeReceivables+'"')+button('Configurar recebimentos','receipt-settings','os-ghost os-small','settings')+'</div>'+(state.filters.financeReceivables?'<p class="os-help os-receipt-scope">Pendências de atendimentos de todos os meses. O resumo acima continua mostrando o mês selecionado.</p>':'');
       html+='<div class="os-finance-layout"><section class="os-card os-finance-transactions"><div class="os-card-header"><h2>Lançamentos</h2><button class="os-icon-button" type="button" data-os-action="finance-filters" aria-label="Filtrar lançamentos" aria-expanded="'+(state.filters.financeFiltersOpen?'true':'false')+'" aria-controls="osFinanceFilters" title="Filtros">'+icon('settings')+'</button></div><div id="osFinanceFilters" class="os-filter-row os-finance-filters'+(state.filters.financeFiltersOpen?'':' hidden')+'"><select id="osFinanceKind" aria-label="Tipo"><option value="">Todos os tipos</option><option value="income"'+(state.filters.financeKind==='income'?' selected':'')+'>Receitas</option><option value="expense"'+(state.filters.financeKind==='expense'?' selected':'')+'>Despesas</option></select><select id="osFinanceStatus" aria-label="Situação"><option value="">Todos os status</option>'+['paid','pending','cancelled'].map(v=>'<option value="'+v+'"'+(state.filters.financeStatus===v?' selected':'')+'>'+statusLabels[v]+'</option>').join('')+'</select>'+button('Limpar','finance-clear-filters','os-outline os-small','refresh')+'</div>'+(list.length?financeTable(data):'<p class="os-finance-empty">Nenhum lançamento neste mês.</p>')+'</section><section class="os-card"><h2>Fluxo de caixa diário</h2>'+seriesChart(rows(aggregate.daily||s.daily))+'</section><section class="os-card"><h2>Top despesas por categoria</h2>'+categoryTotals(rows(s.by_category).filter(x=>number(x.expense_cents)>0).map(x=>({category:x.category,amount_cents:x.expense_cents})),'expense')+'</section><section class="os-card"><h2>Top receitas por categoria</h2>'+categoryTotals(rows(s.by_category).filter(x=>number(x.income_cents)>0).map(x=>({category:x.category,amount_cents:x.income_cents})),'income')+'</section></div>';
     }else if(tab==='dre'){
       const statement=[['Receita de serviços',dre.service_revenue_cents],['Outras receitas',dre.other_income_cents],['Receita bruta',dre.gross_revenue_cents],['(−) Comissões',-number(dre.commissions_cents)],['(−) Despesas operacionais',-number(dre.operating_expenses_cents)],['Resultado líquido',dre.net_result_cents]];
@@ -5568,7 +5669,7 @@
     if(form.id==='osDentalSalesPeriod'){event.preventDefault();await applyDentalSalesPeriod(form);return;}
     if(form.id==='osAgendaFilters'){event.preventDefault();await applyAgendaFilters();return;}
     if(form.id==='osSiteRequestFilters'){event.preventDefault();await applySiteRequestFilters(form);return;}
-    if(form.id==='osPeriodForm'){event.preventDefault();const f=getValues(form);if(f.start_date>f.end_date){toast('A data final deve ser igual ou posterior à inicial.',true);return;}const days=(dayDate(f.end_date)-dayDate(f.start_date))/86400000;if(!Number.isFinite(days)||days>=366||Number(f.start_date.slice(0,4))<1900||Number(f.end_date.slice(0,4))>2100){toast('Selecione um período de até 366 dias, entre 1900 e 2100.',true);return;}state.filters.periodStart=f.start_date;state.filters.periodEnd=f.end_date;state.filters.performancePeriod='custom';state.filters.performancePoint='';closeDialog();await open(state.route,{keepScroll:true});return;}
+    if(form.id==='osPeriodForm'){event.preventDefault();const f=getValues(form);if(f.start_date>f.end_date){toast('A data final deve ser igual ou posterior à inicial.',true);return;}const days=(dayDate(f.end_date)-dayDate(f.start_date))/86400000;if(!Number.isFinite(days)||days>=366||Number(f.start_date.slice(0,4))<1900||Number(f.end_date.slice(0,4))>2100){toast('Selecione um período de até 366 dias, entre 1900 e 2100.',true);return;}state.filters.periodStart=f.start_date;state.filters.periodEnd=f.end_date;if(state.route==='financeiro'){state.filters.financeOffset=0;state.filters.financeChartGroup='';state.filters.financeRangeChoice={type:'custom',start:f.start_date,end:f.end_date};}state.filters.performancePeriod='custom';state.filters.performancePoint='';closeDialog();await open(state.route,{keepScroll:true});return;}
     const kind=form.dataset.osForm;if(!kind)return;event.preventDefault();if(!permitted(state.dialog?.requiredFeature||dialogFeature(kind))){dialogError(Error('Seu plano não inclui este recurso.'));return;}if(kind==='site'){if(!siteCanEdit())return;finalizeSiteSlug(form.elements.slug);if(form.dataset.cepPending==='true'){form.querySelector('.os-form-message').textContent='Aguarde a consulta do CEP terminar antes de salvar.';return;}}if(state.imageUploading){const message=form.querySelector('.os-form-message');if(message)message.textContent='Aguarde o envio da imagem antes de salvar.';return;}if(!form.reportValidity())return;if(state.busy||!writable())return;
     const d=state.dialog,f=getValues(form);if(!['site','business-preferences','receipt-settings','automations','loyalty-inline','loyalty-ideas','ai-campaign','ai-consultant'].includes(kind)&&(!d||d.epoch!==state.epoch||d.tenantId!==state.tenantId))return;
     try{
@@ -5860,8 +5961,12 @@
       case 'delete-package':{if(!d?.record||!writable())return;const r=d.record,path=mgmt('/service-packages/'+encodeURIComponent(r.id));confirmMutation('Excluir combo','O combo '+r.name+' deixará de aparecer no catálogo. Os atendimentos anteriores serão preservados.',()=>request(path,'DELETE',{expected_version:r.version}),'Combo excluído.');break;}
       case 'finance-filters':f.financeFiltersOpen=!f.financeFiltersOpen;$('osFinanceFilters')?.classList.toggle('hidden',!f.financeFiltersOpen);element.setAttribute('aria-expanded',String(f.financeFiltersOpen));break;
       case 'finance-clear-filters':f.financeKind='';f.financeStatus='';f.financeOffset=0;f.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});break;
-      case 'finance-prev':case 'finance-next':{const month=dayDate(f.periodStart);month.setUTCMonth(month.getUTCMonth()+(name==='finance-prev'?-1:1));setMonth(month.toISOString().slice(0,7));await open('financeiro',{keepScroll:true});break;}
+      case 'finance-prev':case 'finance-next':{const month=dayDate(f.periodStart);month.setUTCDate(1);f.financeChartGroup='';month.setUTCMonth(month.getUTCMonth()+(name==='finance-prev'?-1:1));setMonth(month.toISOString().slice(0,7));f.financeRangeChoice={type:'month',start:f.periodStart,end:f.periodEnd};await open('financeiro',{keepScroll:true});break;}
       case 'finance-today':resetPeriod();f.financeOffset=0;await open('financeiro',{keepScroll:true});break;
+      case 'finance-range':if(deliveryPreview()&&state.route==='financeiro'&&setDeliveryFinanceRange(element.dataset.financeRange))await open('financeiro',{keepScroll:true});break;
+      case 'finance-chart-group':if(deliveryPreview()&&state.route==='financeiro'&&['day','week','month'].includes(element.dataset.financeGroup)){f.financeChartGroup=element.dataset.financeGroup;const host=$('osFinanceCashChart');if(host){host.innerHTML=deliveryFinanceCashChart(state.data.financeSummary||{});host.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});}}break;
+      case 'finance-chart-point':if(deliveryPreview()&&state.route==='financeiro'){const host=$('osFinanceCashChart');if(host?.contains(element)){for(const point of host.querySelectorAll('.os-fin-cash-point'))point.setAttribute('aria-pressed',String(point===element));const detail=$('osFinanceChartDetail');if(detail)detail.textContent=element.dataset.financeDetail||'';}}break;
+      case 'finance-quick-filter':if(deliveryPreview()&&state.route==='financeiro'&&['all','income','expense','pending'].includes(element.dataset.financeFilter)){const key=element.dataset.financeFilter;f.financeKind=['income','expense'].includes(key)?key:'';f.financeStatus=key==='pending'?'pending':'';f.financeOffset=0;await open('financeiro',{keepScroll:true});}break;
       case 'staff-finance-prev':case 'staff-finance-next':{const key=element.dataset.entryType==='advance'?'advanceOffset':'paymentOffset';f[key]=Math.max(0,(f[key]||0)+(name==='staff-finance-prev'?-100:100));await open('financeiro',{keepScroll:true});break;}
       case 'finance-page-prev':f.financeOffset=Math.max(0,(f.financeOffset||0)-100);await open('financeiro',{keepScroll:true});break;
       case 'finance-page-next':f.financeOffset=(f.financeOffset||0)+100;await open('financeiro',{keepScroll:true});break;
@@ -6365,7 +6470,7 @@
       renderHoursDialog();$('osDialog').querySelector('[data-os-start-policy-mode]:checked')?.focus({preventScroll:true});return;
     }
     if(el.name==='tax_document_kind'&&el.closest('[data-os-form=business-preferences]')){const input=el.closest('form').elements.tax_document;setTaxDocumentKind(input,el.value);return;}
-    if(el.id==='osFinanceMonth'){if(/^\d{4}-\d{2}$/.test(el.value)){setMonth(el.value);await open('financeiro',{keepScroll:true});}return;}
+    if(el.id==='osFinanceMonth'){if(/^\d{4}-\d{2}$/.test(el.value)){setMonth(el.value);state.filters.financeChartGroup='';state.filters.financeRangeChoice={type:'month',start:state.filters.periodStart,end:state.filters.periodEnd};await open('financeiro',{keepScroll:true});}return;}
     if(el.id==='osPerformanceMetric'){if(!['revenue_cents','completed',...(!essentialPerformance()?['commission_cents']:[])].includes(el.value))return;state.filters.performanceMetric=el.value;refreshPerformanceView();$('osPerformanceMetric')?.focus({preventScroll:true});return;}
     if(el.id==='osPerformanceProfessional'){if(el.value&&!rows(state.data.performance).some(p=>p.id===el.value))return;state.filters.performanceProfessional=el.value;state.filters.performancePoint='';refreshPerformanceView();$('osPerformanceProfessional')?.focus({preventScroll:true});return;}
     if(el.id==='osPerformancePeriod'){if(el.value==='custom'){el.value=state.filters.performancePeriod;await action('custom-period',el);return;}setPerformancePeriod(el.value);await open('desempenho',{keepScroll:true});return;}
