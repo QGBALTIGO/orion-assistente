@@ -120,7 +120,7 @@
   let theme='auto',contrast=false,navPreference='google',accountInfo=null,profileData=null,profileSeq=0,profileBusy=false,passwordBusy=false,passwordSeq=0,installPrompt=null;
   const navPreferenceKey=()=> 'orion-driver-navigation:'+tenant+':'+personId;
   try{theme=localStorage.getItem('orion-driver-theme')||'auto';contrast=localStorage.getItem('orion-driver-contrast')==='high';}catch{}
-  function appearance(){const dark=theme==='dark'||theme==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.dataset.contrast=contrast?'high':'normal';el('theme').innerHTML=icon(dark?'sun':'moon');document.querySelectorAll('[data-theme-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.themeChoice===theme)));el('contrast').setAttribute('aria-pressed',String(contrast));document.querySelector('meta[name=theme-color]').content=dark?'#0b0b0b':'#f5f8fc'}
+  function appearance(){const dark=theme==='dark'||theme==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.dataset.contrast=contrast?'high':'normal';el('theme').innerHTML=icon(dark?'sun':'moon');el('theme').setAttribute('aria-label',dark?'Ativar modo claro':'Ativar modo escuro');el('theme').title=el('theme').getAttribute('aria-label');document.querySelectorAll('[data-theme-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.themeChoice===theme)));el('contrast').setAttribute('aria-pressed',String(contrast));document.querySelector('meta[name=theme-color]').content=dark?'#0b0b0b':'#f5f8fc'}
   function storeAppearance(){try{localStorage.setItem('orion-driver-theme',theme);localStorage.setItem('orion-driver-contrast',contrast?'high':'normal')}catch{}appearance()}
   appearance();matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',appearance);
   el('theme').onclick=()=>{theme=document.documentElement.dataset.theme==='dark'?'light':'dark';storeAppearance()};
@@ -733,7 +733,7 @@
     let data;try{data=await request(api+'/queue','GET',undefined,12000);}catch(error){if(attempt===sequence){queueError=true;if(model){renderAvailable();renderRoute();checkLoad();}else updateSelection();syncRouteActions();}throw error;}
     if(attempt!==sequence||pendingPause)return;
     networkReady=navigator.onLine;lastQueueAt=Date.now();queueError=false;
-    model=data;el('driver-auth').hidden=true;document.body.classList.remove('auth-mode');el('login').hidden=true;el('activation').hidden=true;el('recovery').hidden=true;el('auth-feedback').textContent='';el('workspace').hidden=false;el('logout').hidden=false;el('retry').hidden=true;
+    model=data;finishBoot();el('driver-auth').hidden=true;document.body.classList.remove('auth-mode');el('login').hidden=true;el('activation').hidden=true;el('recovery').hidden=true;el('auth-feedback').textContent='';el('workspace').hidden=false;el('logout').hidden=false;el('retry').hidden=true;
     el('person').textContent='Olá, '+data.name.split(' ')[0]+'!';el('shift-state').textContent=states[data.state];
     renderShiftActions();syncTracking();if(viewName==='more')renderSettings();
     const shape=JSON.stringify([data.orders,data.available_orders,data.route_v2,data.state,data.vehicle_capacity,data.max_stops,data.route_progress]);
@@ -742,9 +742,10 @@
     }
     if(viewName==='orders')renderAvailable();else updateSelection();if(viewName==='route')renderRoute();checkLoad();syncHomeActions();if(viewName==='focus')renderFocus();syncRouteActions();
   }
+  function finishBoot(){el('auth-loading').hidden=true;el('auth-loading').setAttribute('aria-busy','false');document.body.classList.remove('auth-booting');}
   function showAuth(view='login'){
     el('driver-auth').hidden=false;document.body.classList.add('auth-mode');
-    el('workspace').hidden=true;el('auth-loading').hidden=true;
+    el('workspace').hidden=true;finishBoot();
     for(const name of ['login','activation','recovery'])el(name).hidden=name!==view;
     el('notice').textContent='';el('retry').hidden=true;el('auth-retry').hidden=true;
     notice('');

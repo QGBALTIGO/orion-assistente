@@ -32,7 +32,10 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
 .auth-mode{background:var(--bg);min-height:100vh;min-height:100svh}
 .auth-mode .topbar{position:static;padding:16px clamp(24px,5vw,80px);min-height:76px;background:var(--bg);border-bottom:1px solid var(--line)}
 .auth-mode .topbar .brand .logo{width:162px}
-.auth-mode .topbar #theme{width:44px;min-width:44px;height:44px;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--muted)}
+.topbar #theme,.auth-mode .topbar #theme{width:44px;min-width:44px;height:44px;min-height:44px;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--text);flex:none}
+.topbar #theme .icon{width:23px;height:23px;pointer-events:none}
+.topbar #theme:hover,.auth-mode .topbar #theme:hover{color:var(--brand);background:transparent}
+.topbar #theme:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:6px}
 .auth-mode main{width:100%;max-width:none;margin:0;padding:0}
 .auth-mode #notice,.auth-mode #retry{display:none!important}
 #driver-auth{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:calc(100svh - 76px);width:100%;min-width:0}
@@ -96,9 +99,6 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
 .auth-privacy{display:flex;align-items:center;justify-content:center;gap:7px;color:var(--muted);font-size:11px;line-height:1.5;text-align:center;padding-top:14px;border-top:1px solid var(--line)}
 .auth-privacy .icon{width:16px;height:16px;color:var(--auth-link)}
 .driver-auth-footer{display:flex;justify-content:center;align-items:center;gap:7px;flex-wrap:wrap;text-align:center;font-size:11px;color:var(--muted)}
-.auth-loading{display:flex;align-items:center;gap:10px;min-height:65px;color:var(--muted)}
-.auth-spinner{width:20px;height:20px;border:2px solid var(--line);border-top-color:var(--auth-accent);border-radius:50%;animation:auth-spin .85s linear infinite;flex:none}
-@keyframes auth-spin{to{transform:rotate(360deg)}}
 @media(max-width:900px){
  #driver-auth{display:flex;flex-direction:column;min-height:calc(100svh - 68px)}
  .driver-auth-visual{display:none}
@@ -134,7 +134,7 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
  .driver-auth-card{padding:17px 15px}
  .driver-auth-heading h1{font-size:24px}
 }
-@media(prefers-reduced-motion:reduce){.auth-spinner{animation:none}#driver-auth *{transition:none!important}}
+@media(prefers-reduced-motion:reduce){#driver-auth *{transition:none!important}}
 
 #driver-vehicle:empty{display:none}.fleet-heading{display:flex;align-items:center;gap:12px;min-width:0}
 .fleet-heading img{width:76px;height:64px;object-fit:contain;flex:none}.fleet-heading>div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
@@ -554,3 +554,35 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
 #view-cash [data-cash-method=pix] .os-square-icon .icon{width:24px;height:24px}
 @media(min-width:860px){.driver-settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:355px){#view-more .driver-settings-header{padding:13px}#view-more .driver-settings-profile{grid-template-columns:38px minmax(0,1fr);gap:8px;padding:12px}.driver-profile-avatar{width:38px;height:38px}.driver-profile-verified{grid-column:2;padding-top:0}#view-more .driver-settings-panel{padding:11px 12px}}
+
+/* Orion session boot: same centered wordmark and single indeterminate bar as panel.html.
+   Use the courier portal's own theme tokens, including its neutral black dark mode. */
+.auth-booting{overflow:hidden}
+.auth-booting>.topbar,.auth-booting>main{visibility:hidden}
+#auth-loading{
+  --boot-bg:var(--bg);--boot-text:var(--text);--boot-muted:var(--muted);
+  --boot-track:var(--line);--boot-blue:#347fff;
+  position:fixed;inset:0;z-index:100;display:grid;place-items:center;
+  min-height:100vh;min-height:100dvh;overflow:auto;overscroll-behavior:contain;
+  padding:max(24px,env(safe-area-inset-top,0px)) max(22px,env(safe-area-inset-right,0px))
+    max(24px,env(safe-area-inset-bottom,0px)) max(22px,env(safe-area-inset-left,0px));
+  background:var(--boot-bg);color:var(--boot-text);
+}
+:root[data-theme=dark] #auth-loading{--boot-blue:#69a0ff}
+#auth-loading .driver-session-content{display:flex;flex-direction:column;align-items:center;text-align:center;justify-content:center;gap:0;width:min(100%,400px);min-width:0;margin:auto;transform:translateY(-2vh)}
+#auth-loading .driver-session-brand{display:block;width:clamp(190px,62vw,258px);height:auto;aspect-ratio:800/275;object-fit:contain;margin:0 auto 34px}
+#auth-loading .driver-session-brand-dark{display:none}
+:root[data-theme=dark] #auth-loading .driver-session-brand-light{display:none}
+:root[data-theme=dark] #auth-loading .driver-session-brand-dark{display:block}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme]) #auth-loading{--boot-bg:#0b0b0b;--boot-text:#f3f4f6;--boot-muted:#b0b0b5;--boot-track:#303030;--boot-blue:#69a0ff}
+  :root:not([data-theme]) #auth-loading .driver-session-brand-light{display:none}
+  :root:not([data-theme]) #auth-loading .driver-session-brand-dark{display:block}
+}
+#auth-loading h1{margin:0;color:var(--boot-text);font:650 clamp(21px,5.5vw,25px)/1.22 Outfit,Figtree,system-ui,sans-serif;letter-spacing:-.035em;text-wrap:balance}
+#auth-loading p{margin:7px 0 0;color:var(--boot-muted);font-size:13px;line-height:21px;text-wrap:balance;max-width:330px}
+#auth-loading .driver-session-progress{display:block;position:relative;overflow:hidden;width:min(160px,100%);height:3px;border-radius:99px;background:var(--boot-track);margin:28px auto 0}
+#auth-loading .driver-session-progress::before{content:"";display:block;height:100%;width:40%;border-radius:inherit;background:var(--boot-blue);animation:driver-session-progress 1.55s ease-in-out infinite alternate;will-change:transform}
+@keyframes driver-session-progress{from{transform:translateX(0)}to{transform:translateX(150%)}}
+@media(max-width:380px){#auth-loading .driver-session-brand{margin-bottom:28px}#auth-loading .driver-session-progress{margin-top:24px}}
+@media(prefers-reduced-motion:reduce){#auth-loading .driver-session-progress::before{animation:none;transform:none;width:65%;will-change:auto}}

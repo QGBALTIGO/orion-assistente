@@ -8,8 +8,18 @@
 <link rel="stylesheet" href="/panel-assets/orion-delivery-driver.css">
 <link rel="stylesheet" href="/panel-assets/orion-focus.css">
 <script defer src="/panel-assets/orion-delivery-driver.js"></script>
-</head><body class="auth-mode">
-<header class="topbar"><div class="brand"><img class="logo light" src="/brand/orion-brand-light.svg" alt="Orion" width="800" height="275"><img class="logo dark" src="/brand/orion-brand-dark.svg" alt="Orion" width="800" height="275"><span class="brand-divider" aria-hidden="true"></span><span class="brand-product">Entregas</span></div><button id="theme" class="secondary icon-only" type="button" aria-label="Alterar aparência">Aparência</button></header>
+</head><body class="auth-mode auth-booting">
+<section id="auth-loading" class="driver-session-boot" aria-label="Carregando Orion Entregas" aria-busy="true">
+  <div class="driver-session-content">
+    <img class="driver-session-brand driver-session-brand-light" src="/brand/orion-brand-light.svg" alt="Orion — Recepcionista Digital" width="258" height="89">
+    <img class="driver-session-brand driver-session-brand-dark" src="/brand/orion-brand-dark.svg" alt="Orion — Recepcionista Digital" width="258" height="89">
+    <h1>Preparando suas entregas</h1>
+    <p class="driver-session-message" role="status" aria-live="polite">Verificando seu acesso…</p>
+    <span class="driver-session-progress" aria-hidden="true"></span>
+    <noscript><style>.driver-session-message,.driver-session-progress{display:none!important}</style><p>Ative o JavaScript para acessar o Orion Entregas.</p></noscript>
+  </div>
+</section>
+<header class="topbar"><div class="brand"><img class="logo light" src="/brand/orion-brand-light.svg" alt="Orion" width="800" height="275"><img class="logo dark" src="/brand/orion-brand-dark.svg" alt="Orion" width="800" height="275"><span class="brand-divider" aria-hidden="true"></span><span class="brand-product">Entregas</span></div><button id="theme" class="icon-only" type="button" aria-label="Alterar aparência" title="Alterar aparência"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z"/></svg></button></header>
 <main>
 <p id="notice" role="status" aria-live="polite"></p>
 <section id="driver-auth" aria-label="Acesso à Central do Entregador">
@@ -42,7 +52,6 @@
   <div class="driver-auth-panel">
     <div class="driver-auth-stack">
       <div class="driver-auth-card">
-        <div id="auth-loading" class="auth-loading" role="status"><span class="auth-spinner" aria-hidden="true"></span> Verificando acesso…</div>
         <form id="login" class="driver-auth-form" autocomplete="on" hidden>
           <div class="driver-auth-heading"><span class="driver-auth-symbol" data-icon="route" aria-hidden="true"></span><h1>Central do Entregador</h1><p>Entre com o e-mail autorizado pela sua distribuidora.</p></div>
           <div class="driver-auth-fields">
