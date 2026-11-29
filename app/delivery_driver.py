@@ -55,9 +55,21 @@ class Position(ProfileModel):
     observed_at: AwareDatetime
 
 
-async def start_position(db,tenant,person):
+class StartPosition(ProfileModel):
+    sharing_key: UUID
+
+
+async def start_position(db,tenant,person,payload=None):
     if not person["shift_started_at"] or not person["available"]: raise HTTPException(409,"Fique disponível para compartilhar a posição.")
-    key=uuid4()
+    key=payload.sharing_key if payload else uuid4()
+    if payload:
+        current=(await db.execute(text("""SELECT sharing_key,location_at FROM delivery_driver_access
+            WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"]})).mappings().one()
+        if current["sharing_key"]==key:
+            # Reloads and ambiguous network responses must not discard a valid fix.
+            return {"sharing_key":key}
+        if current["sharing_key"] and current["location_at"] and current["location_at"]>=commerce.now_utc()-timedelta(seconds=30):
+            raise HTTPException(409,{"code":"gps_in_use","message":"GPS ativo em outro dispositivo."})
     await db.execute(text("""UPDATE delivery_driver_access SET sharing_key=:key,latitude=NULL,longitude=NULL,location_at=NULL
         WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"],"key":key})
     return {"sharing_key":key}
@@ -71,8 +83,15 @@ async def set_position(db,tenant,person,payload):
     updated=await db.scalar(text("""UPDATE delivery_driver_access SET latitude=:lat,longitude=:lon,location_at=:stamp
         WHERE tenant_id=:t AND courier_id=:c AND available AND sharing_key=:key AND (location_at IS NULL OR location_at<:stamp) RETURNING true"""),
         {"t":tenant,"c":person["courier_id"],"lat":payload.latitude,"lon":payload.longitude,"stamp":payload.observed_at,"key":payload.sharing_key})
-    if not updated: raise HTTPException(409,"O compartilhamento encerrou ou já existe uma posição mais recente.")
-    return {"ok":True}
+    if not updated:
+        same=await db.scalar(text("""SELECT true FROM delivery_driver_access
+            WHERE tenant_id=:t AND courier_id=:c AND available AND sharing_key=:key"""),
+            {"t":tenant,"c":person["courier_id"],"key":payload.sharing_key})
+        if same:
+            # Idempotent replay / out-of-order fix: never overwrite the newest position.
+            return {"ok":True,"accepted":False}
+        raise HTTPException(409,{"code":"gps_session_changed","message":"A sessão de GPS mudou."})
+    return {"ok":True,"accepted":True}
 
 
 class StopPosition(ProfileModel):
@@ -80,9 +99,15 @@ class StopPosition(ProfileModel):
 
 
 async def clear_position(db,tenant,person,payload=None):
-    await db.execute(text("""UPDATE delivery_driver_access SET latitude=NULL,longitude=NULL,location_at=NULL,sharing_key=NULL
-        WHERE tenant_id=:t AND courier_id=:c AND (CAST(:key AS uuid) IS NULL OR sharing_key=CAST(:key AS uuid))"""),{"t":tenant,"c":person["courier_id"],"key":payload.sharing_key if payload else None})
-    return {"ok":True}
+    # The OS notification's Stop action and legacy clients now pause availability
+    # too. A delayed stop with an obsolete key cannot pause a newer device.
+    paused=await db.scalar(text("""UPDATE delivery_driver_access
+        SET available=false,latitude=NULL,longitude=NULL,location_at=NULL,sharing_key=NULL
+        WHERE tenant_id=:t AND courier_id=:c AND (CAST(:key AS uuid) IS NULL OR sharing_key=CAST(:key AS uuid))
+        RETURNING true"""),{"t":tenant,"c":person["courier_id"],"key":payload.sharing_key if payload else None})
+    if paused and person["available"]:
+        await audit(db,tenant,"driver_shift_unavailable","delivery_courier",person["courier_id"])
+    return {"ok":True,"paused":bool(paused)}
 
 
 async def positions(db,tenant):
@@ -217,6 +242,9 @@ async def identity(db,tenant,claims):
 
 
 async def shift(db,tenant,person,payload):
+    if payload.state=="unavailable" and not person["shift_started_at"]:
+        # A delayed offline pause must not reopen an ended shift.
+        return {"state":"off"}
     active=payload.state!="off"
     if active and payload.state=="available":
         vehicle=await fleet.status(db,tenant,person["courier_id"])

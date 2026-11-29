@@ -209,3 +209,9 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
  #view-home .os-delivery-dashboard-toolbar{justify-content:stretch}
  #view-home .os-delivery-dashboard-toolbar>.os-button{width:100%}
 }
+
+/* Only actionable GPS exceptions appear inside the existing shift header. */
+.driver-gps-alert{display:flex;align-items:center;gap:6px;margin:6px 0 0;font:500 12px/1.4 var(--os-font);color:var(--os-warning,#b7791f);overflow-wrap:anywhere}
+.driver-gps-alert[hidden]{display:none!important}
+#view-home .driver-shift-status[data-state=pending]::before{background:var(--os-warning,#b7791f)}
+#view-home .driver-shift-status[data-state=available][data-gps=warning]::before{background:var(--os-warning,#b7791f)}

@@ -65,8 +65,8 @@ async def unload_vehicle(tenant_id: UUID,payload: fleet.Unload,claims: dict=Depe
 
 
 @router.post(prefix+"/location")
-async def begin_position(tenant_id: UUID,claims: dict=Depends(panel_actor)):
-    return await run(tenant_id,claims,driver.start_position)
+async def begin_position(tenant_id: UUID,payload: driver.StartPosition | None=None,claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.start_position,payload)
 
 
 @router.put(prefix+"/location")
