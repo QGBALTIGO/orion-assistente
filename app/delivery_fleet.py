@@ -192,6 +192,9 @@ async def ensure_idle(db,tenant,courier):
 async def save_config(db,tenant,courier,vehicles,active_id):
     old=await config(db,tenant,courier)
     if vehicles is None:return old
+    if not vehicles:
+        if old:raise HTTPException(422,"Mantenha ao menos um veículo configurado para controlar a carga.")
+        return None
     if len({v.id for v in vehicles})!=len(vehicles):raise HTTPException(422,"Não repita o identificador de um veículo.")
     plates=[v.plate for v in vehicles if v.plate]
     if len(set(plates))!=len(plates):raise HTTPException(422,"Não repita a placa de um veículo.")
