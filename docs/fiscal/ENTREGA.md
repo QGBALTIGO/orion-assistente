@@ -95,3 +95,11 @@ Para reverter a aplicação mantendo uma revisão fiscal aditiva mais nova, apon
 | Contingência, outras UFs e PAA | Desabilitados | Condições legais e técnicas, prazos e homologação para cada autorizador. Verificar credenciamento próprio no caso de PAA |
 
 A proteção adicional do emissor exige ORION_FISCAL_TECHNICAL_CONTACT_MS na operação privada com os quatro campos de contato da software house. ORION_FISCAL_CSRT_ID_MS_HOMOLOGATION e ORION_FISCAL_CSRT_MS_HOMOLOGATION formam o par opcional, quando provisionado para aquele ambiente. A chave bruta não vai para o XML, para o painel ou para os registros de auditoria. Somente uma venda compatível com o cadastro corporativo pode entrar na fila de homologação.
+
+### Pacote de homologação e verificações de entrega
+
+Na aba Documentos, a ação **Exportar homologação** baixa os XMLs de venda e eventos registrados, os respectivos protocolos e um índice JSON com os hashes SHA-256. O período usa a data em que a Orion arquivou cada confirmação, no fuso da empresa. Um evento posterior pode constar no período mesmo quando a venda foi autorizada antes. O ZIP é privado, auditado e limitado a 31 dias, 250 registros e 12 MiB. O pacote comercial de XMLs recebidos tem seu próprio botão na aba Recebidos.
+
+A janela de detalhes mostra a chave de 44 posições sem cortar dígitos em 320 px. No documento cancelado de homologação, ela identifica a situação e oferece o XML original e o evento correspondente. O teste de navegador mede o conteúdo e a largura do diálogo e confere os destinos de download. No PDF de NFC-e, um decodificador ZXing independente recuperou o endereço esperado do QR v3 em imagens rasterizadas das duas larguras, 58 mm e 80 mm.
+
+No mesmo ambiente de teste limpo, a suíte unitária integral anterior ao Fiscal registrou 9.705 aprovações, 112 falhas e 3 casos pulados. Na revisão 6b36f443, foram 9.749 aprovações, exatamente os mesmos 112 identificadores de falha e 3 casos pulados. A diferença em relação à medição anterior de 111 falhas decorre do ambiente da execução. Isso não constitui homologação fiscal nem aprovação integral da suíte histórica. A restauração do backup de teste recuperou os bytes do XML, as revisões independentes do banco, o isolamento por empresa e as permissões do cofre.

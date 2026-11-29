@@ -236,6 +236,20 @@ async def export(tenant_id: UUID, start: date, end: date, actor: Actor = Depends
     return await run(actor, tenant_id, download, write=True, publish=True)
 
 
+@router.get("/accounting/homologation.zip")
+async def export_homologation(tenant_id: UUID, start: date, end: date, actor: Actor = Depends(authenticate)):
+    from app.fiscal.accounting import homologation_package
+
+    async def download(db, tenant, access):
+        data = await homologation_package(db, tenant, access, start, end)
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="homologacao-{start}-{end}.zip"',
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    return await run(actor, tenant_id, download, write=True, publish=True)
+
+
 @router.get("/{kind}/{identity}")
 async def get_detail(
     tenant_id: UUID,

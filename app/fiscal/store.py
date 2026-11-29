@@ -505,19 +505,23 @@ async def archive(db, tenant, actor, identity, action="incoming.downloaded"):
     return row["access_key"] + ".xml", data
 
 
-async def export_incoming(db, tenant, actor, start, end):
-    if end < start or (end - start).days > 30:
+async def export_window(db, tenant, start, end):
+    if end < start or (end - start).days > 30 or end == datetime.max.date():
         raise HTTPException(422, "Selecione até 31 dias para exportar.")
     est = await establishment(db, tenant)
     zone = ZoneInfo(
         (await db.execute(text("SELECT timezone FROM tenants WHERE id=:t"), {"t": tenant})).scalar_one()
     )
-    params = {
+    return {
         "t": tenant,
         "e": est["id"],
         "start": datetime.combine(start, time.min, zone),
         "end": datetime.combine(end + timedelta(days=1), time.min, zone),
     }
+
+
+async def export_incoming(db, tenant, actor, start, end):
+    params = await export_window(db, tenant, start, end)
     found = await rows(
         db,
         """SELECT id,access_key,environment,sha256,octet_length(xml) AS size FROM fiscal_inbox
@@ -550,5 +554,5 @@ async def export_incoming(db, tenant, actor, start, end):
                 {"arquivo": path, "sha256": row["sha256"], "autorizacao": "pendente_de_consulta"}
             )
         output.writestr("indice.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-    await audit(db, tenant, est["id"], actor, "incoming.exported")
+    await audit(db, tenant, params["e"], actor, "incoming.exported")
     return file.getvalue()

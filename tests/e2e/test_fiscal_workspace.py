@@ -17,7 +17,12 @@ PAYLOAD = """    if(path.includes('/delivery/fiscal')){
         if(method==='PUT'){ if(!data.cnpj)throw Error('CNPJ obrigatório');window.fiscalStore={...data,revision:1};}
         return {settings:window.fiscalStore,configured:!!window.fiscalStore.revision,profiles:[],series:[],vault_ready:false};
       }
-      if(path.includes('period=7&'))return {draft_count:2,received_count:0,drafts:[],received:[],
+      const id='20000000-0000-4000-8000-000000000002';
+      const sale={id,model:'55',order_id:id,total_cents:100,homologation_state:'authorized',cancelled_homologation:true};
+      if(path.endsWith('/drafts/'+id))return {...sale,snapshot:{sales_channel:'counter',items:[]},
+        homologation:{state:'authorized',access_key:'5'.repeat(44),events:[
+          {kind:'cancel',state:'registered',sequence:1,code:'135',reason:'Evento de teste registrado'}]}};
+      if(path.includes('period=7&'))return {draft_count:2,received_count:0,drafts:[sale],received:[],
         homologation_metrics:[{state:'authorized',quantity:1,total_cents:9876543210},{state:'cancelled',quantity:1,total_cents:100}],configured:true};
       return {draft_count:0,received_count:0,drafts:[],received:[],configured:!!window.fiscalStore.revision};
     }
@@ -69,11 +74,26 @@ def test_fiscal_workspace(engine, width, theme):
             for key in ("today", "7", "30", "all"):
                 b = ws.locator('[data-fiscal="period"][data-id="' + key + '"]')
                 b.click()
-                if key=="7":
-                    label=ws.get_by_text("Valor autorizado · Homologação",exact=True)
+                if key == "7":
+                    label = ws.get_by_text("Valor autorizado · Homologação", exact=True)
                     label.wait_for()
-                    card=label.locator("xpath=ancestor::article")
+                    card = label.locator("xpath=ancestor::article")
                     assert card.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
+                    ws.get_by_role("button", name="Ver detalhes").click()
+                    dialog = page.locator("#osDialog")
+                    dialog.get_by_role("heading", name="NF-e de homologação").wait_for()
+                    dialog.get_by_text("5" * 44, exact=True).wait_for()
+                    assert dialog.get_by_role("link", name="XML original").get_attribute("href").endswith("/homologation/xml")
+                    assert dialog.get_by_role("link", name="Baixar evento").get_attribute("href").endswith("/events/cancel/1.xml")
+                    assert dialog.get_by_role("link", name="Abrir DANFE").count() == 0
+                    assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
+                    dialog.get_by_role("button", name="Fechar", exact=True).click()
+                    ws.get_by_role("button", name="Exportar homologação").click()
+                    dialog.get_by_role("heading", name="Exportar documentos e eventos de homologação").wait_for()
+                    assert dialog.get_by_label("De", exact=True).is_visible()
+                    assert dialog.get_by_label("Até", exact=True).is_visible()
+                    assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
+                    dialog.get_by_role("button", name="Fechar", exact=True).click()
                 page.wait_for_function(
                     "(k)=>document.querySelector('[data-fiscal=period][data-id=\"'+k+'\"]').getAttribute('aria-pressed')==='true'",
                     arg=key,

@@ -34,7 +34,7 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
     const action = (id,label,style='os-outline',symbol='',attrs='')=>
       '<button type="button" class="os-button '+style+'" data-fiscal="'+id+'" '+attrs+'>'+
       (symbol?icon(symbol):'')+esc(label)+'</button>';
-    const pair = (label,value)=>'<div class="os-field"><strong>'+esc(label)+'</strong><span>'+esc(value??'—')+'</span></div>';
+    const pair = (label,value)=>'<div class="os-field os-fiscal-value"><strong>'+esc(label)+'</strong><span>'+esc(value??'—')+'</span></div>';
     const info = text=>'<p class="os-help">'+esc(text)+'</p>';
     const card = (heading,body)=>'<section class="os-card"><h2>'+esc(heading)+'</h2>'+body+'</section>';
     const formGrid = content=>'<div class="os-form-grid">'+content+'</div>';
@@ -48,8 +48,10 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
     function documentList(){
       const incoming=filters.tab==='incoming',items=incoming?overview.received:overview.drafts;
       const count=incoming?overview.received_count:overview.draft_count;
+      const hasArchived=(overview.homologation_metrics||[]).some(r=>r.state==='authorized'||r.state==='cancelled');
       const buttons=incoming&&setup.configured?'<div class="os-actions">'+action('import','Importar XML','','upload')+
-        (overview.received_count?action('export','Exportar XMLs','os-outline','download'):'')+'</div>':'';
+        (overview.received_count?action('export','Exportar XMLs','os-outline','download'):'')+'</div>':
+        !incoming&&hasArchived?action('exportHml','Exportar homologação','os-outline','download'):'';
       const table=items.length?'<div class="os-table-scroll od-report-table-scroll"><table class="os-table od-report-table"><thead><tr>'+
         ['Documento',incoming?'Fornecedor':'Pedido','Valor','Situação',''].map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+
         items.map(row=>'<tr><td data-label="Documento">'+esc(models[row.model])+'</td><td data-label="'+(incoming?'Fornecedor':'Pedido')+'">'+
@@ -138,7 +140,7 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
       const incoming=filters.tab==='incoming',row=await api('/'+(incoming?'incoming':'drafts')+'/'+encodeURIComponent(id));
       if(!current())return;
       const items=incoming?row.details.items:row.snapshot.items;
-      const heading=incoming?'NF-e recebida':'Rascunho de '+models[row.model];
+      const heading=incoming?'NF-e recebida':row.homologation?models[row.model]+' de homologação':'Rascunho de '+models[row.model];
       const body=incoming?pair('Fornecedor',row.details.supplier)+pair('Emitente',row.issuer)+pair('Destinatário',row.recipient)+
         pair('Chave de acesso',row.access_key)+pair('Protocolo informado',row.reported_protocol)+
         pair('Consulta à SEFAZ','Pendente')+pair('Ambiente',row.environment==='1'?'Produção':'Homologação'):
@@ -266,16 +268,19 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
         info('Até 512 KiB. O arquivo ficará disponível para conferência.'),async form=>{
           await api('/incoming','POST',{xml:await fileValue(form.elements.xmlfile,524288)});
         },'XML recebido para conferência.',{label:'Importar'});
-      if(op==='export')return openEditor('Exportar XMLs recebidos',formGrid(field('De','start','date',ui.dateKey(),'required')+
+      if(op==='export'||op==='exportHml'){
+        const homologation=op==='exportHml',collection=homologation?'homologation':'received';
+        return openEditor(homologation?'Exportar documentos e eventos de homologação':'Exportar XMLs recebidos',formGrid(field('De','start','date',ui.dateKey(),'required')+
         field('Até','end','date',ui.dateKey(),'required')),async (_form,f)=>{
           const days=(Date.parse(f.end)-Date.parse(f.start))/86400000;
           if(!Number.isFinite(days)||days<0||days>30)throw Error('Selecione até 31 dias.');
-          const url=basePath+'/accounting/received.zip?'+new URLSearchParams(f);
+          const url=basePath+'/accounting/'+collection+'.zip?'+new URLSearchParams({start:f.start,end:f.end});
           const response=await fetch(url,{credentials:'same-origin'});
           if(!response.ok){const msg=await response.json().catch(()=>({}));throw Error(msg.detail||'Falha na exportação.');}
           const obj=URL.createObjectURL(await response.blob()),link=document.createElement('a');
-          link.href=obj;link.download='recebidos-'+f.start+'-'+f.end+'.zip';link.click();setTimeout(()=>URL.revokeObjectURL(obj),30000);
+          link.href=obj;link.download=(homologation?'homologacao':'recebidos')+'-'+f.start+'-'+f.end+'.zip';link.click();setTimeout(()=>URL.revokeObjectURL(obj),30000);
         },'Arquivo contábil preparado.',{label:'Exportar'});
+      }
     }
     host.onsubmit=async event=>{
       const form=event.target;

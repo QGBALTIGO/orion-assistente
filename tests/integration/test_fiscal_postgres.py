@@ -656,7 +656,29 @@ async def test_signed_sale_reservation_worker_loss_and_original_key_recovery(
     assert (
         await http.get(f"{path}/drafts/{draft}/homologation/xml")
     ).status_code == 200
+    import json
+    from hashlib import sha256
+
+    async with ctx.migration.begin() as db:
+        archived_day = await db.scalar(text("SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id=:t"), {"t": tenant})
+    export_url = f"{path}/accounting/homologation.zip?start={archived_day}&end={archived_day}"
+    package = await http.get(export_url)
+    assert package.status_code == 200
+    assert package.headers["cache-control"] == "no-store"
+    with ZipFile(BytesIO(package.content)) as files:
+        manifest = json.loads(files.read("indice.json"))
+        assert {entry["registro"] for entry in manifest} == {"sale", "cancel"}
+        assert len(files.namelist()) == 5
+        for entry in manifest:
+            assert entry["ambiente"] == "homologacao" and entry["chave"] == row["access_key"]
+            assert sha256(files.read(entry["arquivo"])).hexdigest() == entry["sha256"]
+            proof = files.read(entry["arquivo_protocolo"])
+            assert sha256(proof).hexdigest() == entry["sha256_protocolo"]
+            assert xml.parse(proof).findtext(".//" + NS + "nProt") == entry["protocolo"]
+    assert (await http.get(f"{path}/accounting/homologation.zip?start=2000-01-01&end=2000-01-01")).status_code == 404
+    assert (await http.get(f"{path}/accounting/homologation.zip?start=2026-01-01&end=2026-12-31")).status_code == 422
     async with http_for(Actor("member", account_id=ctx.other)) as stranger:
+        assert (await stranger.get(export_url)).status_code == 403
         assert (
             await stranger.get(f"{path}/drafts/{draft}/events/cancel/1.xml")
         ).status_code == 403
