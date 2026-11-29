@@ -51,6 +51,14 @@ def test_delivery_finance_layout(engine,width,theme):
             assert page.locator('[aria-label="Período financeiro"] button').count()==4
             assert page.locator("#osFinanceMonth,.os-month-picker,[data-os-action=finance-prev],[data-os-action=finance-next]").count()==0
             assert page.locator("[data-finance-metrics]>.os-delivery-dashboard-metric").count()==6
+            cards=page.locator("[data-finance-metrics]>.os-delivery-dashboard-metric")
+            assert cards.locator("p,small").count()==0
+            assert cards.locator(":scope>strong").count()==6
+            assert cards.evaluate_all("nodes=>nodes.every(n=>getComputedStyle(n).minHeight==='0px'&&n.dataset.density==='compact'&&n.children.length===2)")
+            assert cards.evaluate_all("""nodes=>nodes.every(n=>{
+              const c=n.getBoundingClientRect(),v=n.querySelector(':scope>strong').getBoundingClientRect();
+              return v.right<=c.right+1&&v.bottom<=c.bottom+1&&v.left>=c.left-1;
+            })""")
             assert page.locator("[data-delivery-section=cash]").is_visible()
             plot=page.locator("[data-finance-plot]")
             plot.focus()
