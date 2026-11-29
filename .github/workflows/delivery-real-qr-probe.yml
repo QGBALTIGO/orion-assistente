@@ -1,0 +1,33 @@
+name: Orion - prova QR real isolada
+on:
+  push:
+    branches: [codex/delivery-real-connection-recovery-20261129]
+    paths: ['tests/qualification/real_delivery_qr.mjs', '.github/workflows/delivery-real-qr-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  real-qr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: QR real pelo adapter publicado sem vincular conta
+        run: |
+          set -euo pipefail
+          image=ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:05dbe69e594cbe0d755134266ccc83839f70a4719c4f65a4d37169a5ea050877
+          docker pull "$image"
+          set +e
+          timeout 50s docker run --rm -i -v "$PWD/tests/fixtures:/srv/tests/fixtures:ro" --entrypoint node "$image" --input-type=module < tests/qualification/real_delivery_qr.mjs > /tmp/real-qr-result.txt 2>&1
+          rc=$?
+          set -e
+          grep '^ORION_REAL_QR ' /tmp/real-qr-result.txt | tail -1 || true
+          exit "$rc"

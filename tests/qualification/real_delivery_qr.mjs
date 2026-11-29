@@ -10,7 +10,7 @@ import {protectSignalSessionLogs} from './src/signal-log-safety.mjs';
 import {installStaleSocketRejectionGuard} from './src/stale-socket-rejection.mjs';
 protectSignalSessionLogs();installStaleSocketRejectionGuard();
 for(const level of ['log','info','warn','error','debug','trace'])console[level]=()=>{};
-const root=mkdtempSync(join(tmpdir(),'orion-real-qr-')),directory=join(root,randomUUID()),deviceDirectory=join(root,'device');
+const root=mkdtempSync('/data/orion-real-qr-'),directory=join(root,randomUUID()),deviceDirectory=join(root,'device');
 mkdirSync(directory,{mode:0o700});mkdirSync(deviceDirectory,{mode:0o700});
 const snapshot={id:randomUUID(),generation:randomUUID(),settings_revision:1,
  settings:JSON.parse(readFileSync('/srv/tests/fixtures/subscription_devices_contract.json','utf8')).settings_defaults,

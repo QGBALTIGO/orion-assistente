@@ -2,6 +2,7 @@ name: Orion - Delivery validacao real e recuperacao de sessao
 on:
   push:
     branches: [codex/delivery-real-connection-recovery-20261129]
+    paths-ignore: ['tests/qualification/real_delivery_qr.mjs', '.github/workflows/delivery-real-qr-probe.yml', '.github/workflows/delivery-real-recovery.yml']
   workflow_dispatch:
 
 permissions:
