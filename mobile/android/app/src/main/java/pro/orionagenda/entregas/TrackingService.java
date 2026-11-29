@@ -36,7 +36,7 @@ public final class TrackingService extends Service implements LocationListener {
         if(intent==null||STOP.equals(intent.getAction())){shutdown(true);return START_NOT_STICKY;}
         if(!START.equals(intent.getAction())){shutdown(false);return START_NOT_STICKY;}
         String o=intent.getStringExtra("origin"),t=intent.getStringExtra("tenant"),key=intent.getStringExtra("key"),csrf=intent.getStringExtra("csrf");
-        if(!TrackingPolicy.ORIGINS.contains(o)||!TrackingPolicy.key(t)||!TrackingPolicy.key(key)||!TrackingPolicy.csrf(csrf)||checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){shutdown(false);state="denied";return START_NOT_STICKY;}
+        if(o==null||!TrackingPolicy.ORIGINS.contains(o)||!TrackingPolicy.key(t)||!TrackingPolicy.key(key)||!TrackingPolicy.csrf(csrf)||checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){shutdown(false);state="denied";return START_NOT_STICKY;}
         stopUpdates();session=new Session(o,t,key,csrf);lastUpload=0;
         NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Localização durante as entregas",NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,TrackingService.class).setAction(STOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);

@@ -75,9 +75,13 @@ async def set_position(db,tenant,person,payload):
     return {"ok":True}
 
 
-async def clear_position(db,tenant,person):
+class StopPosition(ProfileModel):
+    sharing_key: UUID
+
+
+async def clear_position(db,tenant,person,payload=None):
     await db.execute(text("""UPDATE delivery_driver_access SET latitude=NULL,longitude=NULL,location_at=NULL,sharing_key=NULL
-        WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"]})
+        WHERE tenant_id=:t AND courier_id=:c AND (CAST(:key AS uuid) IS NULL OR sharing_key=CAST(:key AS uuid))"""),{"t":tenant,"c":person["courier_id"],"key":payload.sharing_key if payload else None})
     return {"ok":True}
 
 
