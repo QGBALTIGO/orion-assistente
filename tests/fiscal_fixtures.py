@@ -293,3 +293,31 @@ def event_reply(model, kind, packet, status="135", other_key=None):
     )
     msg.append(answer)
     return etree.tostring(doc)
+
+
+def synthetic_technical_contact(monkeypatch):
+    import json
+
+    monkeypatch.setenv(
+        "ORION_FISCAL_TECHNICAL_CONTACT_MS",
+        json.dumps(
+            {
+                "cnpj": ISSUER,
+                "contact": "Responsável fictício",
+                "email": "orion@example.test",
+                "phone": "67000000000",
+            }
+        ),
+    )
+
+
+def add_technical_contact(raw, key, cert):
+    from app.fiscal import signature, xml
+    from app.fiscal.technical_contact import identify, NS
+
+    root = xml.parse(raw)
+    root.remove(root.find("{" + signature.DS + "}Signature"))
+    info = root.find(NS + "infNFe")
+    identify(info, fill=True)
+    signature.sign(root, info, key, cert)
+    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)

@@ -420,7 +420,9 @@ async def test_signed_sale_reservation_worker_loss_and_original_key_recovery(
         ).json()["id"]
     )
     key, cert, _, _ = certificate()
-    raw = signed_sale(key, cert, item["variant_id"], unit_cents=1250)
+    from fiscal_fixtures import add_technical_contact, synthetic_technical_contact
+    synthetic_technical_contact(monkeypatch)
+    raw = add_technical_contact(signed_sale(key, cert, item["variant_id"], unit_cents=1250),key,cert)
     monkeypatch.setattr(submissions, "get_session_factory", lambda: ctx.runtime)
     with pytest.raises(PermissionError):
         await submissions.transact(tenant, submissions.stage, draft, raw, cert)
