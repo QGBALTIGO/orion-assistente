@@ -72,3 +72,30 @@ async def test_real_cash_question_in_authenticated_delivery(delivery_device, cas
         data = {"case": case_name, "transport": "broker autenticado com peer sintético", "turns": conversation,
                 "order": dict(result), "reserved": reserved, "duplicate_effects": duplicate["effects"]}
         (path / f"{case_name}.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["change", "confirm"])
+async def test_store_removes_cash_mid_conversation(delivery_device, where):
+    from app import delivery_storefront
+    from app.database import tenant_transaction
+    from app.tenant_access import TenantAccess
+
+    case = delivery_device
+    phone = "5567900000471"
+    await send(case, phone, "Quero uma água de 20 litros para retirar")
+    await send(case, phone, "Cliente da Simulação")
+    await send(case, phone, "Dinheiro")
+    if where == "confirm":
+        assert "CONFIRMO" in await send(case, phone, "Sim, pra 100")
+    async with case.ctx.runtime() as db, tenant_transaction(db, case.tenant):
+        await delivery_storefront.save_store(db, case.tenant, TenantAccess("owner", case.ctx.actor.account_id),
+            delivery_storefront.Storefront(revision=1, slug="broker-qa-" + case.tenant.hex[:12], title="Distribuidora QA",
+                enabled=False, allow_pickup=True, pickup_details="Depósito de testes", payment_methods=["pix"], items=[]))
+    reply = await send(case, phone, "Sim, pra 100" if where == "change" else "confirmo")
+    assert "Pix" in reply and "CONFIRMO" not in reply and "troco" not in reply.lower(), reply
+    assert "registrado" not in reply.lower()
+    async with case.ctx.migration.connect() as db:
+        assert await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"), {"t": case.tenant}) == 0
+    summary = await send(case, phone, "Pix")
+    assert "CONFIRMO" in summary and "Troco previsto" not in summary
+    assert "registrado" in (await send(case, phone, "confirmo")).lower()

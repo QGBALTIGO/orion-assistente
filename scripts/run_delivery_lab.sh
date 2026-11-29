@@ -8,7 +8,8 @@ fi
 cd "$(dirname "$0")/.."
 pg_bin=${PG_BINDIR:-$(pg_config --bindir)}
 redis_binary=${REDIS_SERVER:-redis-server}
-export PATH="$pg_bin:$(dirname "$(command -v "$redis_binary")"):$PATH"
+# Keep the caller’s Python environment ahead of the directory containing Redis (often /usr/bin).
+export PATH="$pg_bin:$PATH:$(dirname "$(command -v "$redis_binary")")"
 lab_dir=$(mktemp -d)
 cleanup() {
   if [[ -f "$lab_dir/redis.pid" ]]; then kill "$(cat "$lab_dir/redis.pid")" 2>/dev/null || true; fi

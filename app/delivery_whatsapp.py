@@ -518,6 +518,17 @@ def revised_items(body, items, state, now):
     return "unavailable" if stock_problem(edit.lines, indexed, now) else edit.lines
 
 
+def updated_payment_options(state, shop, items):
+    method = state.get("payment_preference")
+    if not method or method in shop["payment_methods"]:
+        return None
+    draft = cart_edits.without_offer(state)
+    draft.pop("payment_preference", None)
+    draft.pop("change_for_cents", None)
+    draft["stage"] = "payment"
+    return "A loja atualizou as formas de pagamento. " + state_question("payment", draft, shop, items), draft
+
+
 async def next_step(db, tenant, shop, items, state, phone):
     from app import delivery_storefront as store
     chosen = {str(row["variant_id"]):row for row in items}
@@ -573,6 +584,8 @@ async def next_step(db, tenant, shop, items, state, phone):
     if not needed:
         for key in ("accept_exchange", "exchange_accepted", "exchange_refused", "exchange_options"):
             state.pop(key, None)
+    if refreshed_payment := updated_payment_options(state, shop, items):
+        return refreshed_payment
     if not state.get("payment_preference"):
         state["stage"] = "payment"
         return state_question("payment",state,shop,items),state
@@ -872,6 +885,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         if value in {"ver resumo","rever resumo","como ficou","mostra de novo"}:
             return state["summary"],state
         if value in {"confirmo","confirmar","pode confirmar","sim","s","sm","isso mesmo","fechou","de acordo","tudo certo","pode ser","combinado","ok pode confirmar"} and affirmative(body):
+            if refreshed_payment := updated_payment_options(state, shop, items):
+                return refreshed_payment
             if not summary_delivered:
                 return state["summary"],state
             proposal = store.Checkout.model_validate(state["proposal"])
@@ -930,6 +945,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             return progress.clarify(state_question("payment", state, shop, items), state)
         set_payment(state, body, method)
     elif stage=="change":
+        if refreshed_payment := updated_payment_options(state, shop, items):
+            return refreshed_payment
         return progress.clarify("Qual é o valor que você vai entregar em dinheiro? Pode dizer o valor da nota ou “sem troco”.", state)
     elif stage=="offer" and (affirmative(body) or value in {"ver resumo", "rever resumo", "refazer resumo"}):
         pass

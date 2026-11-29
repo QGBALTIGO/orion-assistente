@@ -55,6 +55,8 @@ jobs:
         run: |
           docker build -t orion-dialogue:qa .
           docker build -t orion-dialogue-bridge:qa qr-bridge
+          docker build -f deploy/Dockerfile.delivery-conversation-qa -t orion-dialogue-lab:qa .
+          docker run --rm --network=none orion-dialogue-lab:qa
       - name: Guardar evidências sintéticas
         if: always()
         uses: actions/upload-artifact@v4
