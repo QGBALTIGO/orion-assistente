@@ -45,6 +45,11 @@ async def queue(tenant_id: UUID,claims: dict=Depends(panel_actor)):
     return await run(tenant_id,claims,driver.dashboard)
 
 
+@router.get(prefix+"/profile")
+async def profile(tenant_id: UUID,claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.profile)
+
+
 @router.get(prefix+"/history")
 async def history(tenant_id: UUID,claims: dict=Depends(panel_actor)):
     return await run(tenant_id,claims,driver.history)
