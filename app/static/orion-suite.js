@@ -1359,16 +1359,17 @@
       const status=connection.dataset.deliveryConnectionStatus||'loading';
       const pending=connection.dataset.deliveryConnectionPending==='true';
       const attention=connection.dataset.deliveryConnectionAttention==='true';
+      const repliesFailed=connection.dataset.deliveryRepliesFailed==='true';
       const linked=(status==='connected'||connection.dataset.deliveryTransportLinked==='true')&&!pending;
       const deviceLabel=!item.device_id?'Não cadastrado':linked?'Conectado':pending?'Conectando':status==='loading'?'Consultando':status==='unavailable'?'A conferir':'Não conectado';
       const ready=item.enabled&&status==='connected'&&linked&&count>0&&!attention;
-      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':attention?'Precisa de atenção':!linked?'Aguardando conexão':count===0?'Sem produtos':'Recuperando atendimento';
+      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':repliesFailed?'Falha nas respostas':attention?'Precisa de atenção':!linked?'Aguardando conexão':count===0?'Sem produtos':'Recuperando atendimento';
       const fact=(symbol,name,value,detail)=>'<div class="od-assistant-fact"><span class="od-assistant-icon">'+icon(symbol)+'</span><div><small>'+esc(name)+'</small><strong>'+esc(value)+'</strong>'+(detail?'<span>'+esc(detail)+'</span>':'')+'</div></div>';
       const help=host.querySelector('.od-assistant-help')?.open;
       const html='<header class="od-assistant-header"><div><h2>Atendente virtual</h2><p>Pedidos de água pelo WhatsApp.</p></div>'+badge(ready?'completed':'pending',label)+'</header>'+
         '<div class="od-assistant-facts">'+fact('phone','WhatsApp',deviceLabel,'')+fact('box','Catálogo',count+' '+(count===1?'produto':'produtos'),'Elegíveis')+fact('wallet','Pix','Manual','Conferência pelo responsável')+'</div>'+
         (!count?'<p class="od-assistant-notice">Selecione produtos de água na Loja rápida. Não é necessário publicar a loja.</p>':'')+
-        (item.enabled&&attention?'<p class="od-assistant-notice">Confira a situação da conexão antes de retomar o atendimento.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
+        (item.enabled&&attention&&!repliesFailed?'<p class="od-assistant-notice">Confira o aviso da conexão acima.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
         '<div class="od-assistant-actions">'+(item.device_id?'<button type="button" class="os-button '+(item.enabled?'os-outline':'')+'" data-delivery-assistant-toggle aria-label="'+(item.enabled?'Pausar atendente':'Ativar atendente')+'" '+(busy||pending||!item.enabled&&!count?'disabled':'')+'>'+(item.enabled?pauseIcon:icon('check'))+(item.enabled?'Pausar':'Ativar')+'</button>':'')+
         routeButton('Catálogo',deliveryStoreRoute,'os-outline','deliveryStorefront')+routeButton('Pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div>'+
         '<details class="od-assistant-help"><summary>'+icon('info')+'<span>Como funciona</span></summary><p>Para pedidos de água por texto, o atendente consulta catálogo, estoque e frete, confirma os dados e registra o pedido. Para falar com uma pessoa, o cliente pode escrever “atendente”.</p></details>'+

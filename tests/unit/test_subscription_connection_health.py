@@ -68,12 +68,13 @@ def test_repeated_outbound_preparation_failures_are_visible_without_private_prov
     value = _safe_runtime({"status": "connected", "connection_health": {
         "state": "degraded", "reason": "outbound_preparation_failed",
         "action": "inspect_outbound_preparation", "outbound_preparation_failures": 2,
-        "outbound_preparation_degraded": True, "outbound_preparation_at": 1793898000000,
+        "outbound_preparation_stage": "recipient_proof", "outbound_preparation_degraded": True, "outbound_preparation_at": 1793898000000,
         "phone": "PRIVATE-PHONE", "error": "PRIVATE-PROVIDER-ERROR"}})
     assert value["status"] == "degraded"
     health = value["connection_health"]
     assert health["reason"] == "outbound_preparation_failed"
     assert health["action"] == "inspect_outbound_preparation"
+    assert health["outbound_preparation_stage"] == "recipient_proof"
     assert health["outbound_preparation_failures"] == 2
     assert health["outbound_preparation_degraded"] is True
     assert health["outbound_preparation_at"] == datetime.fromtimestamp(1793898000, timezone.utc).isoformat()
@@ -108,6 +109,7 @@ async def test_stored_open_event_expires_when_the_process_stops_reporting(monkey
         def mappings(self): return self
         def one_or_none(self): return None
     class Database:
+        info = {}
         async def execute(self, *_args): return Result()
     async def metrics(*_args): return {"available": False}
     monkeypatch.setattr(devices, "_metrics", metrics)
@@ -128,6 +130,7 @@ async def test_outbound_degradation_keeps_link_without_suggesting_restart_or_rel
         def mappings(self): return self
         def one_or_none(self): return None
     class Database:
+        info = {}
         async def execute(self, *_args): return Result()
     async def metrics(*_args): return {"available": False}
     monkeypatch.setattr(devices, "_metrics", metrics)

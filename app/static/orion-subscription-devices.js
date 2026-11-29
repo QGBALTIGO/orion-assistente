@@ -142,14 +142,14 @@
       const count=item?.connection_health?.ingress_blocked;
       return Number.isSafeInteger(count)&&count>0;
     }
-    function connectionHealth(item){
+    function connectionHealth(item,compact=false){
       const value=item.connection_health,zone=item.metrics?.timezone;
       if(!object(value))return '';
       const actions={reauthenticate:'O WhatsApp desvinculou este número. Conecte-o novamente.',inspect_provider_restriction:'O WhatsApp restringiu esta conexão. Confira a situação do número antes de tentar novamente.',inspect_client_compatibility:'A conexão precisa de uma revisão de compatibilidade pelo suporte.',inspect_session_ownership:'O número foi aberto em outra conexão. Confira os dispositivos vinculados.',inspect_session_state:'A conexão precisa de revisão pelo suporte antes de tentar novamente.',retry_connection:'Confira o estado da conexão antes de tentar novamente.'};
       const notes=[];
       if(value.stale===true)notes.push('O estado está desatualizado. Ainda não foi possível confirmar a conexão.');
       if(value.action&&actions[value.action]&&!(item.status==='connected'&&value.action==='reauthenticate'))notes.push(actions[value.action]);
-      if(value.reason==='outbound_preparation_failed')notes.push('O WhatsApp está conectado, mas respostas recentes falharam antes do envio. O suporte Orion precisa conferir a preparação das respostas. Mensagens antigas não serão reenviadas automaticamente.');
+      if(!compact&&value.reason==='outbound_preparation_failed')notes.push('O WhatsApp está conectado, mas respostas recentes falharam antes do envio. O suporte Orion precisa conferir a preparação das respostas. Mensagens antigas não serão reenviadas automaticamente.');
       if(value.ingress_storage_unavailable===true)notes.push('Não foi possível guardar novas mensagens com segurança. O suporte precisa conferir o armazenamento desta conexão.');
       else if(Number.isSafeInteger(value.ingress_blocked)&&value.ingress_blocked>0){
         notes.push((value.ingress_blocked===1?'Uma mensagem recebida precisa':value.ingress_blocked+' mensagens recebidas precisam')+' de revisão pelo suporte. As respostas automáticas estão pausadas.');
@@ -160,9 +160,9 @@
         notes.push(value.ingress_scope_superseded+' '+(value.ingress_scope_superseded===1?'mensagem antiga preservada':'mensagens antigas preservadas')+' de uma configuração anterior. Não serão reenviadas. Confira as conversas no WhatsApp.');
       const interrupted=dateTime(value.interrupted_at,zone),next=dateTime(value.reconnect_at,zone);
       const activity=value.transport_observed===true?dateTime(value.last_activity_at,zone):'';
-      if(interrupted&&value.state!=='connected')notes.push('Interrupção iniciada em '+interrupted+'.');
+      if(interrupted&&value.state!=='connected'&&!compact)notes.push('Interrupção iniciada em '+interrupted+'.');
       if(value.state==='reconnecting')notes.push('Recuperação automática em andamento'+(Number.isSafeInteger(value.reconnect_attempts)&&value.reconnect_attempts>0?' (tentativa '+value.reconnect_attempts+')':'')+(next?'. Próxima tentativa: '+next:'')+'.');
-      if(activity)notes.push('Último sinal da conexão: '+activity+'.');
+      if(activity&&!compact)notes.push('Último sinal da conexão: '+activity+'.');
       return notes.length?'<p class="os-device-health"'+(['degraded','needs_attention'].includes(value.state)||value.stale?' data-error="true"':'')+'>'+notes.map(esc).join('<br>')+'</p>':'';
     }
     function card(item){
@@ -268,6 +268,8 @@
     }
     const canRecoverRemoval=(item=device())=>simple&&canManage()&&!state.busy&&item?.status==='removing'&&item.capabilities.recover_connect===true&&item.pending_operation?.action==='remove'&&item.pending_operation?.status==='uncertain';
     const preparedStatus=item=>['starting','connecting','reconnecting','qr_ready','qr_delayed','qr_expired','pair_expired','pairing'].includes(item?.status);
+    const replyIssue=item=>item?.connection_health?.reason==='outbound_preparation_failed'&&
+      !hasRetainedMessages(item)&&item.connection_health.ingress_storage_unavailable!==true;
     const reviewRequired=item=>hasRetainedMessages(item)||item?.connection_health?.ingress_storage_unavailable===true||['inspect_provider_restriction','inspect_client_compatibility','inspect_session_ownership','inspect_session_state','inspect_outbound_preparation','review_incoming_messages'].includes(item?.connection_health?.action);
     const qrAvailable=item=>!!item?.capabilities.qr&&item.status!=='pairing';
     const pairReady=item=>['qr_ready',...(simple?['pair_expired']:[])].includes(item?.status);
@@ -284,16 +286,20 @@
         if(!guideConfirmed)return simpleGuide();
         return '<section class="os-card wizard-card os-sd-simple-card">'+guidedHeading()+pendingHTML()+'</section>';
       }
-      if(item.status==='connected'){
-        return '<section class="os-card os-device-connected"><div class="os-square-icon">'+icon('check')+'</div><h2>WhatsApp conectado</h2>'+
-          '<p>'+(item.phone?esc(fields.phoneDisplay('+'+item.phone,{allowInternational:true})):'Conexão confirmada pelo WhatsApp.')+'</p>'+
-          connectionHealth(item)+(item.capabilities.relink&&!reviewRequired(item)?'<details class="os-sd-simple-options"><summary>Opções da conexão</summary>'+
+      if(item.status==='connected'||item.transport_connected===true){
+        if(state.stale)return '<section class="os-card os-sd-simple-card"><h2>Conexão sem confirmação</h2>'+
+          '<div class="os-sd-simple-actions">'+button('Verificar conexão','refresh','os-outline','refresh',state.busy?'disabled':'')+'</div></section>';
+        const health=item.connection_health||{},issue=replyIssue(item);
+        const failureAt=dateTime(health.outbound_preparation_at,item.metrics?.timezone);
+        const detail=['recipient_lookup','recipient_proof'].includes(health.outbound_preparation_stage)?
+          'O WhatsApp não confirmou o destinatário dessa resposta.':'A resposta parou antes do envio.';
+        const phone=item.phone_verified&&item.phone?fields.phoneDisplay('+'+item.phone,{allowInternational:true}):'';
+        return '<section class="os-card os-device-connected os-sd-link-summary"><div class="os-sd-link-heading"><div class="os-square-icon">'+icon('check')+'</div>'+
+          '<div><h2>WhatsApp conectado</h2>'+(phone?'<p>'+esc(phone)+'</p>':'')+'</div></div>'+
+          (issue?'<div class="os-sd-reply-issue" role="status"><strong>Falha ao responder</strong><p>'+detail+
+            '</p>'+(failureAt?'<small>Última falha em '+esc(failureAt)+'</small>':'')+'</div>':'')+
+          connectionHealth(item,true)+(item.capabilities.relink&&!reviewRequired(item)?'<details class="os-sd-simple-options" data-sd-device="'+esc(item.id)+'"><summary>Opções da conexão</summary>'+
           button('Trocar número','switch-number','os-outline','link',canWrite()?'':'disabled')+'</details>':'')+'</section>';
-      }
-      if(item.transport_connected===true){
-        return '<section class="os-card os-device-connected"><div class="os-square-icon">'+icon('check')+'</div><h2>WhatsApp conectado</h2>'+
-          '<p>Vínculo confirmado. Confira a situação do atendimento automático abaixo.</p>'+connectionHealth(item)+
-          '<div class="os-sd-simple-actions">'+button('Atualizar estado','refresh','os-outline','refresh',state.busy?'disabled':'')+'</div></section>';
       }
       // Provider logout is a separate intervention. Old ingress retention is
       // preserved and must not hide the owner's explicit relink action.
@@ -374,13 +380,15 @@
       const status=!state.loaded?'loading':state.stale?'unavailable':item?.status||'unconfigured';
       const attention=!!item&&reviewRequired(item);
       const linked=!pending&&!state.stale&&(status==='connected'||item?.transport_connected===true);
-      const signature=[status,pending,attention,linked,item?.id||'',item?.revision||0].join('|');
+      const repliesFailed=linked&&replyIssue(item);
+      const signature=[status,pending,attention,linked,repliesFailed,item?.id||'',item?.revision||0].join('|');
       if(signature===lastConnectionState)return;
       lastConnectionState=signature;
       host.dataset.deliveryConnectionStatus=status;
       host.dataset.deliveryConnectionPending=String(pending);
       host.dataset.deliveryConnectionAttention=String(attention);
       host.dataset.deliveryTransportLinked=String(linked);
+      host.dataset.deliveryRepliesFailed=String(repliesFailed);
       host.dispatchEvent(new CustomEvent('orion-delivery-connection-state',{bubbles:true,detail:{status,pending,attention,linked,deviceId:item?.id||null,revision:item?.revision||null}}));
     }
     function render(){
@@ -409,6 +417,8 @@
     function schedule(delay=simple?2500:5000){
       clearTimeout(pollTimer);pollTimer=null;
       if(!visible()||state.busy||state.loading||state.dialog||state.view==='settings')return;
+      if(simple&&delay>0&&!state.operation&&!state.pending&&(device()?.transport_connected===true||device()?.status==='connected'))
+        delay=Math.max(delay,replyIssue(device())?8000:15000);
       if(simple&&state.operation?.status==='uncertain')delay=Math.max(delay,4000);
       if(simple&&!guideConfirmed&&!state.pending&&!state.operation)delay=Math.max(delay,8000);
       if(state.pending&&!state.operation&&state.pending.kind!=='pair'&&!simple)return;

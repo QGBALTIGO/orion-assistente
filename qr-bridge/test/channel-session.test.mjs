@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {createBaileysChannelSession} from '../src/channel-session.mjs';
+import {CONNECTION_CONFIRMATION_TEXT} from '../src/connection-alert.mjs';
 import {StaleSocketRejection} from '../src/stale-socket-rejection.mjs';
 import * as sdk from '@whiskeysockets/baileys';
 import {DEFAULT_CONNECTION_CONFIG} from '@whiskeysockets/baileys';
@@ -373,7 +374,7 @@ test('managed connection notice goes only to socket self, caches its exact proto
   assert.equal(s.sent.length,0);s.client.ev.emit('connection.update',{connection:'open'});await flush();
   s.client.ev.emit('connection.update',{connection:'open'});await flush();assert.equal(timers.length,1);
   await timers.shift()();assert.equal(s.sent.length,1);assert.equal(s.sent[0].jid,self+'@s.whatsapp.net');
-  assert.match(s.sent[0].body.conversation,/Dispositivo Conectado/);
+  assert.equal(s.sent[0].body.conversation,CONNECTION_CONFIRMATION_TEXT);
   assert.deepEqual(await s.config.getMessage({id:'provider-id',remoteJid:self+'@s.whatsapp.net',fromMe:true}),s.sent[0].body);
   await assert.rejects(s.result.send(self,'cannot send arbitrary self message'));
   s.result.close();const reopened=await s.open();t.after(()=>reopened.close());
@@ -781,4 +782,43 @@ test('managed keys without their identity cannot create a fresh account',async t
   fs.unlinkSync(path.join(s.context.directory,'auth',digest('creds')+'.enc'));
   s.mod.initAuthCreds=()=>assert.fail('must not replace the lost identity');
   await assert.rejects(s.open(),/channel_auth_unavailable/);
+});
+
+test('a new direct LID message restores replies on the same linked socket with no replay of earlier failures',async t=>{
+  const s=await session(t),selfLid='100000000000001@lid',recipientLid='100000000000002@lid';
+  s.context.verifiedLid=()=>true;
+  s.client.user={id:self+':4@s.whatsapp.net',lid:selfLid};
+  s.client.onWhatsApp=async number=>[{exists:true,jid:number+'@s.whatsapp.net'}];
+  s.client.getUSyncDevices=async()=>[{user:phone,device:2}];
+  s.client.ev.emit('connection.update',{connection:'open'});await flush();
+  await assert.rejects(s.result.send(phone,'Synthetic first'));
+  await assert.rejects(s.result.send(phone,'Synthetic second'));
+  assert.equal(s.sent.length,0);
+  assert.equal(s.result.connectionHealth().reason,'outbound_preparation_failed');
+  s.receive({id:'fresh-synthetic-lid',fromMe:false,remoteJid:recipientLid,senderPn:phone+'@s.whatsapp.net'});
+  await flush();
+  await s.result.send(phone,'Synthetic new reply');
+  assert.equal(s.sent.length,1);assert.equal(s.sent[0].jid,recipientLid);
+  assert.equal(s.result.connectionHealth().outbound_preparation_degraded,false);
+  assert.equal(s.client.ended,undefined);
+});
+
+test('a new process restores reply health for the original encrypted account until a fresh external reply',async t=>{
+  const auth=makePairedAuthFixture({phone:self,device:4}).creds;
+  const s=await session(t,{savedAuth:auth});
+  s.client.user={id:auth.me.id,lid:'100000000000001@lid'};
+  s.context.verifiedLid=()=>true;s.client.getUSyncDevices=async()=>[];
+  s.client.ev.emit('connection.update',{connection:'open'});await flush();
+  await assert.rejects(s.result.send(phone,'Synthetic A'));
+  await assert.rejects(s.result.send(phone,'Synthetic B'));
+  assert.equal(s.result.connectionHealth().outbound_preparation_degraded,true);
+  s.result.close();
+  const restored=await s.open();t.after(()=>restored.close());
+  s.client.ev.emit('connection.update',{connection:'open'});await flush();
+  assert.equal(restored.connectionHealth().outbound_preparation_degraded,true);
+  assert.equal(s.sent.length,0);
+  s.client.onWhatsApp=async number=>[{exists:true,jid:number+'@s.whatsapp.net',lid:'100000000000002@lid'}];
+  await restored.send(phone,'Synthetic fresh reply');
+  assert.equal(restored.connectionHealth().outbound_preparation_degraded,false);
+  assert.equal(s.sent.length,1);
 });

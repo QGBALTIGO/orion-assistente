@@ -20,7 +20,7 @@ import {makeEncryptedRetryStore} from './encrypted-retry-store.mjs';
 import {sendStoredText,sendStoredProtocol} from './reliable-send.mjs';
 import {buildChatbotContent,validateChatbotAsset} from './chatbot-message.mjs';
 import {saveFallbackSelection,resolveFallbackSelection} from './selection-fallback.mjs';
-import {makePilotDeviceCache,resolvePilotRecipient} from './pilot-recipient.mjs';
+import {makePilotDeviceCache,resolvePilotRecipient,recipientFailureReason} from './pilot-recipient.mjs';
 import {makeAssistantTyping} from './assistant-typing.mjs';
 import {makeOutgoingPresence} from './outgoing-presence.mjs';
 import {withAssistantAudio} from './ai-audio.mjs';
@@ -34,7 +34,7 @@ import {StaleSocketRejection} from './stale-socket-rejection.mjs';
 import {createAssistantIngressReview} from './assistant-ingress-review.mjs';
 import {withIngressHealth} from './ingress-health.mjs';
 import {messageFailureCode,messagePreflightError} from './device-message-failure.mjs';
-import {makeOutboundHealth} from './outbound-health.mjs';
+import {makeOutboundHealth,replyContactTag} from './outbound-health.mjs';
 import {createDeviceProxy} from './device-network.mjs';
 import {currentDiagnosticMessage} from './device-diagnostic-message.mjs';
 import {createDeviceGroupContacts} from './device-group-contacts.mjs';
@@ -44,6 +44,7 @@ import {createDeviceNumberCheck,createNumberCheckLookup} from './device-number-c
 import {createAffiliateOfferSocket} from './affiliate-offers.mjs';
 import {classifyPairedAuth} from './paired-auth-state.mjs';
 import {chatbotInteractiveMode} from './interactive-mode.mjs';
+import {makeInboundRecipientEvidence} from './inbound-recipient.mjs';
 import {lookupRecipient} from './recipient-lookup.mjs';
 import {createAssistantPresentationStore,relayAssistantPresentation,assistantNativeMode,ASSISTANT_SELECTION_TEXT} from './assistant-presentation.mjs';
 import {disconnectEvidence} from './disconnect-evidence.mjs';
@@ -65,7 +66,19 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
   const assistantJobs=new Set();
   const ingressDiagnostics=()=>deviceRuntime?.diagnostics()?.ingress||(assistantFault?
     {...(assistantIngress?.diagnostics()||{}),state:'unavailable',error_code:'assistant_ingress_unavailable'}:assistantIngress?.diagnostics());
-  const outbound=makeOutboundHealth({now,previous:context.previousConnectionHealth});
+  const store=encryptedChannelStore({directory:privateDirectory(path.join(context.directory,'auth')),secret:context.secret,
+    serialize:value=>JSON.stringify(value,mod.BufferJSON.replacer),deserialize:value=>JSON.parse(value,mod.BufferJSON.reviver),
+    isCurrent:()=>context.isCurrent()===true});
+  const savedCreds=store.get('creds');
+  let storedHealth;
+  try{if(savedCreds?.me?.id)storedHealth=store.get('outbound-readiness');}
+  catch{console.warn(JSON.stringify({component:'orion-outbound-health',event:'readiness_read_failed'}));}
+  const priorHealth=storedHealth?.account&&storedHealth.account===savedCreds.me.id?storedHealth.value:context.previousConnectionHealth;
+  const outbound=makeOutboundHealth({now,previous:priorHealth,onPersist:value=>{
+    // A monitoring write must never turn an accepted send into a retry.
+    try{if(client.user?.id)store.set('outbound-readiness',{account:client.user.id,value});}
+    catch{console.warn(JSON.stringify({component:'orion-outbound-health',event:'readiness_write_failed'}));}
+  }});
   const health=makeConnectionHealth({now,schedule,cancel,previous:context.previousConnectionHealth,
     readiness:value=>outbound.apply(withIngressHealth(value,ingressDiagnostics())),scope:{channel_id:context.channelId,tenant_id:context.tenantId,
     owner:context.owner,fence:context.fence,generation:context.deviceSnapshot?.()?.generation},
@@ -74,26 +87,22 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
       if(!current()||state!=='connected')return;
       const policy={...disconnectPolicy(408),reason};health.disconnected(policy,1);close();context.onDisconnected(policy);
     }});
-  const outboundFailure=(stage,error,isCurrent)=>{
+  const outboundFailure=(stage,error,isCurrent,phone)=>{
     if(messageFailureCode(error,{beforeSend:true,current:isCurrent()})!=='MESSAGE_PREPARATION_FAILED')return;
-    if(outbound.failure(stage)){
+    if(outbound.failure(stage,replyContactTag(context.secret,context.channelId,phone))){
       console.warn(JSON.stringify({component:'orion-outbound-health',event:'preparation_degraded',
-        channel_id:context.channelId,tenant_id:context.tenantId,stage}));
+        channel_id:context.channelId,tenant_id:context.tenantId,stage,reason:recipientFailureReason(error)}));
       context.onConnectionHealth?.(health.snapshot());
     }
   };
-  const outboundSuccess=()=>{
-    if(outbound.success()){
+  const outboundSuccess=phone=>{
+    if(outbound.success(replyContactTag(context.secret,context.channelId,phone))){
       console.info(JSON.stringify({component:'orion-outbound-health',event:'preparation_recovered',
         channel_id:context.channelId,tenant_id:context.tenantId}));
       context.onConnectionHealth?.(health.snapshot());
     }
   };
   health.connecting();
-  const store=encryptedChannelStore({directory:privateDirectory(path.join(context.directory,'auth')),secret:context.secret,
-    serialize:value=>JSON.stringify(value,mod.BufferJSON.replacer),deserialize:value=>JSON.parse(value,mod.BufferJSON.reviver),
-    isCurrent:()=>context.isCurrent()===true});
-  const savedCreds=store.get('creds');
   if(!savedCreds&&fs.readdirSync(path.join(context.directory,'auth')).some(name=>name.endsWith('.enc')))throw Error('channel_auth_unavailable');
   if(context.resumeOnly===true&&!savedCreds)throw Error('channel_auth_unavailable');
   const creds=savedCreds||mod.initAuthCreds();
@@ -124,6 +133,7 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
     directory:privateDirectory(path.join(context.directory,'selection-fallback')),secret:context.secret,
     serialize:JSON.stringify,deserialize:JSON.parse,now,max:2000,maxPayloadBytes:8192,maxTotalBytes:8*1024*1024}):null;
   const deviceCache=makePilotDeviceCache();
+  const inboundEvidence=makeInboundRecipientEvidence({now});
   const overflowNotices=new Map(),overflowEpoch=new Map();
   const current=()=>!closed&&context.isCurrent();
   const guarded=async()=>{if(!current())throw Error('channel_socket_replaced');await context.assertCurrent();if(!current())throw Error('channel_socket_replaced');};
@@ -318,14 +328,14 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
     if(!self||phone===self&&!diagnostic||(!device&&!context.allowedSender(phone))||device&&!context.deviceSnapshot?.())throw Error('channel_send_denied');
     await authorize();
     const exists=await lookupRecipient(client,phone,{assertCurrent:authorize,isCurrent:sendCurrent,schedule,cancel})
-      .catch(error=>{if(!diagnostic)outboundFailure('recipient_lookup',error,sendCurrent);throw error;});
+      .catch(error=>{if(!diagnostic)outboundFailure('recipient_lookup',error,sendCurrent,phone);throw error;});
     const recipient=exists?.find(row=>row.exists&&normalizeFromJid(row.jid)===phone);
     if(!recipient)throw messagePreflightError(Array.isArray(exists)&&exists.some(row=>row?.exists===false&&normalizeFromJid(row.jid)===phone)
       ?'RECIPIENT_NOT_REGISTERED':'RECIPIENT_IDENTITY_UNVERIFIED');
     // Confirmed self diagnostics have their own exact current-self grant;
     // the external-recipient resolver deliberately refuses a self address.
     const proof=await resolvePilotRecipient({phone,pilotPhone:phone,enabled:!(diagnostic&&phone===self)&&context.verifiedLid?.()===true,
-      socket:client,deviceCache,isCurrent:sendCurrent,lookupResults:exists,schedule,cancel}).catch(error=>{if(!diagnostic)outboundFailure('recipient_proof',error,sendCurrent);throw error;});await authorize();
+      socket:client,deviceCache,inboundEvidence,isCurrent:sendCurrent,lookupResults:exists,schedule,cancel}).catch(error=>{if(!diagnostic)outboundFailure('recipient_proof',error,sendCurrent,phone);throw error;});await authorize();
     let preparationStage='presence';
     try{const result=await outgoingPresence.run({phone,chatJid:proof.jid,isCurrent:sendCurrent,assertAuthorized:authorize,action:presentation?.action||{type:'text',text},pacing},async({beforeSend})=>{
     if(presentation){
@@ -353,7 +363,7 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
         return client.relayMessage(jid,body,options);
       }});
     return {id:sent?.key?.id};
-    });outboundSuccess();return result;}catch(error){if(!diagnostic&&preparationStage!=='relay_attempt')outboundFailure(preparationStage,error,sendCurrent);throw error;}
+    });if(!diagnostic)outboundSuccess(phone);return result;}catch(error){if(!diagnostic&&preparationStage!=='relay_attempt')outboundFailure(preparationStage,error,sendCurrent,phone);throw error;}
   }
   async function relayChatbot(phone,action,{isCurrent:operationCurrent=()=>true,assertAuthorized,signal,
     loadAsset,prepareCarouselImage,onRelayAttempt,fetchImage}={}){
@@ -373,7 +383,7 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
     if(!exists?.some(row=>row.exists&&normalizeFromJid(row.jid)===phone))throw messagePreflightError(Array.isArray(exists)&&exists.some(row=>row?.exists===false&&normalizeFromJid(row.jid)===phone)
       ?'RECIPIENT_NOT_REGISTERED':'RECIPIENT_IDENTITY_UNVERIFIED');
     preparationStage='recipient_proof';
-    const proof=await resolvePilotRecipient({phone,pilotPhone:phone,enabled:context.verifiedLid?.()===true,socket:client,deviceCache,isCurrent:sendCurrent,
+    const proof=await resolvePilotRecipient({phone,pilotPhone:phone,enabled:context.verifiedLid?.()===true,socket:client,deviceCache,inboundEvidence,isCurrent:sendCurrent,
       lookupResults:exists,schedule,cancel});await authorize();
     preparationStage='asset_validation';
     if(action?.type==='audio')validateChatbotAsset(action.asset,'audio');
@@ -394,7 +404,7 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
         },
         relay:(jid,body,options)=>client.relayMessage(jid,body,options)});
       return {id:sent.key.id};
-    });outboundSuccess();return result;}finally{built?.dispose();}
+    });outboundSuccess(phone);return result;}finally{built?.dispose();}
     }catch(error){
       if(preparationStage!=='relay_attempt'){
         let ingress;try{ingress=deviceRuntime?.diagnostics();}catch{}
@@ -409,7 +419,7 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
           channel_id:context.channelId,tenant_id:context.tenantId,
           action_type:['text','list','url_button','audio','image','video','document','sticker','ptv','location','carousel'].includes(action?.type)?action.type:'unknown'}));
       }
-      if(preparationStage!=='relay_attempt')outboundFailure(preparationStage,error,sendCurrent);
+      if(preparationStage!=='relay_attempt')outboundFailure(preparationStage,error,sendCurrent,phone);
       throw error;
     }
   }
@@ -550,6 +560,11 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
       health.connected();
       state='connected';qrValue=null;pairAttempt=null;cancel(pairTimer);pairTimer=null;
       if(!opened){opened=true;
+        const revision=process.env.ORION_WA_REPLY_REVISION;
+        if(/^[a-f0-9]{40}$/.test(revision||''))console.info(JSON.stringify({component:'orion-outbound-health',
+          event:'recipient_routing_ready',revision,channel_id:context.channelId,
+          self_address:/:\d+@s\.whatsapp\.net$/.test(client.user?.id)?'companion':'other',
+          self_lid:!client.user?.lid?'unset':/:\d+@lid$/.test(client.user.lid)?'companion':/^\d+(?:@lid)?$/.test(client.user.lid)?'primary':'other'}));
         void Promise.resolve().then(()=>context.onConnected()).then(()=>{
           if(deviceRuntime)void deviceRuntime.onConnected().catch(()=>{});
           else if(assistantIngress)void replayAssistantIngress();
@@ -708,6 +723,9 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
     }
   }
   client.ev.on('messages.upsert',event=>{
+    if(current()&&event?.type==='notify'&&Array.isArray(event.messages)){
+      for(const message of event.messages.slice(0,128))inboundEvidence.observe(message,client.user?.id);
+    }
     // Own echoes are retry material only. Keep customer admission synchronous:
     // the SDK event emitter does not await async listeners before its ACK.
     void captureManagedRetryMessages(event,{store:retryStore,isCurrent:current,

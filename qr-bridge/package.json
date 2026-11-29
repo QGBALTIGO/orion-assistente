@@ -8,6 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "postinstall": "node scripts/patch-baileys-self-lid.mjs",
     "start": "node src/server.mjs"
   },
   "dependencies": {

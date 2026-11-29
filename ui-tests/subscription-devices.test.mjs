@@ -588,3 +588,24 @@ test('Delivery reads the authoritative device when operation status is unavailab
   assert.ok(h.document.querySelector('.os-device-connected'));
   assert.equal(writes(h).length,1);assert.deepEqual(h.errors,[]);
 });
+
+test('Delivery mantém vínculo, mostra a última falha de resposta e acompanha a recuperação só por leitura',async t=>{
+  const health={state:'degraded',reason:'outbound_preparation_failed',action:'inspect_outbound_preparation',
+    outbound_preparation_stage:'recipient_proof',outbound_preparation_at:'2026-11-29T20:04:11.000Z',
+    transport_observed:true,last_activity_at:'2026-11-29T21:20:00.000Z'};
+  let item=device({status:'degraded',transport_connected:true,phone_verified:true,connection_health:health});
+  const h=await makeDevices({simple:true,data:listing([item]),respond(path,method){
+    if(path===base+'/'+deviceId&&method==='GET')return {device:item};
+  }});
+  t.after(()=>h.close());
+  assert.equal(h.element('.os-sd-link-heading h2').textContent,'WhatsApp conectado');
+  assert.match(h.element('.os-sd-reply-issue').textContent,/destinatário/);
+  assert.match(h.element('.os-sd-reply-issue').textContent,/Última falha em/);
+  assert.doesNotMatch(h.element('.os-sd-link-summary').textContent,/Último sinal|Atualizar estado|reiniciar|trocar número/i);
+  assert.equal(h.element('#devices').dataset.deliveryRepliesFailed,'true');
+  item={...item,status:'connected',connection_health:{state:'connected'}};
+  await h.tick(8000);
+  assert.equal(h.document.querySelector('.os-sd-reply-issue'),null);
+  assert.equal(h.element('#devices').dataset.deliveryRepliesFailed,'false');
+  assert.deepEqual(writes(h),[]);assert.deepEqual(h.errors,[]);
+});

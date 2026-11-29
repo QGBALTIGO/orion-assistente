@@ -197,6 +197,9 @@ def _safe_connection_health(value):
         raw = value.get(key)
         result[key] = raw if type(raw) is int and 0 <= raw <= 20000 else 0
     result["ingress_storage_unavailable"] = value.get("ingress_storage_unavailable") is True
+    stage = value.get("outbound_preparation_stage")
+    if isinstance(stage, str) and stage in {"recipient_lookup", "recipient_proof", "presence", "pacing", "message_generation"}:
+        result["outbound_preparation_stage"] = stage
     raw = value.get("outbound_preparation_failures")
     result["outbound_preparation_failures"] = raw if type(raw) is int and 0 <= raw <= 2 else 0
     result["outbound_preparation_degraded"] = value.get("outbound_preparation_degraded") is True
