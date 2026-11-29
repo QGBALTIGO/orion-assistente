@@ -1065,7 +1065,8 @@
   function periodFilters(){return '<form id="osPeriodForm" class="os-filter-row"><div class="os-field"><label for="osPeriodStart">De</label><input id="osPeriodStart" name="start_date" type="date" value="'+esc(state.filters.periodStart)+'" required></div><div class="os-field"><label for="osPeriodEnd">Até</label><input id="osPeriodEnd" name="end_date" type="date" value="'+esc(state.filters.periodEnd)+'" required></div>'+button('Este mês','period-month','os-outline','calendar')+'<button type="submit" class="os-button">Aplicar</button></form>';}
   function deliveryFinanceRange(){
     const f=state.filters,today=dateKey(),month=today.slice(0,7),last=dayDate(month+'-01');last.setUTCMonth(last.getUTCMonth()+1,0);
-    const start=f.periodStart,end=f.periodEnd;
+    const start=f.periodStart,end=f.periodEnd,chosen=f.financeRangeChoice;
+    if(chosen?.start===start&&chosen?.end===end)return chosen.type;
     if(start===today&&end===today)return 'today';
     if(start===shiftDay(today,-6)&&end===today)return 'week';
     if(start===shiftDay(today,-29)&&end===today)return '30';
@@ -1090,7 +1091,7 @@
     const f=state.filters,today=dateKey();if(!['today','week','30','month'].includes(value))return false;
     if(value==='month')setMonth(today.slice(0,7));
     else{f.periodStart=shiftDay(today,value==='today'?0:value==='week'?-6:-29);f.periodEnd=today;}
-    f.financeOffset=0;f.financeChartGroup='';return true;
+    f.financeOffset=0;f.financeChartGroup='';f.financeRangeChoice={type:value,start:f.periodStart,end:f.periodEnd};return true;
   }
   function previousFinancePeriod(){
     const {periodStart:start,periodEnd:end}=state.filters;
@@ -5668,7 +5669,7 @@
     if(form.id==='osDentalSalesPeriod'){event.preventDefault();await applyDentalSalesPeriod(form);return;}
     if(form.id==='osAgendaFilters'){event.preventDefault();await applyAgendaFilters();return;}
     if(form.id==='osSiteRequestFilters'){event.preventDefault();await applySiteRequestFilters(form);return;}
-    if(form.id==='osPeriodForm'){event.preventDefault();const f=getValues(form);if(f.start_date>f.end_date){toast('A data final deve ser igual ou posterior à inicial.',true);return;}const days=(dayDate(f.end_date)-dayDate(f.start_date))/86400000;if(!Number.isFinite(days)||days>=366||Number(f.start_date.slice(0,4))<1900||Number(f.end_date.slice(0,4))>2100){toast('Selecione um período de até 366 dias, entre 1900 e 2100.',true);return;}state.filters.periodStart=f.start_date;state.filters.periodEnd=f.end_date;if(state.route==='financeiro'){state.filters.financeOffset=0;state.filters.financeChartGroup='';}state.filters.performancePeriod='custom';state.filters.performancePoint='';closeDialog();await open(state.route,{keepScroll:true});return;}
+    if(form.id==='osPeriodForm'){event.preventDefault();const f=getValues(form);if(f.start_date>f.end_date){toast('A data final deve ser igual ou posterior à inicial.',true);return;}const days=(dayDate(f.end_date)-dayDate(f.start_date))/86400000;if(!Number.isFinite(days)||days>=366||Number(f.start_date.slice(0,4))<1900||Number(f.end_date.slice(0,4))>2100){toast('Selecione um período de até 366 dias, entre 1900 e 2100.',true);return;}state.filters.periodStart=f.start_date;state.filters.periodEnd=f.end_date;if(state.route==='financeiro'){state.filters.financeOffset=0;state.filters.financeChartGroup='';state.filters.financeRangeChoice={type:'custom',start:f.start_date,end:f.end_date};}state.filters.performancePeriod='custom';state.filters.performancePoint='';closeDialog();await open(state.route,{keepScroll:true});return;}
     const kind=form.dataset.osForm;if(!kind)return;event.preventDefault();if(!permitted(state.dialog?.requiredFeature||dialogFeature(kind))){dialogError(Error('Seu plano não inclui este recurso.'));return;}if(kind==='site'){if(!siteCanEdit())return;finalizeSiteSlug(form.elements.slug);if(form.dataset.cepPending==='true'){form.querySelector('.os-form-message').textContent='Aguarde a consulta do CEP terminar antes de salvar.';return;}}if(state.imageUploading){const message=form.querySelector('.os-form-message');if(message)message.textContent='Aguarde o envio da imagem antes de salvar.';return;}if(!form.reportValidity())return;if(state.busy||!writable())return;
     const d=state.dialog,f=getValues(form);if(!['site','business-preferences','receipt-settings','automations','loyalty-inline','loyalty-ideas','ai-campaign','ai-consultant'].includes(kind)&&(!d||d.epoch!==state.epoch||d.tenantId!==state.tenantId))return;
     try{
@@ -5960,7 +5961,7 @@
       case 'delete-package':{if(!d?.record||!writable())return;const r=d.record,path=mgmt('/service-packages/'+encodeURIComponent(r.id));confirmMutation('Excluir combo','O combo '+r.name+' deixará de aparecer no catálogo. Os atendimentos anteriores serão preservados.',()=>request(path,'DELETE',{expected_version:r.version}),'Combo excluído.');break;}
       case 'finance-filters':f.financeFiltersOpen=!f.financeFiltersOpen;$('osFinanceFilters')?.classList.toggle('hidden',!f.financeFiltersOpen);element.setAttribute('aria-expanded',String(f.financeFiltersOpen));break;
       case 'finance-clear-filters':f.financeKind='';f.financeStatus='';f.financeOffset=0;f.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});break;
-      case 'finance-prev':case 'finance-next':{const month=dayDate(f.periodStart);month.setUTCDate(1);f.financeChartGroup='';month.setUTCMonth(month.getUTCMonth()+(name==='finance-prev'?-1:1));setMonth(month.toISOString().slice(0,7));await open('financeiro',{keepScroll:true});break;}
+      case 'finance-prev':case 'finance-next':{const month=dayDate(f.periodStart);month.setUTCDate(1);f.financeChartGroup='';month.setUTCMonth(month.getUTCMonth()+(name==='finance-prev'?-1:1));setMonth(month.toISOString().slice(0,7));f.financeRangeChoice={type:'month',start:f.periodStart,end:f.periodEnd};await open('financeiro',{keepScroll:true});break;}
       case 'finance-today':resetPeriod();f.financeOffset=0;await open('financeiro',{keepScroll:true});break;
       case 'finance-range':if(deliveryPreview()&&state.route==='financeiro'&&setDeliveryFinanceRange(element.dataset.financeRange))await open('financeiro',{keepScroll:true});break;
       case 'finance-chart-group':if(deliveryPreview()&&state.route==='financeiro'&&['day','week','month'].includes(element.dataset.financeGroup)){f.financeChartGroup=element.dataset.financeGroup;const host=$('osFinanceCashChart');if(host){host.innerHTML=deliveryFinanceCashChart(state.data.financeSummary||{});host.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});}}break;
@@ -6469,7 +6470,7 @@
       renderHoursDialog();$('osDialog').querySelector('[data-os-start-policy-mode]:checked')?.focus({preventScroll:true});return;
     }
     if(el.name==='tax_document_kind'&&el.closest('[data-os-form=business-preferences]')){const input=el.closest('form').elements.tax_document;setTaxDocumentKind(input,el.value);return;}
-    if(el.id==='osFinanceMonth'){if(/^\d{4}-\d{2}$/.test(el.value)){setMonth(el.value);state.filters.financeChartGroup='';await open('financeiro',{keepScroll:true});}return;}
+    if(el.id==='osFinanceMonth'){if(/^\d{4}-\d{2}$/.test(el.value)){setMonth(el.value);state.filters.financeChartGroup='';state.filters.financeRangeChoice={type:'month',start:state.filters.periodStart,end:state.filters.periodEnd};await open('financeiro',{keepScroll:true});}return;}
     if(el.id==='osPerformanceMetric'){if(!['revenue_cents','completed',...(!essentialPerformance()?['commission_cents']:[])].includes(el.value))return;state.filters.performanceMetric=el.value;refreshPerformanceView();$('osPerformanceMetric')?.focus({preventScroll:true});return;}
     if(el.id==='osPerformanceProfessional'){if(el.value&&!rows(state.data.performance).some(p=>p.id===el.value))return;state.filters.performanceProfessional=el.value;state.filters.performancePoint='';refreshPerformanceView();$('osPerformanceProfessional')?.focus({preventScroll:true});return;}
     if(el.id==='osPerformancePeriod'){if(el.value==='custom'){el.value=state.filters.performancePeriod;await action('custom-period',el);return;}setPerformancePeriod(el.value);await open('desempenho',{keepScroll:true});return;}

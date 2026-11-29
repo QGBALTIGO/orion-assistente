@@ -231,8 +231,21 @@ def test_finance_loses_no_horizontal_content_or_actions(browser_name,width,heigh
                 assert ledger.locator("[data-os-finance]").is_visible()
                 assert geometry["boxes"][0]["width"]>=width-3
             else:
-                assert page.locator(".os-finance-ledger-table").evaluate(
-                    "(table)=>getComputedStyle(table).display==='table'")
+                # The ledger also uses a container query: on tablet or a
+                # desktop with a sidebar, its actual available width can be
+                # less than 600px even though the viewport exceeds 767px.
+                ledger_table=page.locator(".os-finance-ledger-table")
+                mode=ledger_table.evaluate("""table=>({
+                    available:table.parentElement.getBoundingClientRect().width,
+                    display:getComputedStyle(table).display,
+                    row:getComputedStyle(table.tBodies[0].rows[0]).display
+                })""")
+                if mode["available"]<600:
+                    assert mode["display"]=="block" and mode["row"]=="grid",mode
+                    assert ledger_table.locator(".os-finance-value").first.is_visible()
+                    assert ledger_table.locator("[data-os-finance]").first.is_visible()
+                else:
+                    assert mode["display"]=="table" and mode["row"]=="table-row",mode
 
             # The familiar card and pencil stay intact; booking facts live inside editing.
             first=page.locator('.os-finance-ledger-table tbody tr').first

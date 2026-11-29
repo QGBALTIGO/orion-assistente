@@ -29,11 +29,19 @@ def test_delivery_finance_layout(engine,width,theme):
             page.add_script_tag(content=FIELDS_JS)
             page.evaluate("() => { window.OrionFields.bind(document); }")
             page.add_script_tag(content=JS)
-            page.evaluate(MOCK.replace("summary:{income_cents:110000","summary:{pending_income_cents:5000,pending_expense_cents:2000,income_cents:110000",1),{"effectivePlan":plan})
+            mock=MOCK.replace("summary:{income_cents:110000","summary:{pending_income_cents:5000,pending_expense_cents:2000,income_cents:110000",1)
+            mock=mock.replace("date:'2026-10-26',income_cents:110000","date:new URL(path,location.href).searchParams.get('start_date'),income_cents:110000",1)
+            mock=mock.replace("date:'2026-10-21',income_cents:0","date:new URL(path,location.href).searchParams.get('start_date'),income_cents:0",1)
+            page.evaluate(mock,{"effectivePlan":plan})
             page.locator(".os-fin-delivery-metrics").wait_for()
             assert page.locator(".os-fin-period-choices button").count()==4
             assert page.locator(".os-fin-delivery-metrics .os-fin-result").count()==1
             assert page.locator(".os-fin-cash-card").is_visible()
+            page.locator(".os-fin-cash-point").first.click()
+            assert "Entradas:" in page.locator("#osFinanceChartDetail").inner_text()
+            assert page.locator(".os-fin-cash-point").first.get_attribute("aria-pressed")=="true"
+            page.locator("[data-finance-group=month]").click()
+            assert page.locator("[data-finance-group=month]").get_attribute("aria-pressed")=="true"
             assert page.locator(".os-fin-credit-shortcut").is_visible()
             assert page.evaluate("document.documentElement.scrollWidth")<=width+2
             for box in page.locator(".os-fin-delivery-heading,.os-fin-delivery-metrics,.os-fin-delivery-layout>.os-card").all():
