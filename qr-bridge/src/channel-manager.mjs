@@ -70,9 +70,15 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
     c.session?.deviceSettingsChanged?.();
     cancel(c.expiry);c.expiry=timer(()=>retire(c),Math.max(0,c.deadline-clock()));
   }
+  function managedResumeIntent(c){
+    if(!c.device)return false;
+    try{return resumeStore?.list().some(row=>row.id===c.id&&row.key===c.key&&row.tenant===c.tenant&&
+      row.device_id===c.device.id&&row.generation===c.device.generation&&row.device_proxy_fingerprint===proxyFingerprint(c.device))===true;}
+    catch{return false;}
+  }
   function retire(c){
     if(c.stopped)return;
-    c.stopped=true;c.generation++;
+    c.stopped=true;c.generation++;c.cancelOpenWatch?.();
     cancel(c.expiry);cancel(c.renewal);cancel(c.reconnect);
     try{c.session?.close();}catch{}
     if(c.health){lastHealth.delete(c.id);lastHealth.set(c.id,{...c.health});
@@ -113,11 +119,8 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
     // Slow retries still use the same encrypted intent and fresh broker lease.
     // Logout, ownership conflicts, auth/storage faults and bad sessions stay terminal.
     if(policy.reason==='reconnect_exhausted'&&original?.retry!==false&&c.device&&
-        [null,408,428,503].includes(policy.code)){
-      let remembered=false;
-      try{remembered=resumeStore?.list().some(row=>row.id===c.id&&row.key===c.key&&row.tenant===c.tenant&&
-        row.device_id===c.device.id&&row.generation===c.device.generation&&row.device_proxy_fingerprint===proxyFingerprint(c.device))===true;}catch{}
-      if(remembered)policy={...policy,retry:true,reason:original?.reason||'transport_interrupted',action:null,delayMs:Math.round(300000*(.9+.2*random()))};
+        [null,408,428,503,515].includes(policy.code)){
+      if(managedResumeIntent(c))policy={...policy,retry:true,reason:original?.reason||'transport_interrupted',action:null,delayMs:Math.round(300000*(.9+.2*random()))};
     }
     if(policy.code===500)c.sessionRecoveryAttempts++;
     c.health={...(c.health||{}),state:policy.retry?'reconnecting':'needs_attention',
@@ -127,7 +130,7 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
       {device_id:c.device.id,generation:c.device.generation,settings_revision:c.device.settings_revision,
         event_id:'status:'+randomUUID(),kind:'status',occurred_at:new Date().toISOString(),
         state:{status:policy.reason==='logged_out'?'logged_out':policy.retry?'reconnecting':'needs_attention',connection_health:c.health}}).catch(()=>{});
-    const health=c.health;try{c.session?.close();}catch{}c.health=health;c.session=null;c.generation++;
+    const health=c.health;try{c.session?.close();}catch{}c.health=health;c.session=null;c.generation++;c.cancelOpenWatch?.();
     if(!policy.retry){try{resumeStore?.forget(c.id,c.key);}catch{}retire(c);return;}
     cancel(c.reconnect);
     c.attempts++;c.reconnect=timer(()=>connect(c).catch(()=>{}),policy.delayMs);
@@ -167,8 +170,26 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
         ...(recorded.assistant_interactions===1?{assistant_interactions:1}:{})});
       notices.set(proof,{phone:payload.phone,id:payload.message_id,revision:recorded.revision,state:'new'});return proof;
     }
+    // A previously authorized managed device can stall before its socket opens.
+    // Bound construction AND handshake; never create new auth during a restore.
+    const restoreOnly=c.resumeOnly||managedResumeIntent(c);
+    let opening=true,opened=false,rejectOpen,openDeadline;
+    const clearOpenWatch=()=>{if(c.openWatchGeneration!==generation)return;
+      cancel(c.openWatch);c.openWatch=null;c.openWatchGeneration=null;c.cancelOpenWatch=null;};
+    if(c.device&&restoreOnly){
+      openDeadline=new Promise((_,reject)=>{rejectOpen=reject;});openDeadline.catch(()=>{});
+      c.openWatchGeneration=generation;
+      c.cancelOpenWatch=()=>{clearOpenWatch();if(opening)rejectOpen(Error('channel_socket_replaced'));};
+      c.openWatch=timer(()=>{
+        if(!isCurrent()){clearOpenWatch();if(opening)rejectOpen(Error('channel_socket_replaced'));return;}
+        if(!opening&&(opened||c.session?.status?.()==='connected')){clearOpenWatch();return;}
+        console.warn(JSON.stringify({component:'orion-channel-recovery',event:'open_deadline_exceeded',channel_id:c.id,tenant_id:c.tenant,fence:c.fence}));
+        if(opening)rejectOpen(Error('channel_open_timeout'));
+        else disconnected(c,generation,{...disconnectPolicy(408),reason:'network_timeout'});
+      },90000);
+    }
     try{
-      const session=await createSession({channelId:c.id,tenantId:c.tenant,owner,fence:c.fence,
+      const creating=Promise.resolve().then(()=>createSession({channelId:c.id,tenantId:c.tenant,owner,fence:c.fence,
         directory:c.directory,secret:c.key,assertCurrent,isCurrent,
         previousConnectionHealth:c.health,
         onConnectionHealth:value=>{if(!isCurrent())return;c.health=value;
@@ -176,7 +197,7 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
           // changes sync_pending. A brief socket open never resets the budget.
           if(value?.state==='connected'&&sustainedRecovery(value)){c.attempts=0;c.sessionRecoveryAttempts=0;}
         },
-        retryCounterCache:c.retryCounterCache||(c.retryCounterCache=makeBoundedCache({max:10000,ttlMs:600000})),resumeOnly:c.resumeOnly,
+        retryCounterCache:c.retryCounterCache||(c.retryCounterCache=makeBoundedCache({max:10000,ttlMs:600000})),resumeOnly:restoreOnly,
         notifySelf:!c.device&&!c.resumeOnly&&!c.legacyTransport&&process.env.ORION_NOTIFY_SELF_ON_LINK!=='0',
         newLinkNotice:c.newLinkNotice,
         legacyTransport:c.legacyTransport,
@@ -246,6 +267,7 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
           return result.text.trim();
         },
         onConnected:()=>{if(!isCurrent())return;
+          opened=true;if(!opening)clearOpenWatch();
           resumeStore?.remember({id:c.id,tenant:c.tenant,key:c.key,...(c.device?{device_id:c.device.id,generation:c.device.generation,device_proxy_fingerprint:proxyFingerprint(c.device)}:{})});c.connectedAt=new Date().toISOString();},
         onDisconnected:reason=>disconnected(c,generation,reason),
         onReceipt:async(id,delivery)=>{
@@ -319,12 +341,20 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
             return issued?.kind==='summary'&&payload.require_summary_review===true&&sent?.accepted===true&&stillCurrent()&&
               ['confirm','reschedule_confirm','cancel_confirm'].includes(result?.step)?{...sent,summary_review_delivered:true}:sent;
           }catch(error){observed.forEach(item=>{item.state='spent';});c.summaryReview.set(payload.phone,true);throw error;}
-        }});
+        }})).then(session=>{
+          if(!isCurrent()){session?.close();throw Error('channel_lease_lost');}
+          return session;
+        });
+      const session=await (openDeadline?Promise.race([creating,openDeadline]):creating);
+      opening=false;
       if(!isCurrent()){session?.close();throw Error('channel_lease_lost');}
       c.session=session;
+      if(opened||session?.status?.()==='connected')clearOpenWatch();
     }catch(error){
+      opening=false;clearOpenWatch();
+      if(!isCurrent())throw error;
       if(error?.message==='channel_auth_unavailable'){resumeStore?.forget(c.id,c.key);retire(c);}
-      else disconnected(c,generation,'error');throw error;}
+      else disconnected(c,generation,error?.message==='channel_open_timeout'?{...disconnectPolicy(408),reason:'network_timeout'}:'error');throw error;}
   }
   async function start(id,key,{resumeOnly=false,expectedTenant=null,expectedDevice=null}={}){
     if(closed)throw Error('channel_manager_stopped');
@@ -637,11 +667,14 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
       let resumed=0;resuming=true;
       try{
         for(const row of resumeStore.list()){
-          if(contexts.has(row.id))continue;
+          if(contexts.has(row.id)||deviceControls.has(row.id)||stopping.has(row.id))continue;
           if(contexts.size>=maxChannels)break;
           try{await start(row.id,row.key,{resumeOnly:true,expectedTenant:row.tenant,expectedDevice:row.device_id?row:null});resumed++;}
-          catch(error){if([401,403,404,423].includes(error?.status)||
-            ['channel_auth_unavailable','resume_tenant_changed','resume_device_changed'].includes(error?.message))resumeStore.forget(row.id,row.key);}
+          catch(error){const terminal=[401,403,404,423].includes(error?.status)||
+            ['channel_auth_unavailable','resume_tenant_changed','resume_device_changed'].includes(error?.message);
+            console.warn(JSON.stringify({component:'orion-channel-recovery',event:terminal?'resume_blocked':'resume_retry',channel_id:row.id,tenant_id:row.tenant,
+              http_status:Number.isInteger(error?.status)?error.status:null}));
+            if(terminal)resumeStore.forget(row.id,row.key);}
         }
         return {resumed};
       }finally{resuming=false;}
