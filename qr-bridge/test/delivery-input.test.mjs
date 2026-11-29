@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
+import {normalizeChatbotInput} from '../src/chatbot-input.mjs';
 import {proto} from '@whiskeysockets/baileys';
 import {deliveryInput,inspectDeliveryAttachment,MAX_ATTACHMENT_BYTES} from '../src/delivery-input.mjs';
 
@@ -57,4 +58,18 @@ test('attachment streaming limits, cancellation, data minimization, buffer clean
     assert.equal(inspected,['pdf','chunked','inspect-error'].includes(mode));if(mode==='chunked')assert.ok(parts.every(p=>p.every(b=>b===0)));
   }
   assert.equal(MAX_ATTACHMENT_BYTES,2_000_000);
+});
+
+test('long native Delivery text reaches the broker, while attachments and overflow cannot act as text', () => {
+  const frame = message => ({key:{fromMe:false}, message});
+  const raw = 'a'.repeat(32100) + ' confirmo';
+  assert.equal(normalizeChatbotInput(frame({conversation:raw}), {delivery:true}).text, raw);
+  assert.equal(normalizeChatbotInput(frame({conversation:raw})).text, undefined);
+  const emojis = '💬'.repeat(120000);
+  assert.equal(normalizeChatbotInput(frame({extendedTextMessage:{text:emojis}}), {delivery:true}).text, emojis);
+  assert.deepEqual(normalizeChatbotInput(frame({conversation:emojis+'x'}), {delivery:true}),
+    {origin:'contact', delivery_text_overflow:true});
+  for (const name of ['videoMessage','imageMessage','documentMessage']) {
+    assert.equal(normalizeChatbotInput(frame({[name]:{caption:'confirmo'}}), {delivery:true}).text, undefined);
+  }
 });

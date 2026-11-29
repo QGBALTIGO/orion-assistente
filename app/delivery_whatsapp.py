@@ -6,7 +6,6 @@ No external send, language-model call or provider I/O runs in a transaction.
 """
 from dataclasses import replace
 from datetime import datetime, timezone
-from decimal import Decimal
 import json
 import re
 from time import monotonic
@@ -29,9 +28,11 @@ from app import delivery_conversation_address as destination
 from app import delivery_split_orders as split_orders
 from app import delivery_conversation_edits as cart_edits
 from app import delivery_conversation_exchange as exchange
+from app import delivery_repeat_orders as repeat_orders
 from app.business_profile_schemas import ProfileModel
 from app.database import get_session_factory, tenant_transaction
-from app.management_schemas import normalize_phone, MAX_MONEY
+from app.management_schemas import normalize_phone
+from app.delivery_cash_change import cash_change_from_message, change
 from app.onboarding_schemas import Address
 from app.qr_commerce_understanding import CommercePlan, QUANTITY_PHRASES, interpret, norm
 from app.qr_dialogue import contextual_response
@@ -137,7 +138,7 @@ def catalog_text(value):
 def selected_catalog(items):
     # Shared aliases have several candidate variants. The interpreter asks the
     # customer to choose instead of adding every size with the same name.
-    owners = {}
+    owners: dict[str, list[str]] = {}
     variants = {}
     for row in items:
         identity = str(row["variant_id"])
@@ -166,7 +167,7 @@ def selected_catalog(items):
             aliases.update(f"{term}{join}{size}" for term in terms for join in (" ", " de ") for size in sizes)
         for alias in aliases:
             owners.setdefault(alias, []).append(identity)
-    products = {identity: {"id": identity, "name": "", "synonyms": [], "variants": [variant]}
+    products: dict[str, dict] = {identity: {"id": identity, "name": "", "synonyms": [], "variants": [variant]}
                 for identity, variant in variants.items()}
     ambiguous = []
     for alias, identities in owners.items():
@@ -219,9 +220,9 @@ def interpret_items(body, items, previous=None):
         local = plan if clause == value else interpret(clause, catalog, previous=previous)
         if local.items:
             ids = {line["variant_id"] for line in local.items}
-            labels = " ".join(catalog_text(row["name"] + " " + row["label"]) for row in items
+            label_text = " ".join(catalog_text(row["name"] + " " + row["label"]) for row in items
                               if str(row["variant_id"]) in ids)
-            missing = [size for size in sizes if not re.search(r"\b" + re.escape(size) + r"\b", labels)]
+            missing = [size for size in sizes if not re.search(r"\b" + re.escape(size) + r"\b", label_text)]
             if missing:
                 return replace(plan, ambiguous_products=[*plan.ambiguous_products, *missing])
     return plan
@@ -352,39 +353,6 @@ def payment(body):
     return None
 
 
-def change(body):
-    value = clean(body)
-    if value in {"nao", "sem troco", "valor certo", "nao preciso", "nao precisa"}:
-        return None
-    unit = re.sub(r"^(?:troco\s+)?(?:(?:para|pra|de|e de)\s+)?", "", value)
-    denomination = {"cinco": 5, "dez": 10, "vinte": 20, "cinquenta": 50,
-                    "cem": 100, "duzentos": 200}.get(re.sub(r"\s+reais?$", "", unit))
-    if denomination:
-        return denomination * 100
-    match = re.fullmatch(r"(?:(?:troco\s+)?(?:para|pra|de)\s+)?(?:r\$\s*)?(\d{1,7}(?:[.,]\d{1,2})?)(?:\s+reais?)?", value)
-    if not match:
-        raise ValueError("valor")
-    amount = int(Decimal(match.group(1).replace(",", "."))*100)
-    if not 0 < amount <= MAX_MONEY:
-        raise ValueError("valor")
-    return amount
-
-
-def cash_change_from_message(body):
-    """Extract only an explicit, complete cash-change instruction."""
-    value = clean(body)
-    if re.search(r"\b(?:sem troco|nao (?:preciso|precisa) de troco|valor (?:certo|exato))$", value):
-        return True, None
-    match = re.search(r"\btroco\s+(?:(?:para|pra|de|e de)\s+)?(?:r\$\s*)?"
-                      r"(?:\d{1,7}(?:[.,]\d{1,2})?|cinco|dez|vinte|cinquenta|cem|duzentos)(?:\s+reais?)?$", value)
-    if match:
-        try:
-            return True, change(match.group().replace("troco e de ", "troco de "))
-        except ValueError:
-            pass
-    return False, None
-
-
 def set_payment(state, body, method):
     if state.get("payment_preference") != method:
         state.pop("change_for_cents", None)
@@ -451,6 +419,8 @@ def state_question(stage, state, shop, items):
     if stage == "address":
         return destination.question(state.get("address_parts", {}))
     if stage == "exchange":
+        if state.get("exchange_refused"):
+            return "Você pode escolher um produto sem troca, tirar o item ou pedir ajuda de um atendente."
         return exchange.question(state.get("items", []), {str(row["variant_id"]): row for row in items})
     if stage == "payment":
         choices = [PAYMENTS[key] for key in shop["payment_methods"]]
@@ -559,14 +529,16 @@ async def next_step(db, tenant, shop, items, state, phone):
             return split_orders.retry(state, "A divisão precisa de uma unidade do item escolhido em cada pedido.")
         if state["items"][0]["variant_id"] not in chosen:
             return split_orders.retry(state, "O item separado saiu do catálogo.")
-    if not state.get("items") or any(line["variant_id"] not in chosen for line in state["items"]):
-        return list_products(items, datetime.now(timezone.utc)), {}
+    if not state.get("items"):
+        return list_products(items, datetime.now(timezone.utc)), cart_edits.cleared(state)
+    if any(line["variant_id"] not in chosen for line in state["items"]):
+        return cart_edits.catalog_changed(state, chosen, datetime.now(timezone.utc))
     problem = stock_problem(state["items"], chosen, datetime.now(timezone.utc))
     if problem:
         if state.get("split_order"):
             return split_orders.retry(state, problem)
-        draft = {**cart_edits.without_offer(state), "stage": "offer"}
-        return problem + " Informe os produtos e as quantidades para continuar.", draft
+        available_draft = {**cart_edits.without_offer(state), "stage": "offer"}
+        return problem + " Informe os produtos e as quantidades para continuar.", available_draft
     modes = receiving_modes(shop, items, state)
     requested = state.pop("requested_mode", None) or state.get("mode")
     refused = state.pop("receiving_refusals", [])
@@ -790,15 +762,34 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             if message is not None:
                 return message, draft
             return await next_step(db, tenant, shop, items, draft, phone)
+    # Resolve the question we actually asked before generic cart corrections
+    # interpret "na verdade, pra cinquenta" as a change of product quantity.
+    if (stage == "change" and state.get("payment_preference") == "cash" and shop and items
+            and "cash" in shop["payment_methods"] and store.is_open(shop, now)):
+        try:
+            tender = change(body)
+        except ValueError:
+            pass  # A different intent (cancel, swap products or payment method) may still match.
+        else:
+            state["change_for_cents"] = tender
+            return await next_step(db, tenant, shop, items, state, phone)
     edit_result = await cart_edits.handle(db, tenant, phone, body, state, shop, items, now)
     if edit_result is not None:
         return edit_result
+    repeat_result = await repeat_orders.respond(db, tenant, phone, body, state, shop, items, now)
+    if repeat_result is not None:
+        return repeat_result
+    state.pop("repeat_offer", None)
+    state.pop("repeat_reference", None)
     if shop and items and store.is_open(shop, now):
-        amendment = customer_requests.payment_edit(body, state, shop.get("payment_methods", []), cash_change_from_message)
+        payment_body, accompanying_detail = customer_requests.payment_with_detail(body, stage)
+        amendment = customer_requests.payment_edit(payment_body, state, shop.get("payment_methods", []), cash_change_from_message)
         if amendment is not None:
             question, draft = amendment
             if question:
                 return question, draft
+            if accompanying_detail:
+                return await _answer(db, tenant, phone, accompanying_detail, draft, False)
             return await next_step(db, tenant, shop, items, draft, phone)
     if not shop or not items:
         if channel_catalog.restricted(body):
@@ -931,7 +922,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         return progress.clarify(destination.question(state.get("address_parts", {})), state)
     elif stage=="exchange":
         message, state = exchange.respond(body, state, items, now)
-        if message is not None:
+        if message is not None or state.get("exchange_refused"):
             return message, state
     elif stage=="payment":
         method=payment(body)
@@ -939,11 +930,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             return progress.clarify(state_question("payment", state, shop, items), state)
         set_payment(state, body, method)
     elif stage=="change":
-        try:
-            supplied, amount = cash_change_from_message(body)
-            state["change_for_cents"]=amount if supplied else change(body)
-        except ValueError:
-            return progress.clarify(state_question("change", state, shop, items), state)
+        return progress.clarify("Qual é o valor que você vai entregar em dinheiro? Pode dizer o valor da nota ou “sem troco”.", state)
     elif stage=="offer" and (affirmative(body) or value in {"ver resumo", "rever resumo", "refazer resumo"}):
         pass
     else:
@@ -1010,6 +997,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         if plan.intent in {"decline","cancel"}:
             return "Certo. Nenhum pedido foi registrado.",{}
         hints = {key: state[key] for key in ("mode", "requested_mode", "receiving_refusals", "payment_preference", "change_for_cents", "schedule_request") if key in state} if pending or pending_quantity else {}
+        if stage == "catalog_changed" and plan.intent not in {"price", "stock", "catalog"}:
+            hints = {key: state[key] for key in ("customer_name", "mode", "address", "payment_preference", "change_for_cents", "last_order") if key in state}
         receiving_request(hints, body, shop)
         problem = stock_problem(plan.items, indexed, now)
         if problem:
@@ -1042,9 +1031,7 @@ async def record_event(db, device, payload, *, recognized_voice=False):
     if payload.kind=="audio" and media is None:
         media=inbound.DeliveryMedia(type="audio")  # Older bridge with a real voice note.
     if (not enabled(device) or payload.kind not in {"text","audio"} or payload.origin!="contact" or not payload.message_id
-            or not (payload.text or payload.selection_id or media)):
-        return {"effects":[],"duplicate":False}
-    if payload.text and len(payload.text)>1500:
+            or not (payload.text or payload.selection_id or media or payload.delivery_text_overflow)):
         return {"effects":[],"duplicate":False}
     try:
         phone=normalize_phone("+"+payload.phone)
@@ -1062,7 +1049,7 @@ async def record_event(db, device, payload, *, recognized_voice=False):
     last=(await db.execute(text("""SELECT id,payload,occurred_at FROM subscription_device_events
         WHERE tenant_id=:t AND device_id=:d AND generation=:g AND payload->>'phone'=:phone
           AND payload->>'delivery'='true' ORDER BY received_at DESC,id DESC LIMIT 1"""),params)).mappings().one_or_none()
-    state={}
+    state: dict = {}
     delivered=False
     accepted_provider_id=None
     review_delivered=False
@@ -1071,6 +1058,8 @@ async def record_event(db, device, payload, *, recognized_voice=False):
             await events.record_late(db, params, payload)
             return {"effects":[],"duplicate":False,"ignored":"out_of_order"}
         old=last["payload"]
+        if recognized_voice and old.get("delivery_audio") is True:
+            review_delivered=old.get("delivery_prior_readback_sent") is True
         if old.get("delivery_paused") is True:
             state = {"paused": True}
             if old.get("delivery_central_handoff"):
@@ -1093,12 +1082,25 @@ async def record_event(db, device, payload, *, recognized_voice=False):
     if media and (media.type=="sticker" or media.type=="live_location" and state.get("delivery_live_pin_requested")):
         await events.record_late(db,params,payload,reason="passive_media")
         return {"effects":[],"duplicate":False}
+    long_text = payload.delivery_text_overflow or bool(payload.text and len(payload.text) > 1500)
+    risk_in_long_text = bool(long_text and payload.text and emergency(payload.text))
+    if long_text and not risk_in_long_text and state.get("long_text_prompted"):
+        await events.record_late(db, params, payload, reason="long_text_followup")
+        return {"effects": [], "duplicate": False}
+    if not long_text:
+        state.pop("long_text_prompted", None)
     # Savepoint avoids retaining half an order after a business rejection. The
     # checkout's own idempotency key is reused across delivery retries.
     prior_stage = state.get("stage")
     previous_order = state.get("last_order")
     body = payload.text
-    if payload.selection_id:
+    if long_text:
+        # Do not retain fragments of an unparsed message in Central or let its
+        # closing words act as a checkout confirmation.
+        marker = "[Mensagem longa com relato de risco]" if risk_in_long_text else "[Mensagem longa]"
+        payload = payload.model_copy(update={"text": marker, "delivery_text_overflow": False})
+        body = "vazamento" if risk_in_long_text else None
+    if payload.selection_id and not long_text:
         body = confirmation_selection(state, payload.selection_id, payload.quoted_message_id, accepted_provider_id)
     draft_summary = state.get("summary")
     transcribe = False
@@ -1110,14 +1112,22 @@ async def record_event(db, device, payload, *, recognized_voice=False):
         control = None
         muted = False
         if central:
-            control, state, muted = await delivery_handoff.start(runtime, device, phone, payload, body, state, media)
+            control, state, muted = await delivery_handoff.start(runtime, device, phone, payload, body, state, media,
+                emergency=bool(body and emergency(body)))
         elif previous_central and await delivery_handoff.held_while_disabled(runtime, device, phone):
             muted = True
             state = {**customer_requests.pause(state, "operator"), "central_handoff": True}
-        if not muted and body and (recognized_voice or state.get(inbound.VOICE_REVIEW)):
+        if not muted and not long_text and body and (recognized_voice or state.get(inbound.VOICE_REVIEW)):
             body,review,state=inbound.voice_turn(body,state,recognized_voice=recognized_voice,review_delivered=review_delivered)
         if muted:
             reply = None
+        elif risk_in_long_text:
+            reply,state=await answer(runtime,device["tenant_id"],phone,body,state,delivered)
+        elif long_text:
+            reply = None
+            if not state.get("paused"):
+                reply = "Pode mandar a primeira parte em uma mensagem mais curta? Se preferir falar com a equipe, escreva *atendente*."
+                state["long_text_prompted"] = True
         elif review is not None:
             reply = review
         elif media is not None:
@@ -1144,6 +1154,8 @@ async def record_event(db, device, payload, *, recognized_voice=False):
                                    and state.get("summary") and state["summary"] in reply)}
     if state.get("central_handoff"):
         data["delivery_central_handoff"] = True
+    if long_text:
+        data["delivery_text_over_limit"] = True
     if central or previous_central:
         data["delivery_central"] = True
     data["delivery_transition"] = delivery_telemetry.transition(
@@ -1155,6 +1167,8 @@ async def record_event(db, device, payload, *, recognized_voice=False):
         data["delivery_media_kind"]=media.type
         if transcribe:
             data["delivery_audio"]=True
+            if review_delivered and state.get(inbound.VOICE_REVIEW):
+                data["delivery_prior_readback_sent"]=True
     if state:
         data["delivery_state"]=channels._cipher().encrypt(json.dumps(jsonable_encoder(state),ensure_ascii=False).encode()).decode()
     if payload.ingress_order is not None:

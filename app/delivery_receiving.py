@@ -59,7 +59,8 @@ def preference(body, *, choosing=False):
     # The standalone "não" in "não, pode mandar" answers the offered mode.
     # Negation inside "não pode mandar" applies to the following verb.
     clauses = re.split(r"[,;.!?]|\b(?:mas|porem|em vez disso)\b", value)
-    choices, denied = set(), set()
+    choices: set[str] = set()
+    denied: set[str] = set()
     for clause in clauses:
         clause = clause.strip()
         hits = sorted((m.start(), m.end(), mode) for mode, pattern in (("pickup", PICKUP), ("delivery", DELIVERY))

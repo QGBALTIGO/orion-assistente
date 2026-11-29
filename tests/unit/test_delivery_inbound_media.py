@@ -244,3 +244,81 @@ def test_manual_receipt_extracts_ambiguous_fields_conservatively(
     assert "confer" in first and "paid" not in state
     second, state = media.media_reply(receipt, state)
     assert "mesmo identificador" in second and "paid" not in state
+
+
+def test_risk_and_human_request_may_interrupt_spoken_readback():
+    for words in ("Meu gás está vazando", "quero falar com um atendente"):
+        original, confirmation, state = media.voice_turn(
+            words,
+            {media.VOICE_REVIEW: "Uma água"},
+            recognized_voice=True,
+            review_delivered=False,
+        )
+        assert (
+            original == words
+            and confirmation is None
+            and media.VOICE_REVIEW not in state
+        )
+
+
+BANK_DOCUMENTS = (
+    ("Pix concluido", "receipt", "R$ 110,00", "2026-08-24"),
+    ("Transferencia realizada", "receipt", "R$ 100,00", "2026-08-01"),
+    ("Comprovante de pagamento Pix", "receipt", "R$ 5,00", "2026-08-24"),
+    ("Pix efetuado", "receipt", "R$ 205,00", "2026-08-24"),
+    ("Pix programado", "scheduled_receipt", "R$ 10,50", "2026-08-28"),
+    ("Agendamento de pagamento", "scheduled_receipt", "R$ 1.222,70", "2026-08-25"),
+    ("Comprovante Pix cancelado", "unsettled_receipt", "R$ 100,00", "2026-08-24"),
+    ("Transferencia recusada", "unsettled_receipt", "R$ 100,00", "2026-08-22"),
+    ("Pix pendente", "unsettled_receipt", "R$ 111,00", "2026-08-24"),
+    ("Pix nao concluido", "unsettled_receipt", "R$ 112,00", "2026-08-23"),
+    ("Pix estornado", "unsettled_receipt", "R$ 100,00", "2026-08-20"),
+    ("Pagamento devolvido", "unsettled_receipt", "R$ 34,02", "2026-08-01"),
+)
+
+
+@pytest.mark.parametrize("label,status,raw_amount,day", BANK_DOCUMENTS)
+@pytest.mark.parametrize("layout", ["resumo", "duas-paginas", "dados-conflitantes"])
+@pytest.mark.parametrize("moment", ["sem-pedido", "carrinho", "confirmado"])
+def test_bank_evidence_across_manual_payment_states(
+    label, status, raw_amount, day, layout, moment
+):
+    yyyy, mm, dd = day.split("-")
+    stamp = f"{dd}/{mm}/{yyyy}"
+    reference = "E" + "1" * 31
+    metadata = f"{raw_amount} {stamp} 14:52 {reference}"
+    if layout == "resumo":
+        pages = [label + " " + metadata]
+    elif layout == "duas-paginas":
+        pages = [label, metadata]
+    else:
+        pages = [label, metadata + " R$ 20,01 02/09/2026 22:12"]
+    result = media._decode(pdf_file(pages), "application/pdf")
+    assert result["subject"] == status
+    assert result.get("payment_date") == (
+        None if layout == "dados-conflitantes" else day
+    )
+    expected = int(raw_amount.replace("R$ ", "").replace(".", "").replace(",", ""))
+    assert result.get("amount_cents") == (
+        None if layout == "dados-conflitantes" else expected
+    )
+    assert result.get("payment_time") == (
+        None if layout == "dados-conflitantes" else "14:52"
+    )
+    assert reference not in str(result)
+    state = (
+        {}
+        if moment == "sem-pedido"
+        else {"stage": "confirm", "items": [{"quantity": 1}]}
+        if moment == "carrinho"
+        else {"last_order": "pedido-sintetico"}
+    )
+    reply, updated = media.media_reply(
+        media.DeliveryMedia(type="document", **result), state
+    )
+    assert "confer" in reply and "pagamento confirmado" not in reply.lower()
+    assert ("paused" in updated) == (moment == "confirmado")
+    assert not any(k in updated for k in ("paid", "dispatched", "settled", "refund"))
+    assert updated.get("last_order") == state.get("last_order") and updated.get(
+        "items"
+    ) == state.get("items")

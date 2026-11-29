@@ -103,6 +103,7 @@ async def respond(db, tenant, body, state, shop, items, now, modes):
     waiting = state.get("stage") == "schedule"
     value = norm(body).strip(" .!?")
     option = re.fullmatch(r"(?:opcao )?(\d{1,2})", value)
+    choice: dict | None
     if waiting and option:
         options = state.get("schedule_choices", [])
         number = int(option[1])

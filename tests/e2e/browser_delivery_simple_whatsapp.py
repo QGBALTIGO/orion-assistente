@@ -12,7 +12,8 @@ STATIC=ROOT/"app/static"
 ART=ROOT/"artifacts/delivery-whatsapp"
 ART.mkdir(parents=True,exist_ok=True)
 CONTRACT=json.loads((ROOT/"tests/fixtures/subscription_devices_contract.json").read_text())
-PNG="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/cL8AAAAASUVORK5CYII="
+# Valid lossless placeholder for the synthetic provider in both browser engines.
+PNG="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFAQAAAAClFBtIAAAAEklEQVR4nGOYwKDApMHkwaAAAAfOAUUmJQOCAAAAAElFTkSuQmCC"
 
 def run(browser,width,method,theme):
     page=browser.new_page(viewport={"width":width,"height":844},is_mobile=width<768,has_touch=width<768)

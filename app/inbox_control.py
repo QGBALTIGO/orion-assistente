@@ -186,10 +186,10 @@ async def check_channel(db, tenant, channel, phone, *, delivery_control=False):
           FROM subscription_devices d JOIN business_onboarding b ON b.tenant_id=d.tenant_id
           JOIN qr_channels q ON q.id=d.channel_id AND q.tenant_id=d.tenant_id AND q.enabled
           JOIN tenants t ON t.id=q.tenant_id AND t.status='active'
-          JOIN tenant_memberships m ON m.tenant_id=q.tenant_id AND m.account_id=q.owner_account_id
-            AND m.active AND m.role='owner'
           WHERE d.tenant_id=:t AND d.channel_id=:c AND d.removed_at IS NULL
             AND d.status NOT IN ('disabled','removing','removed')
+            AND public.automation_owner_active(d.tenant_id,q.owner_account_id,
+                public.inbox_operator_version(d.tenant_id,q.owner_account_id))
             AND (t.whatsapp_channel_id=q.id OR (t.whatsapp_channel_id IS NULL AND NOT EXISTS
               (SELECT 1 FROM qr_channels other WHERE other.tenant_id=t.id AND other.id<>q.id)))
             AND EXISTS (SELECT 1 FROM inbox_controls ic JOIN inbox_messages m

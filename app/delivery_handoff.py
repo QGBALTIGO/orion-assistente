@@ -1,4 +1,6 @@
 """Bridge verified Delivery contacts to the existing operator conversation and send slot."""
+from datetime import date, time
+
 from sqlalchemy import text
 
 from app import delivery_customer_requests as requests, inbox_control, inbox_runtime
@@ -12,7 +14,7 @@ async def change_mode(db, tenant, row, mode):
         {"mode": mode, "t": tenant, "id": row["id"]})
 
 
-async def start(db, device, phone, payload, body, state, media):
+async def start(db, device, phone, payload, body, state, media, *, emergency=False):
     tenant, channel = device["tenant_id"], device["channel_id"]
     kind = media.type if media else ("interactive" if payload.selection_id else "text")
     record = body or {"audio": "[Áudio]", "image": "[Imagem]", "document": "[Documento]",
@@ -28,6 +30,12 @@ async def start(db, device, phone, payload, body, state, media):
             await change_mode(db, tenant, row, "ai")
             row = {**row, "mode": "ai"}
     if row["mode"] != "ai":
+        if emergency:
+            await save_context(db, tenant, row["id"], payload.message_id or payload.event_id,
+                "Relato de risco imediato durante atendimento humano. Verifique a segurança do cliente.")
+        elif media and media.subject in {"receipt", "scheduled_receipt"}:
+            await save_context(db, tenant, row["id"], payload.message_id or payload.event_id,
+                "Arquivo de pagamento recebido durante o atendimento humano. " + receipt_note(media.model_dump(mode="json")))
         return row, {**requests.pause(state, state.get("handoff_reason", "operator")), "central_handoff": True}, True
     if state.get("central_handoff"):
         # The operator released this conversation (or an unassigned customer
@@ -52,6 +60,27 @@ REASONS = {
 }
 
 
+def receipt_note(observation):
+    fields = []
+    amount = observation.get("amount_cents")
+    if type(amount) is int and 0 < amount <= 99_999_999_999:
+        fields.append(f"R$ {amount // 100},{amount % 100:02d}")
+    for field, validator, formatting in (("payment_date", date, "%d/%m/%Y"), ("payment_time", time, "%H:%M")):
+        try:
+            fields.append(validator.fromisoformat(observation[field]).strftime(formatting))
+        except (KeyError, TypeError, ValueError):
+            continue
+    data = "Dados lidos no arquivo: " + ", ".join(fields) + ". " if fields else ""
+    return data + "Conferência do crédito no extrato pendente."
+
+
+async def save_context(db, tenant, control, external, context):
+    await db.execute(text("""UPDATE inbox_messages SET envelope=jsonb_set(envelope,'{delivery_handoff}',
+       to_jsonb(CAST(:context AS text)),true) WHERE tenant_id=:t AND control_id=:id
+       AND direction='in' AND source='customer' AND external_id=:external"""),
+       {"context": context[:1500], "t": tenant, "id": control, "external": external})
+
+
 async def register_request(db, device, control, state, reply, external, draft_summary):
     if not state.get("paused") or control["mode"] != "ai" or not reply:
         return state, reply, False
@@ -61,16 +90,16 @@ async def register_request(db, device, control, state, reply, external, draft_su
     context = [reason]
     if reference:
         context.append("Pedido relacionado: " + str(reference))
+    if state.get("handoff_reason", "").startswith("payment") and state.get("delivery_receipt_observation"):
+        context.append(receipt_note(state["delivery_receipt_observation"]))
     if draft_summary:
         context.append("Resumo anterior à pausa, sujeito a nova validação:\n" + draft_summary.partition("Está tudo certinho?")[0].strip())
-    await db.execute(text("""UPDATE inbox_messages SET envelope=jsonb_set(envelope,'{delivery_handoff}',
-       to_jsonb(CAST(:context AS text)),true) WHERE tenant_id=:t AND control_id=:id
-       AND direction='in' AND source='customer' AND external_id=:external"""),
-       {"context": "\n".join(context)[:1500], "t": device["tenant_id"], "id": control["id"], "external": external})
+    await save_context(db, device["tenant_id"], control["id"], external, "\n".join(context))
     state = {**state, "central_handoff": True}
     if state.get("handoff_reason") != "safety":
         reply = reply.replace(requests.RESUME, "").strip()
-        reply += " A solicitação ficou registrada na Central da loja."
+        reply += (" A solicitação ficou registrada na Central da loja. Se quiser voltar ao atendimento automático "
+                  "antes de alguém assumir, escreva *retomar atendimento*.")
     return state, reply, True
 
 

@@ -13,8 +13,8 @@ from app.database import tenant_transaction
 from app.tenant_access import TenantAccess
 from test_delivery_catalog_postgres import complete_delivery_setup, new_product
 from test_subscription_devices_postgres import (
-    action, create, device_case, disposable_environment, event, finish, new_owner_http,
-    onboarding_db, permit,
+    action, create, device_case, disposable_environment, event, finish, internal,
+    new_owner_http, onboarding_db, permit, scope,
 )
 
 pytestmark = pytest.mark.integration
@@ -91,6 +91,21 @@ async def test_contact_local_provider_ids_do_not_suppress_another_customer(deliv
     for phone in ("5567900000601", "5567900000602"):
         repeated = await event(c, phone=phone, text="retransmissão", **ids)
         assert repeated["duplicate"] and not repeated["effects"]
+
+
+async def test_delivery_oversize_wire_marker_is_rejected_on_subscription_device(device_case):
+    c = device_case
+    await create(c)
+    await action(c, "connect")
+    envelope = {**scope(c), "kind": "text", "event_id": "non-delivery-overflow", "message_id":"wire-limit",
+                "occurred_at":datetime.now(timezone.utc).isoformat(), "phone":"5567900000622",
+                "delivery_text_overflow":True}
+    assert (await internal(c, "/event", envelope)).status_code == 403
+    await event(c, text="oi", phone=envelope["phone"], message_id="normal-subscription")
+    async with c.ctx.migration.connect() as db:
+        row = await db.scalar(text("""SELECT payload FROM subscription_device_events
+            WHERE tenant_id=:t AND payload->>'message_id'='normal-subscription'"""), {"t":c.tenant})
+        assert row and "delivery_text_overflow" not in row
 
 
 async def test_same_second_out_of_order_is_audited_without_changing_draft(delivery_device):
@@ -204,6 +219,39 @@ async def test_unexpired_whatsapp_summary_from_previous_release_can_still_confir
     assert "registrado" in (await send(c, phone, "confirmo")).lower()
     async with c.ctx.migration.connect() as db:
         assert await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"), {"t": c.tenant}) == 1
+
+
+async def test_long_unparsed_turn_preserves_draft_privacy_and_pause(delivery_device):
+    c = delivery_device
+    phone = "5567900000619"
+    await to_confirmation(c, phone)
+    private_text = "frase privada de teste. " * 80 + "confirmo"
+    peer_msg = dict(event_id="long-before-confirm", message_id="long-01")
+    response = await send(c, phone, private_text, **peer_msg)
+    assert "curta" in response.lower() and "registrado" not in response.lower()
+    assert (await event(c, phone=phone, text=private_text, **peer_msg))["duplicate"]
+    followup = await event(c, phone=phone, text=private_text, message_id="long-02")
+    assert not followup["effects"]
+    async with c.ctx.migration.connect() as db:
+        assert not await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"), {"t":c.tenant})
+        marker = await db.scalar(text("""SELECT payload FROM subscription_device_events
+            WHERE tenant_id=:t AND payload->>'message_id'='long-01'"""), {"t":c.tenant})
+        assert marker["delivery_text_over_limit"] and "frase privada" not in str(marker)
+    # The unparsed turn could contain requested changes. Show the summary
+    # again before acting, even though an older summary had been delivered.
+    repeat = await send(c, phone, "confirmo")
+    assert "CONFIRMO" in repeat and "11,90" in repeat
+    assert "registrado" in (await send(c, phone, "confirmo")).lower()
+    await send(c, phone, "atendente")
+    assert not (await event(c, phone=phone, text=private_text, message_id="long-paused"))["effects"]
+    other = "5567900000621"
+    overflow = dict(phone=other, message_id="wire-limit", event_id="wire-limit", delivery_text_overflow=True)
+    oversized = await event(c, **overflow)
+    effect, = oversized["effects"]
+    grant = await permit(c, effect)
+    assert grant["authorized"] and "curta" in grant["payload"]["text"].lower()
+    await finish(c, effect, "accepted", provider_id="synthetic-limit-ack")
+    assert (await event(c, **overflow))["duplicate"]
 
 
 async def test_whatsapp_checkout_revalidates_last_unit_and_new_price(delivery_device):

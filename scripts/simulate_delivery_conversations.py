@@ -638,7 +638,12 @@ async def run_journey(con, goal, person, number):
         elif kind == "address":
             sentence = f"Rua das Flores, {number}, {goal.hood}, Campo Grande, MS"
         elif kind == "exchange":
-            sentence = "Sim, tenho o vazio para trocar"
+            needed = expected["exchange"]["water20"]
+            sentence = (
+                "Sim, tenho o vazio para trocar"
+                if needed == 1
+                else f"Sim, tenho os {needed} vazios para trocar"
+            )
         elif kind == "payment":
             sentence = METHODS[
                 expected["payment_preference"] if edited and family == "switch_payment" else goal.payment
@@ -680,10 +685,25 @@ def percentile(values, q):
     return round(sorted(values)[max(0, math.ceil(q * len(values)) - 1)], 3) if values else None
 
 
+def source_digest():
+    root = Path(__file__).resolve().parents[1]
+    paths = [
+        *root.glob("app/**/*.py"),
+        Path(__file__),
+        root / "scripts/delivery_simulation_cases.py",
+        root / "tests/integration/test_delivery_conversation_simulation_postgres.py",
+    ]
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(str(path.relative_to(root)).encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
 async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_limit=0, seed=409):
     from app.customer_identity import resolve_customer
 
     output.mkdir(parents=True, exist_ok=True)
+    initial_digest = source_digest()
     tallies = defaultdict(Counter)
     failures = Counter()
     latencies = defaultdict(list)
@@ -767,18 +787,7 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
             tallies[suite + "/" + key][event["result"]] += 1
             latencies[suite].extend(turn["elapsed_ms"] for turn in trace)
             stream.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
-    root = Path(__file__).resolve().parents[1]
-    modules = sorted(
-        {
-            *root.glob("app/delivery_*py"),
-            root / "app/qr_commerce_understanding.py",
-            Path(__file__),
-            root / "scripts/delivery_simulation_cases.py",
-        }
-    )
-    digest = hashlib.sha256()
-    for path in modules:
-        digest.update(str(path.relative_to(root)).encode() + b"\0" + path.read_bytes())
+    final_digest = source_digest()
     version = await next(iter(db_by_company.values())).scalar(
         text("select current_setting('server_version')")
     )
@@ -786,7 +795,8 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
         "backend": "PostgreSQL / app.delivery_whatsapp.answer / disposable synthetic fixtures",
         "measures": "single-process sequential handler and DB time; no WhatsApp network or AI provider",
         "postgresql": version,
-        "source_sha256": digest.hexdigest(),
+        "source_sha256": initial_digest,
+        "sources_unchanged_during_run": initial_digest == final_digest,
         "quality_oracle": "Independent deterministic customer-goal, visible reply and SQL assertions; human satisfaction unmeasured.",
         "scope": {
             "distinct_initial_texts": len({c.message for c in all_text}),

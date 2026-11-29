@@ -8,12 +8,14 @@ HINTS = {
     "exchange": "Para esse item preciso saber se você tem o vasilhame vazio para trocar.",
     "payment": "Precisamos escolher uma forma de pagamento que a loja aceita.",
     "change": "Se tiver o valor exato, diga “sem troco”. Se precisar de troco, diga o valor que vai entregar.",
+    "split_recipient": "Para quem vai a segunda unidade? Pode dizer só o nome dessa pessoa.",
+    "split_verify_address": "Esse é o destino da segunda entrega? Você também pode dizer que quer outro endereço.",
     "choices": "Para escolher, use o tamanho ou o número que aparece ao lado da opção.",
     "quantity_for": "Quantas unidades você quer levar dentro do saldo disponível?",
 }
 TRACKED = ("stage", "items", "customer_name", "mode", "address", "address_parts", "address_choices",
            "address_selection", "accept_exchange", "payment_preference", "change_for_cents",
-           "choices", "quantity_for", "partial_items", "address_split")
+           "choices", "quantity_for", "partial_items", "address_split", "split_order")
 
 
 def milestone(state):

@@ -182,7 +182,60 @@ def canonical(txt):
     )
 
 
-async def run(model, output, inputs, conditions):
+def recognizer(model, engine, guidance):
+    # Separate offline implementations let us measure an engine with different weights.
+    # We never acquire credentials or contact a provider here.
+    if engine == "whispercpp":
+        import numpy as np
+        from pywhispercpp.model import Model
+
+        if not model.is_file():
+            raise ValueError("Informe um arquivo local de pesos GGML.")
+        params = {
+            "language": "pt",
+            "no_context": True,
+            "n_threads": 2,
+            "print_progress": False,
+            "print_realtime": False,
+            "print_timestamps": False,
+            "temperature": 0.0,
+        }
+        if guidance:
+            params["initial_prompt"] = guidance
+        cpp = Model(str(model.resolve()), redirect_whispercpp_logs_to=None, **params)
+
+        def recognize(audio):
+            decoded = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "ogg",
+                    "-i",
+                    "pipe:0",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-f",
+                    "f32le",
+                    "pipe:1",
+                ],
+                input=audio,
+                capture_output=True,
+                check=True,
+                timeout=12,
+            )
+            segments = cpp.transcribe(np.frombuffer(decoded.stdout, dtype="<f4").copy())
+            return " ".join(
+                segment.text.strip() for segment in segments if segment.text.strip()
+            )
+
+        return recognize
     spec = importlib.util.spec_from_file_location(
         "orion_local_asr", ROOT / "qr-transcriber/app.py"
     )
@@ -191,6 +244,19 @@ async def run(model, output, inputs, conditions):
     os.environ["QR_ASR_MODEL"] = str(model.resolve())
     os.environ.setdefault("QR_ASR_CPU_THREADS", "2")
     service._model = service._create_model()
+    if guidance:
+        original = service._model.transcribe
+        service._model.transcribe = lambda *args, **kwargs: original(
+            *args, initial_prompt=guidance, **kwargs
+        )
+    return lambda audio: service._recognize(audio, "pt")
+
+
+async def run(model, output, inputs, conditions, engine, use_vocabulary):
+    from fastapi import HTTPException
+
+    common_words = "Distribuidora de gás e água mineral. Botijão, galão, regulador, mangueira, vasilhame, entrega, retirada, Pix, troco, bairro e endereço."
+    recognize = recognizer(model, engine, common_words if use_vocabulary else None)
     out = []
     for name, expected in REQUIRED.items():
         for scenario in conditions:
@@ -200,11 +266,13 @@ async def run(model, output, inputs, conditions):
             try:
                 data = variants(inputs / f"{name}.ogg", filtergraph)
                 audio, duration = await _normalize_audio(data, "audio/ogg", 300)
-                transcript = service._recognize(bytes(audio), "pt")
+                transcript = recognize(bytes(audio))
                 row.update(
                     transcript=transcript,
                     **assess(name, transcript),
                     model=model.name,
+                    engine=engine,
+                    domain_vocabulary=use_vocabulary,
                     corpus=inputs.name,
                     duration=round(duration, 3),
                 )
@@ -213,12 +281,14 @@ async def run(model, output, inputs, conditions):
                 ValueError,
                 RuntimeError,
                 subprocess.SubprocessError,
-                service.HTTPException,
+                HTTPException,
             ) as error:
                 row.update(error=type(error).__name__, passed=False)
             row["elapsed_seconds"] = round(time.perf_counter() - start, 3)
             out.append(row)
-        output.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            checkpoint = output.with_suffix(".tmp")
+            checkpoint.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            checkpoint.replace(output)
     durations = sorted(row["elapsed_seconds"] for row in out)
     print(
         json.dumps(
@@ -228,7 +298,8 @@ async def run(model, output, inputs, conditions):
                 "elapsed_p50": statistics.median(durations),
                 "elapsed_p95": durations[int(len(out) * 0.95)],
                 "elapsed_p99": durations[int(len(out) * 0.99)],
-                "service": "local faster-whisper pt",
+                "service": engine,
+                "domain_vocabulary": use_vocabulary,
                 "model": model.name,
                 "corpus": inputs.name,
                 "lexical_passed": sum(bool(row.get("lexical_passed")) for row in out),
@@ -248,5 +319,18 @@ if __name__ == "__main__":
     args.add_argument(
         "--conditions", nargs="+", choices=tuple(TRANSFORMS), default=tuple(TRANSFORMS)
     )
+    args.add_argument(
+        "--engine", choices=["faster-whisper", "whispercpp"], default="faster-whisper"
+    )
+    args.add_argument("--domain-vocabulary", action="store_true")
     options = args.parse_args()
-    asyncio.run(run(options.model, options.output, options.inputs, options.conditions))
+    asyncio.run(
+        run(
+            options.model,
+            options.output,
+            options.inputs,
+            options.conditions,
+            options.engine,
+            options.domain_vocabulary,
+        )
+    )

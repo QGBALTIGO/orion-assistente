@@ -24,7 +24,7 @@ DIMENSIONS = {
     "eficiencia": "A conversa pede apenas o necessário para chegar ao objetivo?",
     "satisfacao": "A experiência foi considerada satisfatória por um cliente ou revisor humano?",
 }
-VALUES = {"pass", "fail", "n/a", "human"}
+VALUES = {"pass", "fail", "n/a", "human", "pending"}
 
 
 def select_packet(path: Path, count: int, seed: str):
@@ -83,7 +83,7 @@ def score(packet, judgments):
         observed = [v for k, v in values.items() if k != "satisfacao" and v != "n/a"]
         if "fail" in observed:
             result["failed"] += 1
-        elif "human" in observed or not observed:
+        elif any(v in {"human", "pending"} for v in observed) or not observed:
             result["pending"] += 1
         else:
             result["passed"] += 1

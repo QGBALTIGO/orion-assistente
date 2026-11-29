@@ -381,6 +381,7 @@ def empties(talk, monkeypatch):
     "message",
     [
         "Sim, tenho o vazio para trocar",
+        "Não, na verdade eu tenho",
         "tenho o casco",
         "Tenho os dois vazios",
         "tenho dois galões de 20 L",
@@ -401,6 +402,7 @@ async def test_typed_returnable_consent_reaches_real_signed_review(
     "message",
     [
         "não tenho o vasilhame",
+        "Não, o galão ficou na casa da minha mãe",
         "Vou precisar do galão",
         "Só tenho um casco",
         "tenho um galão de 10 litros",
@@ -454,3 +456,23 @@ async def test_accepted_empty_counts_follow_products_and_quantity(talk, empties)
     )
     _, recovered = await talk("agora tenho todos os vazios", changed)
     assert recovered["stage"] == "confirm" and recovered["proposal"]["accept_exchange"]
+
+
+async def test_repeated_empty_refusal_preserves_choices_and_does_not_reissue_the_question(
+    talk, empties
+):
+    _, refused = await talk("não tenho o casco", empties)
+    ack, confirmed_refusal = await talk("já falei que não", refused)
+    assert "vasilhame" not in ack and confirmed_refusal["exchange_refused"]
+    silent, still_open = await talk("já falei que não", confirmed_refusal)
+    assert silent is None and still_open["items"] == empties["items"]
+    price, same = await talk("qual o preço da água de 10 L?", still_open)
+    assert (
+        "R$ 7,50" in price
+        and "vasilhame vazio" not in price
+        and same["items"] == empties["items"]
+    )
+    options, same = await talk("quais as opções sem troca?", still_open)
+    assert W10["label"] in options and same["items"] == empties["items"]
+    _, after = await talk("opção 1", same)
+    assert after["stage"] == "confirm" and after["items"] == cart([(ICE, 1), (W10, 2)])

@@ -38,13 +38,20 @@ jobs:
       - name: Executar simulador, casos de negócio, broker assinado e regressões
         env:
           PG_BINDIR: /usr/lib/postgresql/16/bin
+          ORION_DELIVERY_LOAD_REPORT: artifacts/dialogue/load.json
+          ORION_DELIVERY_RECOVERY_REPORT: artifacts/dialogue/recovery.json
+          ORION_DELIVERY_OUTAGE_REPORT: artifacts/dialogue/real-outages.json
+          ORION_DELIVERY_CASH_EVIDENCE_DIR: artifacts/dialogue/troco
+          ORION_DELIVERY_ADDRESS_EVIDENCE_DIR: artifacts/dialogue/enderecos
         run: |
           mkdir -p artifacts/dialogue
           scripts/run_delivery_lab.sh bash -eu -o pipefail -c '
             python -m pytest -q -ra tests/unit/test_delivery*.py tests/integration/test_delivery*.py --junitxml=artifacts/dialogue/pytest.xml
             python -m scripts.simulate_delivery_conversations --output-dir artifacts/dialogue
+            python -m scripts.review_delivery_transcripts artifacts/dialogue/conversations.jsonl --output artifacts/dialogue/amostra-cega.json
           '
       - name: Compilar as imagens da API e da ponte
+        if: always() && !cancelled()
         run: |
           docker build -t orion-dialogue:qa .
           docker build -t orion-dialogue-bridge:qa qr-bridge
@@ -54,3 +61,24 @@ jobs:
         with:
           name: orion-delivery-dialogue-${{ github.sha }}
           path: artifacts/dialogue
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Preparar Chromium e WebKit com as bibliotecas de sistema
+        run: |
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+      - name: Validar conexão e atendimento nos navegadores
+        run: python tests/e2e/browser_delivery_simple_whatsapp.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orion-delivery-browsers-${{ github.sha }}
+          path: artifacts/delivery-whatsapp

@@ -7,6 +7,12 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from test_delivery_catalog_postgres import (
+    business,
+    complete_delivery_setup,
+    new_product,
+    onboarding_db,
+)
 
 from app import delivery_catalog as catalog
 from app import delivery_conversation_address as destination
@@ -15,9 +21,8 @@ from app import delivery_storefront as store
 from app import delivery_whatsapp as wa
 from app.database import tenant_transaction
 from app.tenant_access import TenantAccess
-from test_delivery_catalog_postgres import business, complete_delivery_setup, new_product, onboarding_db
 
-
+__all__ = ["onboarding_db"]  # Re-export the migrated PostgreSQL fixture for pytest.
 pytestmark = pytest.mark.integration
 PHONE = "+5567900003145"
 OTHER = "+5567900003146"
@@ -44,8 +49,8 @@ async def test_scoped_saved_address_revision_and_actual_order_destination(onboar
                               "address": json.dumps({**ADDR, "number": house})})
 
     async with ctx.runtime() as db, tenant_transaction(db, tenant):
-        areas = [dict(city="Campo Grande", state="MS", neighborhood="Centro", kind="included", fee_cents=650),
-                 dict(city="Campo Grande", state="MS", neighborhood="Fora", kind="excluded")]
+        areas = [{"city": "Campo Grande", "state": "MS", "neighborhood": "Centro", "kind": "included", "fee_cents": 650},
+                 {"city": "Campo Grande", "state": "MS", "neighborhood": "Fora", "kind": "excluded"}]
         await logistics.save_policy(db, tenant, access, logistics.PolicyUpdate(expected_revision=0, coverage_mode="areas", areas=areas))
         await store.save_store(db, tenant, access, store.Storefront(revision=0, slug="qa-" + uuid4().hex[:10],
                                title="Água de simulação", enabled=False, allow_pickup=False, allow_delivery=True,
@@ -104,7 +109,7 @@ async def test_two_recipients_choose_distinct_destinations_tenders_and_commits(o
     access = TenantAccess("owner", actor.account_id)
     monkeypatch.setenv("PUBLIC_SITE_SIGNING_KEY", uuid4().hex + uuid4().hex)
     async with ctx.runtime() as db, tenant_transaction(db, tenant):
-        areas = [dict(city="Campo Grande", state="MS", neighborhood=label, kind="included", fee_cents=fee)
+        areas = [{"city": "Campo Grande", "state": "MS", "neighborhood": label, "kind": "included", "fee_cents": fee}
                  for label, fee in (("Centro", 650), ("Vila Sul", 200))]
         await logistics.save_policy(db, tenant, access, logistics.PolicyUpdate(expected_revision=0, coverage_mode="areas", areas=areas))
         await store.save_store(db, tenant, access, store.Storefront(revision=0, slug="qa-" + uuid4().hex[:10],
@@ -195,6 +200,37 @@ async def test_two_recipients_choose_distinct_destinations_tenders_and_commits(o
                     ("Maria Teste", "Rua Leste", 1450, 200, "cash", 1, PHONE)]
         assert all(row["payment_status"] == "not_verified" for row in saved)
         assert (await catalog.locked_inventory(db, tenant, water["variant_id"]))["reserved_quantity"] == 2
+        if change == "nenhuma":
+            # Archived synthetic records are seeded in disposable savepoints solely to exercise the local-date lookup.
+            # Roll back each example so the verified checkout and reservation state remains intact.
+            for day_offsets in ((1, 0), (1, 1), (7, 10)):
+                async with db.begin_nested() as archive:
+                    for hour, (row, days_ago) in enumerate(zip(saved, day_offsets, strict=True), start=12):
+                        await db.execute(text("UPDATE commercial_orders SET status='fulfilled' WHERE tenant_id=:t AND id=:id"),
+                                         {"t": tenant, "id": row["id"]})
+                        await db.execute(text("""
+                            INSERT INTO commercial_events(tenant_id,entity,entity_id,action,actor_role,created_at)
+                            SELECT t.id,'order',:id,'fulfilled','owner',
+                                   (CAST(now() AT TIME ZONE t.timezone AS date) - CAST(:days AS integer)
+                                     + make_time(CAST(:hour AS integer),0,0)) AT TIME ZONE t.timezone
+                            FROM tenants t WHERE t.id=:t
+                        """), {"t": tenant, "id": row["id"], "days": days_ago, "hour": hour})
+                    fresh = {"items": second["items"], "stage": "address", "mode": "delivery", "customer_name": "Cliente de Teste"}
+                    reply, historic = await wa.answer(db, tenant, PHONE, "No mesmo lugar de ontem", fresh, False)
+                    expected = [row["street"] for row, days in zip(saved, day_offsets, strict=True) if days == 1]
+                    if len(expected) == 1:
+                        assert expected[0] in reply and historic["address_selection"]["key"].startswith("yesterday-")
+                    if len(expected) == 2:
+                        assert "mais de uma" in reply and not historic.get("address_selection")
+                        reply, historic = await wa.answer(db, tenant, PHONE, "1", historic, False)
+                        assert expected[0] in reply
+                    if expected:
+                        assert "address" not in historic
+                        _, historic = await wa.answer(db, tenant, PHONE, "sim", historic, False)
+                        assert historic["address"]["street"] == expected[0]
+                    else:
+                        assert "Não encontrei" in reply and not historic.get("address_selection") and not historic.get("address")
+                    await archive.rollback()
         if evidence_dir := os.getenv("ORION_DELIVERY_ADDRESS_EVIDENCE_DIR"):
             folder = Path(evidence_dir)
             folder.mkdir(parents=True, exist_ok=True)

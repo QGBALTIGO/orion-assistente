@@ -258,7 +258,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       const key=message?.key,at=timestampMs(message?.messageTimestamp),expected=context.deviceSnapshot();
       if(!current(expected)||![false,true].includes(key?.fromMe)||!messageId(key?.id)||!privateJid.test(key?.remoteJid||'')||
           !at||(type!=='append'&&at<openedAt-1000)||at<now()-300000||at>now()+60000)continue;
-      const input=normalizeChatbotInput(message,{isGeneratedMessage});
+      const input=normalizeChatbotInput(message,{isGeneratedMessage,delivery:expected.capabilities.delivery_inbound_media===1});
       const journalId=expected.capabilities.delivery_inbound_media===1
         ? 'message:'+digest(JSON.stringify([key.remoteJid,key.id])).slice(0,48) : 'message:'+key.id;
       if(!input||(input.origin==='owner_command'&&!Number.isSafeInteger(expected.chatbot?.revision))||seen.has(journalId))continue;
@@ -302,7 +302,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
               ? data=>context.deviceInspectAttachment({...scope(expected),phone,...data}) : undefined});
           // Media captions, quoted display names and OCR output cannot be interpreted as confirmations.
           const resolved=detail ? {origin:'contact',delivery_media:detail} :
-            input.origin==='contact'&&!input.selection_id?resolveSelection(message,phone)||input:input;
+            input.origin==='contact'&&!input.selection_id&&!input.delivery_text_overflow?resolveSelection(message,phone)||input:input;
           await guard(expected);
           const result=await event(expected,{event_id:'msg:'+digest(message.key.id).slice(0,40),kind:audio?'audio':'text',occurred_at:new Date(at).toISOString(),
             phone,message_id:message.key.id,name:name(message.pushName),...resolved,ingress_order:order,
@@ -368,7 +368,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       if(incoming.has(entry.id))continue;
       if(entry.at<now()-300000){journalBlock(entry.id,'expired');continue;}
       if(pending+ingress.pending()>=32)return;
-      const input=normalizeChatbotInput(entry.message,{isGeneratedMessage});
+      const input=normalizeChatbotInput(entry.message,{isGeneratedMessage,delivery:expected.capabilities.delivery_inbound_media===1});
       if(!input||(input.origin==='owner_command'&&!Number.isSafeInteger(expected.chatbot?.revision))){journalBlock(entry.id,'policy_denied');continue;}
       incoming.add(entry.id);
       if(!ingress.enqueue({entry,expected,message:entry.message,at:entry.at,input,order:entry.order}))incoming.delete(entry.id);

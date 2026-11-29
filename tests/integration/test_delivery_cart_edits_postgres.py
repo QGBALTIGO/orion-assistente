@@ -248,3 +248,216 @@ async def test_recover_cash_and_replace_expired_quote_before_any_reservation(
         assert "registrado" in message and completed.get("last_order")
         assert await db.scalar(count, params) == 1
         assert await db.scalar(query, params) == 2
+
+
+async def test_repeat_from_owned_history_quotes_only_current_items_and_requires_separate_consent(
+    onboarding_db,  # noqa: F811 - pytest injects the imported fixture
+    monkeypatch,
+):
+    ctx = onboarding_db
+    tenant, actor = await business(ctx, monkeypatch)
+    second_ctx = SimpleNamespace(new_actor=Actor("member", account_id=ctx.other))
+    second, other_actor = await business(
+        second_ctx, monkeypatch, name="Outra distribuidora de repetição"
+    )
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS", f"{tenant},{second}")
+    monkeypatch.setenv(
+        "PUBLIC_SITE_SIGNING_KEY", "synthetic-local-order-quote-" + uuid4().hex
+    )
+    skus = await seed(ctx, actor, tenant)
+    await seed(ctx, other_actor, second)
+    async with ctx.runtime() as db, tenant_transaction(db, tenant):
+        old = await checkout_with_edit(db, tenant, PHONE, skus)
+        other_phone = await checkout_with_edit(db, tenant, OTHER, skus)
+        no_history, _ = await wa.answer(
+            db, tenant, "+5567900000197", "a de sempre", {}, False
+        )
+        assert "Não encontrei" in no_history and old not in no_history
+    async with ctx.runtime() as db, tenant_transaction(db, second):
+        no_history, _ = await wa.answer(
+            db, second, PHONE, "igual da outra vez", {}, False
+        )
+        assert "Não encontrei" in no_history and "Água" not in no_history
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("""UPDATE commercial_orders SET created_at=now()-interval '1 day'
+            WHERE tenant_id=:tenant AND left(id::text,8)=:code"""),
+            {"tenant": tenant, "code": old.lower()},
+        )
+        await db.execute(
+            text("""UPDATE commercial_variants SET unit_price_cents=1675,revision=revision+1
+            WHERE tenant_id=:tenant AND id=:sku"""),
+            {"tenant": tenant, "sku": skus["water"]},
+        )
+    async with ctx.runtime() as db, tenant_transaction(db, tenant):
+        offer, pending = await wa.answer(
+            db, tenant, PHONE, "Manda q nem ontem", {}, False
+        )
+        assert "2 × Água" in offer and "R$ 16,75" in offer and "1 × Gelo" in offer
+        assert set(pending) == {"repeat_offer"} and set(pending["repeat_offer"]) == {
+            "items",
+            "prices",
+        }
+        assert (
+            "address" not in pending
+            and "payment_preference" not in pending
+            and "proposal" not in pending
+        )
+        reply, starts_fresh = await wa.answer(db, tenant, PHONE, "sim", pending, False)
+        assert (
+            starts_fresh["stage"] == "mode"
+            and starts_fresh["items"] == pending["repeat_offer"]["items"]
+        )
+        assert not {
+            "mode",
+            "address",
+            "payment_preference",
+            "proposal",
+            "accept_exchange",
+        }.intersection(starts_fresh)
+        _, dismissed = await wa.answer(db, tenant, PHONE, "não", pending, False)
+        assert dismissed == {}
+        _, changed_subject = await wa.answer(
+            db, tenant, PHONE, "qual é o horário?", pending, False
+        )
+        assert "repeat_offer" not in changed_subject
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("""UPDATE commercial_variants SET unit_price_cents=1800,revision=revision+1
+            WHERE tenant_id=:tenant AND id=:sku"""),
+            {"tenant": tenant, "sku": skus["water"]},
+        )
+    async with ctx.runtime() as db, tenant_transaction(db, tenant):
+        latest, fresh_price = await wa.answer(db, tenant, PHONE, "sim", pending, False)
+        assert (
+            "Os preços mudaram" in latest
+            and "R$ 18,00" in latest
+            and "items" not in fresh_price
+        )
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"),
+                {"t": tenant},
+            )
+            == 2
+        )
+        shop, rows = await wa.shop_and_items(db, tenant)
+        _, draft = await wa.next_step(
+            db,
+            tenant,
+            shop,
+            rows,
+            {
+                "customer_name": "Cliente Sintético",
+                "mode": "pickup",
+                "payment_preference": "pix",
+                "items": [{"variant_id": skus["ice"], "quantity": 1}],
+            },
+            PHONE,
+        )
+        _, actual = await wa.answer(db, tenant, PHONE, "confirmo", draft, True)
+        assert actual.get("last_order")
+        question, ambiguity = await wa.answer(
+            db, tenant, PHONE, "a de sempre", {}, False
+        )
+        assert "código" in question and set(ambiguity) == {"repeat_reference"}
+        missing, _ = await wa.answer(db, tenant, PHONE, other_phone, ambiguity, False)
+        assert "Não encontrei" in missing and other_phone not in missing
+        specified, own = await wa.answer(db, tenant, PHONE, old, ambiguity, False)
+        assert "2 × Água" in specified and set(own) == {"repeat_offer"}
+        reply, most_recent = await wa.answer(
+            db, tenant, PHONE, "repete o último pedido", {}, False
+        )
+        assert "1 × Gelo" in reply and len(most_recent["repeat_offer"]["items"]) == 1
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("""UPDATE commercial_inventory SET quantity_on_hand=reserved_quantity
+            WHERE tenant_id=:tenant AND variant_id=:sku"""),
+            {"tenant": tenant, "sku": skus["water"]},
+        )
+    async with ctx.runtime() as db, tenant_transaction(db, tenant):
+        reason, recovered = await wa.answer(
+            db, tenant, PHONE, "sim", fresh_price, False
+        )
+        assert (
+            "esgotado" in reason
+            and not recovered.get("proposal")
+            and "repeat_offer" not in recovered
+        )
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"),
+                {"t": tenant},
+            )
+            == 3
+        )
+
+
+async def test_withdrawn_sku_preserves_current_cart_until_customer_selects_surviving_items(
+    onboarding_db,  # noqa: F811 - pytest injects the imported fixture
+    monkeypatch,
+):
+    ctx = onboarding_db
+    tenant, actor = await business(ctx, monkeypatch)
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS", str(tenant))
+    monkeypatch.setenv(
+        "PUBLIC_SITE_SIGNING_KEY", "synthetic-local-order-quote-" + uuid4().hex
+    )
+    skus = await seed(ctx, actor, tenant)
+    lines = [
+        {"variant_id": skus["water"], "quantity": 2},
+        {"variant_id": skus["ice"], "quantity": 1},
+    ]
+    current = {
+        "mode": "pickup",
+        "customer_name": "Cliente Sintético",
+        "payment_preference": "pix",
+        "items": lines,
+    }
+    async with ctx.runtime() as db, tenant_transaction(db, tenant):
+        shop, rows = await wa.shop_and_items(db, tenant)
+        _, before = await wa.next_step(db, tenant, shop, rows, current, PHONE)
+        assert before["stage"] == "confirm"
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("""UPDATE delivery_variant_details SET allow_storefront=false
+                WHERE tenant_id=:tenant AND variant_id=:sku"""),
+            {"tenant": tenant, "sku": skus["water"]},
+        )
+    async with ctx.runtime() as db, tenant_transaction(db, tenant):
+        offer, after = await wa.answer(db, tenant, PHONE, "confirmo", before, True)
+        assert (
+            "1 × Gelo" in offer
+            and "Quer continuar só" in offer
+            and after["items"] == lines
+        )
+        assert (
+            after["stage"] == "catalog_changed"
+            and "proposal" not in after
+            and "summary" not in after
+        )
+        _, no = await wa.answer(db, tenant, PHONE, "não", after, False)
+        assert not no["catalog_remaining"] and no["items"] == lines
+        _, replacement = await wa.answer(
+            db, tenant, PHONE, "Quero dois gelos", no, False
+        )
+        assert replacement["stage"] == "confirm" and replacement["proposal"][
+            "items"
+        ] == [{"variant_id": skus["ice"], "quantity": 2}]
+        quote, reviewed = await wa.answer(db, tenant, PHONE, "sim", after, False)
+        assert (
+            "R$ 12,50" in quote
+            and reviewed["stage"] == "confirm"
+            and reviewed["items"] == [lines[1]]
+        )
+        assert all(
+            reviewed[key] == current[key]
+            for key in ("mode", "payment_preference", "customer_name")
+        )
+        count = text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t")
+        assert await db.scalar(count, {"t": tenant}) == 0
+        result, accepted = await wa.answer(
+            db, tenant, PHONE, "confirmo", reviewed, True
+        )
+        assert "registrado" in result and accepted["last_order"]
+        assert await db.scalar(count, {"t": tenant}) == 1

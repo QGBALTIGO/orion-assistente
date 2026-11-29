@@ -8,6 +8,7 @@ fi
 cd "$(dirname "$0")/.."
 pg_bin=${PG_BINDIR:-$(pg_config --bindir)}
 redis_binary=${REDIS_SERVER:-redis-server}
+export PATH="$pg_bin:$(dirname "$(command -v "$redis_binary")"):$PATH"
 lab_dir=$(mktemp -d)
 cleanup() {
   if [[ -f "$lab_dir/redis.pid" ]]; then kill "$(cat "$lab_dir/redis.pid")" 2>/dev/null || true; fi
@@ -38,6 +39,7 @@ export APP_DATABASE_URL="postgresql+asyncpg://app_runtime:$lab_key@127.0.0.1:$pg
 export SUPPORT_DATABASE_URL="postgresql+asyncpg://app_support:$lab_key@127.0.0.1:$pg_port/barber_saas_e2e"
 export MIGRATION_DATABASE_URL="postgresql+psycopg://app_migrator:$lab_key@127.0.0.1:$pg_port/barber_saas_e2e"
 export REDIS_URL="redis://127.0.0.1:$redis_port/15"
+export ORION_INTAKE_TEST_REDIS_URL="$REDIS_URL"
 export SUPPORT_API_TOKEN="synthetic-only-$lab_key"
 export REQUIRE_POSTGRES_TESTS=1 PANEL_EMAIL_ENABLED=0 PANEL_EMAIL_LIVE_SEND=0
 unset RAILWAY_TOKEN RAILWAY_API_TOKEN OPENAI_API_KEY

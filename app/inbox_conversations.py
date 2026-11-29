@@ -135,7 +135,10 @@ async def messages(tenant_id: UUID, channel_id: UUID, phone: str=Query(pattern=r
                    before: UUID|None=None, actor: Actor=Depends(authenticate)):
     control.require_enabled()
     async with management_session(tenant_id,actor) as db:
-        row=(await db.execute(text("SELECT * FROM inbox_controls WHERE tenant_id=:t AND channel_id=:c AND contact_e164=:phone"),
+        row=(await db.execute(text("""SELECT ic.*,EXISTS(SELECT 1 FROM inbox_messages m
+          WHERE m.tenant_id=ic.tenant_id AND m.control_id=ic.id AND m.direction='in'
+            AND m.source='customer' AND m.envelope ? 'delivery_device_id') AS native_reply
+          FROM inbox_controls ic WHERE ic.tenant_id=:t AND ic.channel_id=:c AND ic.contact_e164=:phone"""),
                               {"t":tenant_id,"c":channel_id,"phone":phone})).mappings().one_or_none()
         if not row:
             raise HTTPException(404,"Conversa não encontrada")
@@ -148,7 +151,8 @@ async def messages(tenant_id: UUID, channel_id: UUID, phone: str=Query(pattern=r
         customer=(await db.execute(text("SELECT id FROM customers WHERE tenant_id=:t AND whatsapp_e164=:phone AND active AND deleted_at IS NULL"),
                                    {"t":tenant_id,"phone":phone})).scalar_one_or_none()
         return jsonable_encoder({"control":{k:row[k] for k in ("mode","assigned_account_id","revision","pending_operation","pending_since")},
-                                 "customer_id":customer,"items":list(reversed(items[:100])),"has_more":len(items)>100,
+                                 "customer_id":customer,"native_reply":row["native_reply"],
+                                 "items":list(reversed(items[:100])),"has_more":len(items)>100,
                                  "preserved_history_available":await can_read_preserved(db,tenant_id,channel_id,actor),
                                  "next_before":items[99]["id"] if len(items)>100 else None})
 

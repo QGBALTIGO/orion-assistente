@@ -20,7 +20,7 @@ LITRES = re.compile(r"\b(\d+)\s*(?:l|litros?)\b")
 
 
 def required(lines, indexed):
-    amounts = Counter()
+    amounts: Counter[str] = Counter()
     for line in lines:
         row = indexed.get(line["variant_id"])
         if row and row.get("exchange_container_id"):
@@ -54,6 +54,11 @@ def question(lines, indexed):
 
 def answer_kind(body, needed, selected, refused):
     value = " ".join(norm(body).strip(" .!").split())
+    value = re.sub(
+        r"^(?:nao|n)[, ]+(?:na verdade|quer dizer|pensando bem)[, ]+(?=(?:eu )?(?:tenho|temos|estou com|to com)\b)",
+        "",
+        value,
+    )
     if "?" in value or re.search(
         r"\b(?:talvez|acho|nao sei|nao lembro|tenho que|preciso devolver|sera que|se eu)\b",
         value,
@@ -69,9 +74,10 @@ def answer_kind(body, needed, selected, refused):
         "nao tenho",
         "n tenho",
     } or re.search(
-        rf"\b(?:nao|n) (?:tenho|temos|possuo|vou devolver|consigo devolver|serve)|"
+        r"\b(?:nao|n) (?:tenho|temos|possuo|vou devolver|consigo devolver|serve)|"
         rf"\bsem (?:[oa]s? )?{CONTAINER}\b|\b(?:precis(?:o|ar)|comprar) (?:d?[oa]s?|um[a]?) {CONTAINER}\b|"
-        r"\b(?:furad[oa]|quebrad[oa]|outro tamanho|tamanho diferente)\b",
+        r"\b(?:furad[oa]|quebrad[oa]|outro tamanho|tamanho diferente)\b|"
+        r"^(?:nao|n)[, ]+.*\b(?:ficou (?:na|no|com)|esta em outro|ta em outro|deixei|esqueci|emprestei|perdi)\b",
         value,
     ):
         return "no"
@@ -79,7 +85,7 @@ def answer_kind(body, needed, selected, refused):
         return None
     held = bool(
         re.search(
-            rf"\b(?:tenho|temos|possuo|estou com|to com|vou devolver|consigo devolver|pode levar|ja separei|trouxe|devolvo)\b",
+            r"\b(?:tenho|temos|possuo|estou com|to com|vou devolver|consigo devolver|pode levar|ja separei|trouxe|devolvo)\b",
             value,
         )
     )
@@ -125,6 +131,10 @@ def choose_without_exchange(body, state, indexed, selected, now):
         return None
     choices = [indexed.get(identity) for identity in state["exchange_options"]]
     value = norm(body).strip(" .!")
+    if "?" in value or re.search(
+        r"\b(?:qual|quais|qto|quanto|preco|valor|custa|tem certeza|como)\b", value
+    ):
+        return None
     ordinal = re.fullmatch(
         r"(?:a |opcao |a opcao )?([1-3]|primeira|segunda|terceira)", value
     )
@@ -199,7 +209,13 @@ def respond(body, state, items, now):
         updated = {**state, "stage": "exchange", "exchange_refused": True}
         updated.pop("accept_exchange", None)
         updated.pop("exchange_accepted", None)
-        if refused:
+        show_options = bool(
+            re.search(r"\b(?:opcoes|opcao|alternativas?|quais)\b", norm(body))
+        )
+        if refused and not show_options:
+            if refused == "acknowledged" and body:
+                return None, state
+            updated["exchange_refused"] = "acknowledged"
             return (
                 "Mantive o carrinho em aberto. Você pode pedir para tirar esse item, trocar de produto ou chamar um atendente.",
                 updated,

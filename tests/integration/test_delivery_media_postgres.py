@@ -3,7 +3,11 @@
 The paid provider is substituted at its HTTP boundary. Nothing is sent to a real number.
 """
 
+import asyncio
 import io
+import os
+import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -40,10 +44,25 @@ pytestmark = pytest.mark.integration
 PHONE = "5567999999901"
 
 
+@pytest.mark.parametrize(
+    "local_voice",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                not os.getenv("ORION_QA_ASR_MODEL"),
+                reason="Requer pesos locais de reconhecimento",
+            ),
+        ),
+    ],
+    ids=["provider-contract", "offline-speech-model"],
+)
 @pytest.mark.asyncio
 async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_state(
     device_case,  # noqa: F811 - imported pytest fixture
     monkeypatch,
+    local_voice,
 ):
     case = device_case
     async with case.ctx.migration.begin() as db:
@@ -123,7 +142,10 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
 
     await setting(False)
     fixture = (
-        Path(__file__).resolve().parents[1] / "fixtures/audio/delivery/correcao.ogg"
+        Path(__file__).resolve().parents[1]
+        / "fixtures/audio"
+        / ("delivery-piper" if local_voice else "delivery")
+        / "correcao.ogg"
     )
     source = fixture.read_bytes()
     voice = {
@@ -175,8 +197,27 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
     seen = []
 
     async def provider(audio, duration, limit):
+        nonlocal transcript
         assert audio.startswith(b"OggS") and 1 < duration < 10 and limit == 300
         seen.append(duration)
+        if local_voice:
+            # Same privacy/quantity checks and real audio upload as the paid path. Only the provider boundary changes.
+            runner = "import importlib.util,sys; s=importlib.util.spec_from_file_location('recognizer','qr-transcriber/app.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m._model=m._create_model(); print(m._recognize(sys.stdin.buffer.read(),'pt'))"
+            reply = await asyncio.to_thread(
+                subprocess.run,
+                [os.environ.get("ORION_QA_ASR_PYTHON", sys.executable), "-c", runner],
+                input=bytes(audio),
+                capture_output=True,
+                check=True,
+                timeout=70,
+                env={**os.environ, "QR_ASR_MODEL": os.environ["ORION_QA_ASR_MODEL"]},
+            )
+            transcript = reply.stdout.decode().strip().splitlines()[-1]
+            assert (
+                len(transcript) > 8
+                and "dois" in transcript.lower()
+                and ("um" in transcript.lower() or "1" in transcript)
+            )
         return transcript
 
     monkeypatch.setattr(subscription_device_audio, "_provider_transcribe", provider)
@@ -194,6 +235,28 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
     idem = await event(case, message_id="voice-1", **voice)
     assert idem["duplicate"] is True
     assert len(seen) == 1
+    if not local_voice:
+        # A second voice note may accept a read-back actually delivered for the preceding voice.
+        # Its own intermediate SQL event must not make the assistant re-ask the same question.
+        async def affirmative_voice(audio, duration, limit):
+            seen.append(duration)
+            return "Isso mesmo."
+
+        monkeypatch.setattr(
+            subscription_device_audio, "_provider_transcribe", affirmative_voice
+        )
+        ack = await event(case, message_id="voice-ack", **voice)
+        authorize = ack["effects"][0]
+        await permit(case, authorize)
+        confirmed = await upload(
+            "audio",
+            source,
+            "audio/ogg",
+            {"x-orion-device-effect": authorize["operation_id"]},
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        reply = await sent(confirmed.json())
+        assert "Ouvi " not in reply and "Entendi certo?" not in reply
     broken = await event(case, message_id="voice-broken", **voice)
     bad = broken["effects"][0]
     await permit(case, bad)
@@ -214,15 +277,12 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
             )
             == 0
         )
-        assert (
-            await db.scalar(
-                text(
-                    "SELECT sum(attempts) FROM subscription_device_audio_usage WHERE tenant_id=:t"
-                ),
-                {"t": case.tenant},
-            )
-            == 1
-        )
+        assert await db.scalar(
+            text(
+                "SELECT sum(attempts) FROM subscription_device_audio_usage WHERE tenant_id=:t"
+            ),
+            {"t": case.tenant},
+        ) == (1 if local_voice else 2)
         records = (
             await db.scalars(
                 text(

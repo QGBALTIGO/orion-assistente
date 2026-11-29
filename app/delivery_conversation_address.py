@@ -12,7 +12,6 @@ from app.brazilian_fields import BRAZILIAN_STATES, normalize_postal_code
 from app.onboarding_schemas import Address
 from app.qr_commerce_understanding import norm
 
-
 FIRST = "Para onde vai a entrega? Pode começar pela rua e o número."
 QUESTIONS = {
     "street": "Qual é a rua ou estrada da entrega?",
@@ -21,17 +20,17 @@ QUESTIONS = {
     "city": "Em qual cidade e estado fica?",
     "state": "Qual é a sigla do estado?",
 }
-STREET = re.compile(r"^(?:rua|r\.|avenida|av\.?|travessa|tv\.?|alameda|praça|rodovia|estrada|fazenda|sítio|sitio|chácara|chacara|quadra|viela)\s+\S.*", re.I)
+STREET = re.compile(r"^(?:rua|r\.|avenida|av\.?|travessa|tv\.?|alameda|praça|rodovia|estrada|fazenda|sítio|sitio|chácara|chacara|quadra|viela)\s+\S.*", re.IGNORECASE)
 HOUSE = r"(?:\d{1,6}(?:\s*[-/]?\s*[a-z])?|s\s*/\s*n|s[.]?n[.]?|sem n[uú]mero)"
-NUMBER = re.compile(r"^(?:(?:n[úu]mero|n[º°.]?)\s*(?:[ée]\s+)?[:#]?\s*)?(" + HOUSE + r")$", re.I)
+NUMBER = re.compile(r"^(?:(?:n[úu]mero|n[º°.]?)\s*(?:[ée]\s+)?[:#]?\s*)?(" + HOUSE + r")$", re.IGNORECASE)
 OLD_NUMBER = re.compile(r"^(?:n[aã]o\s+(?:[ée]|era)\s+(?:o\s+|no\s+)?)(?:n[úu]mero\s+)?(" + HOUSE +
-                        r")[,\s]+(?:[ée]\s+)?(?:no\s+|o\s+)?(?:n[úu]mero\s+)?(" + HOUSE + r")$", re.I)
+                        r")[,\s]+(?:[ée]\s+)?(?:no\s+|o\s+)?(?:n[úu]mero\s+)?(" + HOUSE + r")$", re.IGNORECASE)
 CITY_UF = re.compile(r"^([\wÀ-ÿ][\wÀ-ÿ .'’-]{1,118}?)\s*(?:/|\s+-\s+|\s+)\s*([A-Za-z]{2})$")
-CEP = re.compile(r"^(?:CEP\s*:?\s*)?(\d{5}-?\d{3})$", re.I)
+CEP = re.compile(r"^(?:CEP\s*:?\s*)?(\d{5}-?\d{3})$", re.IGNORECASE)
 LABEL = re.compile(r"^(bairro|cidade|munic[ií]pio|uf|estado|complemento|refer[eê]ncia|ponto de refer[eê]ncia)"
-                   r"\s*(?::\s*|\s+(?:[ée]\s+)?)\s*(.+)$", re.I)
+                   r"\s*(?::\s*|\s+(?:[ée]\s+)?)\s*(.+)$", re.IGNORECASE)
 REFERENCE = re.compile(r"^(?:[ée]\s+)?(?:perto d[ao]|ao lado d[ao]|atr[aá]s d[ao]|em frente|entra pela|"
-                       r"entrada pela|casa (?:azul|amarela|verde|branca)\b|apartamento\b|apto\b|bloco\b|lote\b|condom[ií]nio\b)", re.I)
+                       r"entrada pela|casa (?:azul|amarela|verde|branca)\b|apartamento\b|apto\b|bloco\b|lote\b|condom[ií]nio\b)", re.IGNORECASE)
 MAP = re.compile(r"https?://|^[-+]?\d{1,2}[.,]\d+\s*[,; ]\s*[-+]?\d{1,3}[.,]\d+\b|"
                  r"\b(?:gps|localizacao (?:fixa|em tempo real)|vou mandar a localizacao|mandar minha localizacao)\b")
 SAVED = re.compile(r"\b(?:endereco(?:s)? (?:de sempre|salvo[s]?|habitual|anterior)|"
@@ -49,7 +48,7 @@ CONTROL = re.compile(r"\b(?:pix|dinheiro|retir\w*|pag\w*|cancela\w*|confirm\w*|a
                      r"descont\w*|atendent\w*|entreg\w*|quero|troca\w*|nao|posso|pode|queria|pedido|talvez|"
                      r"bom dia|boa tarde|boa noite|sou|meu nome|esta certo|foi mal)\b")
 POSTAL_FIELDS = {"street", "number", "no_number", "neighborhood", "city", "state", "postal_code", "complement"}
-SUGGESTION_FIELDS = {"address_choices", "address_selection", "address_parts", "address_split", "delivery_location_hint"}
+SUGGESTION_FIELDS = {"address_choices", "address_selection", "address_parts", "address_split", "address_yesterday", "delivery_location_hint"}
 QUOTE_FIELDS = {"address", "summary", "proposal", "delivery_presentation_id"}
 
 
@@ -107,11 +106,11 @@ def parse_parts(message, previous=None, *, pending=False):
             return {}
         return _number(correction[2])
     segments = [p.strip().rstrip(".") for p in re.split(r"\s*[,;\n]\s*", message.strip().rstrip(".!")) if p.strip()]
-    pieces = {}
+    pieces: dict[str, str | bool | None] = {}
     positional = False
     for index, segment in enumerate(segments):
         # Keep periods in abbreviations such as Av.; the street label is part of the address.
-        value = re.sub(r"^(?:(?:é|e)\s+(?:na|no)\s+|(?:endereço|endereco)\s*:\s*)", "", segment, flags=re.I)
+        value = re.sub(r"^(?:(?:é|e)\s+(?:na|no)\s+|(?:endereço|endereco)\s*:\s*)", "", segment, flags=re.IGNORECASE)
         if match := CEP.fullmatch(value):
             item = {"postal_code": normalize_postal_code(match[1])}
         elif item := _number(value):
@@ -129,7 +128,7 @@ def parse_parts(message, previous=None, *, pending=False):
             else:
                 item = {"complement": content}
         elif STREET.match(value):
-            street = re.fullmatch(r"(.+?\s+\S+?)\s+(?:(?:n[º°.]?|n[uú]mero)\s*)?(" + HOUSE + ")", value, re.I)
+            street = re.fullmatch(r"(.+?\s+\S+?)\s+(?:(?:n[º°.]?|n[uú]mero)\s*)?(" + HOUSE + ")", value, re.IGNORECASE)
             item = {"street": street[1].strip() if street else value}
             if (index + 1 < len(segments) and _number(segments[index + 1])) or re.search(r"\b(?:km|br|ms|sp)\s*[- ]?\s*\d+$", norm(value)):
                 street = None
@@ -158,8 +157,10 @@ def parse_parts(message, previous=None, *, pending=False):
                 positional = True
             else:
                 return {}
-        if item and "complement" in item and pieces.get("complement"):
-            item = {"complement": pieces["complement"] + ", " + item["complement"]}
+        prior_note = pieces.get("complement")
+        next_note = item.get("complement") if item else None
+        if isinstance(prior_note, str) and isinstance(next_note, str):
+            item = {"complement": prior_note + ", " + next_note}
             pieces.pop("complement")
         if not item or any(key in pieces and pieces[key] != val for key, val in item.items()):
             return {}
@@ -180,7 +181,7 @@ def format_address(address):
     return ", ".join(parts)
 
 
-async def saved_addresses(db, tenant, phone):
+async def saved_addresses(db, tenant, phone, *, yesterday=False):
     """The authenticated contact can reference only their active CRM and fulfilled WhatsApp deliveries."""
     rows = (await db.execute(text("""
         WITH owner AS (
@@ -192,17 +193,25 @@ async def saved_addresses(db, tenant, phone):
             WHERE a.tenant_id=:t AND a.address IS NOT NULL AND a.label IS NOT NULL
             ORDER BY lower(a.label),a.id LIMIT 8
         ), previous AS (
-            SELECT 'previous' AS key,'Última entrega' AS label,d.address,1 AS priority
+            SELECT CASE WHEN :yesterday THEN 'yesterday-'||o.id::text ELSE 'previous' END AS key,
+                   CASE WHEN :yesterday THEN 'Entrega de ontem às '||to_char(done.at AT TIME ZONE t.timezone,'HH24:MI')
+                        ELSE 'Última entrega' END AS label,d.address,1 AS priority
             FROM delivery_order_details d JOIN owner ON owner.id=d.customer_id
             JOIN commercial_orders o ON (o.tenant_id,o.id)=(d.tenant_id,d.order_id)
             JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id)
+            JOIN tenants t ON t.id=d.tenant_id
+            LEFT JOIN LATERAL (
+                SELECT e.created_at AS at FROM commercial_events e WHERE (e.tenant_id,e.entity_id)=(o.tenant_id,o.id)
+                  AND e.entity='order' AND e.action='fulfilled' ORDER BY e.created_at LIMIT 1
+            ) done ON true
             WHERE d.tenant_id=:t AND d.mode='delivery' AND d.intake_channel='whatsapp'
               AND o.origin='delivery' AND o.status='fulfilled' AND q.contact_e164=:phone AND d.address IS NOT NULL
-            ORDER BY o.created_at DESC,o.id DESC LIMIT 1
+              AND (NOT :yesterday OR CAST(done.at AT TIME ZONE t.timezone AS date)=CAST(now() AT TIME ZONE t.timezone AS date)-1)
+            ORDER BY coalesce(done.at,o.created_at) DESC,o.id DESC LIMIT :cap
         )
         SELECT * FROM (SELECT * FROM book UNION ALL SELECT * FROM previous) AS choices
         ORDER BY priority,lower(label),key
-    """), {"t": tenant, "phone": phone})).mappings()
+    """), {"t": tenant, "phone": phone, "yesterday": yesterday, "cap": 8 if yesterday else 1})).mappings()
     result = []
     for row in rows:
         try:
@@ -234,9 +243,11 @@ async def prompt(db, tenant, phone, state):
 async def _offer_saved(db, tenant, phone, state, body):
     choices = state.get("address_choices") or []
     text_value = norm(body).strip(" .!")
-    rows = await saved_addresses(db, tenant, phone)
+    yesterday = "ontem" in text_value or state.get("address_yesterday", False)
+    rows = (await saved_addresses(db, tenant, phone, yesterday=True) if yesterday else await saved_addresses(db, tenant, phone))
     if not rows:
-        return "Não encontrei um endereço salvo para este número. " + FIRST, restart_destination(state)
+        prefix = "Não encontrei uma entrega concluída ontem para este número. " if yesterday else "Não encontrei um endereço salvo para este número. "
+        return prefix + FIRST, restart_destination(state)
     index = re.fullmatch(r"(?:opcao\s+|endereco\s+)?(\d{1,2})", text_value)
     ref = None
     if choices and index and 0 < int(index[1]) <= len(choices):
@@ -246,14 +257,26 @@ async def _offer_saved(db, tenant, phone, state, body):
         if len(matches) == 1:
             ref = matches[0]
         elif SAVED.search(text_value):
-            previous = [r for r in rows if r["key"] == "previous"]
-            if previous and re.search(r"ontem|ultima|mesmo", text_value):
-                ref = previous[0]
-            elif len(rows) == 1:
-                ref = rows[0]
+            if yesterday:
+                matches = [r for r in rows if r["key"].startswith("yesterday-")]
+                if len(matches) == 1:
+                    ref = matches[0]
+                else:
+                    reply, draft = _choices(rows, state)
+                    draft["address_yesterday"] = True
+                    return ("Houve mais de uma entrega ontem. " if matches else
+                            "Não encontrei uma entrega concluída ontem. ") + reply, draft
+            else:
+                previous = next((r for r in rows if r["key"] == "previous"), None)
+                if previous and re.search(r"ultima|mesmo", text_value):
+                    ref = previous
+                elif len(rows) == 1:
+                    ref = rows[0]
     current = next((r for r in rows if ref and (r["key"], r["stamp"]) == (ref["key"], ref["stamp"])), None)
     if not current:
         reply, draft = _choices(rows, state)
+        if yesterday:
+            draft["address_yesterday"] = True
         return ("Os endereços salvos mudaram. " if ref else "") + reply, draft
     draft = restart_destination(state)
     draft["address_selection"] = {key: current[key] for key in ("key", "stamp")}
@@ -302,8 +325,8 @@ async def respond(db, tenant, phone, body, state):
     has_cart = bool(state.get("items"))
     if not has_cart:
         if state.get("last_order") and (RESET.search(value) or OLD_NUMBER.fullmatch(body.strip(" .!"))):
-            return ("O pedido já foi registrado. Para verificar a mudança do endereço com a equipe, "
-                    "escreva *atendente*. A alteração ainda precisa ser confirmada.", state)
+            return (("O pedido já foi registrado. Para verificar a mudança do endereço com a equipe, "
+                    "escreva *atendente*. A alteração ainda precisa ser confirmada."), state)
         return None
     if divided and "minha mae" in value and sum(line["quantity"] for line in state["items"]) <= 1:
         divided = None
@@ -314,21 +337,24 @@ async def respond(db, tenant, phone, body, state):
                 return None, draft
             return "Certo, será um destino para todos os itens. " + FIRST, draft
         draft["address_split"] = state.get("address_split") or True
-        return ("Para entregar em locais diferentes, precisamos separar os pedidos. Quer seguir com todos "
+        return (("Para entregar em locais diferentes, precisamos separar os pedidos. Quer seguir com todos "
                 "os itens em um único endereço ou falar com a equipe? Para escolher um destino, diga "
-                "“tudo no mesmo endereço”.", draft)
+                "“tudo no mesmo endereço”."), draft)
     if state.get("mode") != "delivery" or stage not in {"address", "exchange", "payment", "change", "confirm"}:
         return None
     if MAP.search(value):
-        return ("O ponto do mapa pode ajudar como referência. Qual é a rua e o número do destino "
-                "em que você vai receber o pedido?", restart_destination(state))
+        return (("O ponto do mapa pode ajudar como referência. Qual é a rua e o número do destino "
+                "em que você vai receber o pedido?"), restart_destination(state))
     selection = state.get("address_selection")
     if selection and value in {"sim", "s", "isso", "confirmo", "e esse", "nesse mesmo", "correto", "pode ser", "esse mesmo"}:
-        rows = await saved_addresses(db, tenant, phone)
+        dated = selection["key"].startswith("yesterday-")
+        rows = (await saved_addresses(db, tenant, phone, yesterday=True) if dated else await saved_addresses(db, tenant, phone))
         current = next((r for r in rows if (r["key"], r["stamp"]) == (selection["key"], selection["stamp"])), None)
         if current:
             return await apply_parts(db, tenant, state, current["address"])
         reply, draft = _choices(rows, state)
+        if dated:
+            draft["address_yesterday"] = True
         return "O cadastro mudou desde a sua escolha. " + reply, draft
     if selection and value in {"nao", "n", "outro", "nao e esse", "esse nao"}:
         return "Certo. " + FIRST, restart_destination(state)
@@ -338,7 +364,7 @@ async def respond(db, tenant, phone, body, state):
     if RESET.search(value):
         # An explicit replacement in this message starts from an empty destination.
         replacement = re.search(r"(?:para |pra |\s[ée] |:\s*|,\s*)((?:rua|r\.|avenida|av\.|travessa|"
-                                r"estrada|rodovia|s[ií]tio|fazenda)\s+.+)$", body, re.I)
+                                r"estrada|rodovia|s[ií]tio|fazenda)\s+.+)$", body, re.IGNORECASE)
         draft = restart_destination(state)
         if replacement and (parts := parse_parts(replacement[1])):
             return await apply_parts(db, tenant, draft, parts)
@@ -350,9 +376,10 @@ async def respond(db, tenant, phone, body, state):
             return "Esse número anterior difere do endereço do pedido. Qual é o endereço correto?", restart_destination(state)
         # Let customer questions, mode changes, cart edits and cancellation reach their own handlers.
         return None
-    if stage != "address" and set(parts) <= {"number", "no_number", "postal_code"}:
-        if not (OLD_NUMBER.fullmatch(body.strip(" .!")) or re.match(r"^(?:n[úu]mero|n[º°]|cep)\s*", body, re.I)):
-            return None
+    if (stage != "address" and set(parts) <= {"number", "no_number", "postal_code"}
+            and not OLD_NUMBER.fullmatch(body.strip(" .!"))
+            and not re.match(r"^(?:n[úu]mero|n[º°]|cep)\s*", body, re.IGNORECASE)):
+        return None
     return await apply_parts(db, tenant, state, merge_parts(previous, parts))
 
 

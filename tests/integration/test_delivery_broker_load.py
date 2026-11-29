@@ -109,7 +109,19 @@ def local_postgres_usage(backend):
         if any(p.stat().st_uid != os.geteuid() or (p / "comm").read_text().strip() != "postgres" for p in paths):
             return None
         _, own_ticks, reaped_ticks = process_stat(leader)
-        children = (paths[1] / "task" / str(leader) / "children").read_text().split()
+        try:
+            children = (paths[1] / "task" / str(leader) / "children").read_text().split()
+        except FileNotFoundError:
+            # Some Linux sandboxes omit CONFIG_PROC_CHILDREN. Inspect parent
+            # IDs without reading command lines or unrelated memory contents.
+            children = []
+            for path in Path("/proc").iterdir():
+                if path.name.isdecimal():
+                    try:
+                        if process_stat(path.name)[0] == leader:
+                            children.append(path.name)
+                    except (FileNotFoundError, PermissionError):
+                        continue
         ticks, total_pss_kib = own_ticks + reaped_ticks, 0
         for pid in [leader, *children]:
             try:

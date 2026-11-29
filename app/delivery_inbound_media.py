@@ -46,7 +46,15 @@ class DeliveryMedia(StrictModel):
         | None
     ) = None
     subject: (
-        Literal["receipt", "scheduled_receipt", "product", "address", "unknown"] | None
+        Literal[
+            "receipt",
+            "scheduled_receipt",
+            "unsettled_receipt",
+            "product",
+            "address",
+            "unknown",
+        ]
+        | None
     ) = None
     product: Literal["água", "gás", "regulador", "mangueira"] | None = None
     amount_cents: int | None = Field(default=None, strict=True, ge=1, le=99_999_999_999)
@@ -90,13 +98,13 @@ class DeliveryMedia(StrictModel):
                 self.payment_time,
                 self.transfer_digest,
             )
-        ) and self.subject not in {"receipt", "scheduled_receipt"}:
+        ) and self.subject not in {"receipt", "scheduled_receipt", "unsettled_receipt"}:
             raise ValueError("Comprovante legível obrigatório.")
         return self
 
 
-def _receipt_fields(value):
-    result = {}
+def _receipt_fields(value: str) -> dict[str, int | str]:
+    result: dict[str, int | str] = {}
     # Emit one unambiguous value per field. OCR and customer files are only evidence.
     amounts = set(
         re.findall(r"(?<![a-z])r\$\s*(\d{1,9}(?:\.\d{3})*,\d{2})(?!\d)", value)
@@ -130,6 +138,11 @@ def _subject(raw):
         .split()
     )
     financial = re.search(r"\b(?:pix|transferencia|pagamento|ted|deposito)\b", value)
+    if financial and re.search(
+        r"\b(?:cancelad[oa]|recusad[oa]|estornad[oa]|pendente|falhou|devolvid[oa]|nao (?:efetuad[oa]|processad[oa]|concluid[oa]))\b",
+        value,
+    ):
+        return {"subject": "unsettled_receipt", **_receipt_fields(value)}
     if financial and re.search(r"\b(?:agendad[oa]|agendamento|programad[oa])\b", value):
         return {"subject": "scheduled_receipt", **_receipt_fields(value)}
     if financial and re.search(
@@ -342,7 +355,7 @@ def media_reply(media, state):
             "Recebi o ponto fixo. Para conferir a área de entrega, me diga a rua, o número e o bairro desse destino.",
             state,
         )
-    if media.subject in {"receipt", "scheduled_receipt"}:
+    if media.subject in {"receipt", "scheduled_receipt", "unsettled_receipt"}:
         if media.transfer_digest and media.transfer_digest in state.get(
             "delivery_receipt_refs", []
         ):
@@ -363,15 +376,20 @@ def media_reply(media, state):
                     *state.get("delivery_receipt_refs", [])[-3:],
                     media.transfer_digest,
                 ]
-    if media.subject == "scheduled_receipt":
-        return (
-            "O documento parece mostrar um agendamento. Um pagamento agendado precisa ser conferido pela equipe depois da execução.",
-            state,
-        )
-    if media.subject == "receipt":
+    if media.subject in {"receipt", "scheduled_receipt", "unsettled_receipt"}:
         from app.delivery_customer_requests import receipt_reply
 
-        return receipt_reply(state, attachment=True)
+        message, state = receipt_reply(
+            state,
+            attachment=True,
+            body="Pix agendado" if media.subject == "scheduled_receipt" else "",
+        )
+        if media.subject == "unsettled_receipt":
+            message = (
+                "O arquivo informa um pagamento pendente ou sem conclusão. "
+                + message.removeprefix("Recebi o arquivo. ")
+            )
+        return message, state
     if media.status == "too_large":
         return (
             "Esse arquivo excede o limite de leitura. Pode enviar uma foto menor ou escrever a informação principal?",
@@ -565,6 +583,15 @@ VOICE_NO = frozenset(
 
 def voice_turn(body, state, *, recognized_voice, review_delivered):
     """A read-back must have been sent before a customer can use it as order input."""
+    from app.delivery_customer_requests import control_intent
+    from app.delivery_whatsapp import emergency
+
+    if emergency(body) or recognized_voice and control_intent(body) == "human":
+        return (
+            body,
+            None,
+            {key: val for key, val in state.items() if key != VOICE_REVIEW},
+        )
     clean = " ".join(body.split())
     words = " ".join(
         re.findall(

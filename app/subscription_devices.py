@@ -1073,9 +1073,9 @@ async def device_event(channel_id: UUID, payload: DeviceEvent, request: Request)
             elif db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE:
                 return await delivery_whatsapp.record_event(db,row,payload)
             return {"effects": [], "duplicate": False}
-        if payload.delivery_media is not None:
+        if payload.delivery_media is not None or payload.delivery_text_overflow:
             raise fail("WORKSPACE_FEATURE_UNAVAILABLE",403)
-        data = payload.model_dump(mode="json",exclude={"delivery_media"})
+        data = payload.model_dump(mode="json",exclude={"delivery_media","delivery_text_overflow"})
         event_id = (await db.execute(text("""INSERT INTO subscription_device_events
             (tenant_id,device_id,generation,provider_event_id,kind,occurred_at,payload)
             VALUES(:t,:d,:g,:provider,:kind,:at,CAST(:payload AS jsonb))

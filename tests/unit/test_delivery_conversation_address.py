@@ -1,12 +1,11 @@
 """Destination invariants exercised through the text handler with synthetic contacts."""
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 
-from app import delivery_whatsapp as wa
 from app import delivery_conversation_address as destination
-
+from app import delivery_whatsapp as wa
 
 PHONE = "+5567900003145"
 VARIANT = "00000000-0000-4000-b000-000000000315"
@@ -16,7 +15,7 @@ SHOP = {"title": "Distribuidora fictícia", "allow_pickup": True, "allow_deliver
         "opening_hours": [], "closed_dates": [], "timezone": "America/Campo_Grande",
         "accepting_orders": True, "payment_methods": ["cash", "pix"]}
 WATER = {"variant_id": VARIANT, "name": "Água 10 L", "label": "Água 10 L", "unit_price_cents": 700,
-         "mode": "tracked", "observed_at": datetime(2020, 1, 1, tzinfo=timezone.utc),
+         "mode": "tracked", "observed_at": datetime(2020, 1, 1, tzinfo=UTC),
          "source": "orion.delivery.ledger.v1", "quantity_on_hand": 20, "reserved_quantity": 0,
          "allow_delivery": True, "allow_pickup": True, "exchange_container_id": None}
 ADDRESS = {"street": "Rua das Flores", "number": "120", "neighborhood": "Centro",
@@ -182,8 +181,9 @@ async def test_precise_correction_keeps_other_fields_and_drops_unverified_cep(ta
     "A minha é naquele endereço de sempre", "A minha é no mesmo lugar de ontem",
 ])
 async def test_split_follows_recipient_when_the_customer_continues_without_a_keyword(talk, monkeypatch, first_address):
+    history_key = "yesterday-synthetic" if "ontem" in first_address else "book"
     monkeypatch.setattr(destination, "saved_addresses", AsyncMock(return_value=[
-        {"key": "book", "label": "Casa", "stamp": "1", "address": ADDRESS}]))
+        {"key": history_key, "label": "Casa", "stamp": "1", "address": ADDRESS}]))
     _, offered = await talk("Uma é pra minha mãe", {**BASE, "stage": "payment", "address": ADDRESS})
     reply, state = await talk(first_address, offered)
     assert state["items"][0]["quantity"] == 1 and state["split_order"]["leg"] == 1
@@ -216,7 +216,32 @@ async def test_cancel_second_draft_keeps_first_receipt_for_every_stage(talk, sta
 
 
 async def test_single_turn_address_correction_uses_the_new_street_without_old_complement(talk):
-    reply, state = await talk("Muda o endereço para Rua A, 77, bairro Jardim, Campo Grande/MS",
+    _reply, state = await talk("Muda o endereço para Rua A, 77, bairro Jardim, Campo Grande/MS",
                               {**BASE, "stage": "confirm", "summary": "old", "proposal": {}, "address": ADDRESS})
     assert state["address"]["street"] == "Rua A" and state["address"]["number"] == "77"
     assert state["address"]["neighborhood"] == "Jardim" and state["stage"] == "payment"
+
+
+async def test_yesterday_never_suggests_an_older_fulfilled_delivery_as_yesterday(talk, monkeypatch):
+    address = {**ADDRESS, "number": "78"}
+    archived = {"key": "previous", "label": "Última entrega", "stamp": "2", "address": address}
+    book = {"key": "house", "label": "Casa", "stamp": "1", "address": ADDRESS}
+    rows = AsyncMock(side_effect=lambda *_args, yesterday=False: [book] if yesterday else [book, archived])
+    monkeypatch.setattr(destination, "saved_addresses", rows)
+    reply, state = await talk("Manda no mesmo endereço de ontem", dict(BASE))
+    assert "ontem" in reply and not state.get("address_selection") and "78" not in reply and "120" not in reply
+    _, state = await talk("Casa", state)
+    assert state["address_selection"]["key"] == "house" and not state.get("address")
+
+
+async def test_split_receiver_after_repeated_controls_pauses_the_question_until_new_information(talk):
+    from app import delivery_split_orders
+    _, state = delivery_split_orders.receipt(
+        {**BASE, "split_order": {"leg": 1, "variant_id": VARIANT}}, "Registrado.", "A0B0C0D0")
+    replies = []
+    for _ in range(4):
+        reply, state = await talk("confirmo", state)
+        replies.append(reply)
+    assert "atendente" in replies[2] and replies[3] is None and not state.get("customer_name")
+    _, state = await talk("O nome dela é Maria Rosa", state)
+    assert state["customer_name"] == "Maria Rosa" and state["last_order"] == "A0B0C0D0"

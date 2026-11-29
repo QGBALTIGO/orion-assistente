@@ -158,3 +158,33 @@ def test_uncertain_or_unavailable_payment_never_leaves_old_quote_confirmable(phr
     assert reply and resulting["stage"] == "payment"
     assert "proposal" not in resulting and "summary" not in resulting
     assert "payment_preference" not in resulting and resulting["items"] == [LINE]
+
+
+@pytest.mark.parametrize("stage", ["name", "address", "mode", "exchange"])
+def test_early_payment_preference_is_kept_for_later_steps(stage):
+    state = {"items": [LINE], "stage": stage}
+    question, changed = wa.customer_requests.payment_edit("Vou pagar em Pix", state, {"cash", "pix"}, wa.cash_change_from_message)
+    assert question is None and changed["payment_preference"] == "pix"
+    assert changed["items"] == state["items"] and "customer_name" not in changed
+    assert wa.customer_requests.payment_edit("Rua do Crédito, 120", state, {"cash", "pix"}, wa.cash_change_from_message) is None
+
+
+@pytest.mark.parametrize("stage,phrase,expected", [
+    ("name", "Meu nome é João, vou pagar no Pix", ("vou pagar no Pix", "Meu nome é João")),
+    ("name", "Prefiro dinheiro e me chamo Maria", ("Prefiro dinheiro", "me chamo Maria")),
+    ("address", "Rua do Crédito, 120, Jardim e vou pagar no Pix", ("vou pagar no Pix", "Rua do Crédito, 120, Jardim")),
+    ("address", "Vou pagar em dinheiro. Rua Flores, 10", ("Vou pagar em dinheiro", "Rua Flores, 10")),
+    ("address", "Rua do Crédito, 120", ("Rua do Crédito, 120", None)),
+])
+def test_combined_customer_detail_and_explicit_method_reuse_domain_validator(stage, phrase, expected):
+    assert wa.customer_requests.payment_with_detail(phrase, stage) == expected
+
+
+@pytest.mark.parametrize("phrase", ["Vende fiado?", "Posso pagar depois?", "Quero comprar a prazo", "Pendura na minha conta"])
+async def test_credit_requires_staff_and_cannot_release_existing_checkout(turn, phrase):
+    state = {"items": [LINE], "stage": "confirm", "payment_preference": "cash", "change_for_cents": None,
+             "summary": "Resumo anterior", "proposal": {"quote": "anterior"}}
+    reply, resulting = await turn(phrase, state)
+    assert "autorização da equipe" in reply and resulting["items"] == [LINE]
+    if phrase.startswith(("Quero", "Pendura")):
+        assert resulting["stage"] == "payment" and "proposal" not in resulting and "payment_preference" not in resulting

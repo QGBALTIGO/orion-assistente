@@ -3,8 +3,8 @@ import re
 
 from app import delivery_conversation_address as address
 from app.delivery_conversation_edits import without_offer
+from app.delivery_conversation_progress import clarify
 from app.qr_commerce_understanding import norm
-
 
 ACCEPT = {"separar", "separa", "sim", "sim separar", "pode separar", "uma em cada", "um em cada"}
 LEG = re.compile(r"\b(?:primeir[ao]|segund[ao]|a minha|o meu|pra mim|a dela|o dela|minha mae)\b")
@@ -16,10 +16,10 @@ EDIT_CART = re.compile(r"^(?:(?:na verdade|melhor|so) (?:quero )?\d|"
 REVIEW = {"revisar", "tentar novamente", "rever o pedido", "rever", "pode revisar"}
 DEST_TEXT = re.compile(r"^\s*(?:a|o|para a|pra minha)\s+(?:dela|segund[ao]|(?:minha )?m[aã]e)"
                        r"(?:\s+entrega)?\s*(?:vai|[ée]|fica)?\s*(?:(?:nesse |no |neste )?endere[çc]o)?"
-                       r"\s*(?:na |no |em )?[:,-]?\s*(.+)$", re.I)
+                       r"\s*(?:na |no |em )?[:,-]?\s*(.+)$", re.IGNORECASE)
 OWN_DEST = re.compile(r"^(?:a minha|o meu|[ao] primeir[ao](?: entrega| pedido)?)\s+(?:fica |vai |[ée] )?"
-                      r"(?:para |pra |em |na |no )?(.+)$", re.I)
-NAME = re.compile(r"^(?:me chamo |meu nome [ée] |(?:o )?nome (?:dela |dele )?[ée] |(?:ela|ele) se chama )", re.I)
+                      r"(?:para |pra |em |na |no )?(.+)$", re.IGNORECASE)
+NAME = re.compile(r"^(?:me chamo |meu nome [ée] |(?:o )?nome (?:dela |dele )?[ée] |(?:ela|ele) se chama )", re.IGNORECASE)
 CANCEL_SECOND = {"cancela o segundo", "cancela a segunda", "cancelar o segundo", "cancela essa segunda entrega"}
 NOT_A_NAME = {"sim", "ok", "isso", "a segunda", "a dela", "o meu", "minha mae", "eu", "eu mesmo", "eu mesma",
               "separar", "separa", "continuar", "troco", "obrigado", "obrigada", "oi", "ola"}
@@ -86,8 +86,8 @@ def _payments(body, value, state, split, shop):
         draft["split_order"] = split
         return "Em qual pedido fica esse pagamento: no primeiro ou no segundo?", draft
     if split["leg"] == 2 and (target == 1 or many):
-        return (f'O primeiro pedido, {split["first_order"]}, já foi registrado. Para alterar o pagamento dele, '
-                "a equipe precisa verificar. Qual forma quer usar no segundo?", state)
+        return ((f'O primeiro pedido, {split["first_order"]}, já foi registrado. Para alterar o pagamento dele, '
+                "a equipe precisa verificar. Qual forma quer usar no segundo?"), state)
     split.pop("assign_payment", None)
     if many or target == split["leg"]:
         draft["payment_preference"] = method
@@ -110,9 +110,9 @@ async def respond(db, tenant, phone, body, state, shop, available_modes):
                 return None
             draft = address.restart_destination(state)
             draft["address_split"] = "offer"
-            return ("Consigo separar uma unidade para cada endereço. Cada pedido terá seu frete, pagamento "
+            return (("Consigo separar uma unidade para cada endereço. Cada pedido terá seu frete, pagamento "
                     "e confirmação. Podemos começar pelo seu. Para aceitar, diga *separar* ou informe "
-                    "qual destino é o seu. Se preferir um destino só, diga “tudo no mesmo endereço”.", draft)
+                    "qual destino é o seu. Se preferir um destino só, diga “tudo no mesmo endereço”."), draft)
         own = OWN_DEST.match(body)
         defines_dest = (own and (address.SAVED.search(value) or address.parse_parts(own[1]))) or DEST_TEXT.match(body)
         defines_payment = BOTH.search(value) and re.search(r"\b(?:pix|dinheiro|debito|credito)\b", value)
@@ -134,8 +134,8 @@ async def respond(db, tenant, phone, body, state, shop, available_modes):
         return (f'O rascunho da segunda entrega foi cancelado. O primeiro pedido, {split["first_order"]}, continua registrado.',
                 {"last_order": split["first_order"]})
     if split["leg"] == 2 and value in {"cancela o primeiro", "cancela a primeira", "cancelar o primeiro"}:
-        return (f'O primeiro pedido, {split["first_order"]}, já foi registrado. A equipe precisa verificar o cancelamento. '
-                'Para falar com ela, escreva *atendente*.', state)
+        return ((f'O primeiro pedido, {split["first_order"]}, já foi registrado. A equipe precisa verificar o cancelamento. '
+                'Para falar com ela, escreva *atendente*.'), state)
     if re.search(r"\b(?:cancel\w*|desist\w*|atendente|humano|status)\b", value):
         return None
     if state.get("stage") == "split_retry":
@@ -173,7 +173,7 @@ async def respond(db, tenant, phone, body, state, shop, available_modes):
         name = NAME.sub("", body.strip(), count=1)
         if (not 2 <= len(name) <= 100 or not re.fullmatch(r"[^\W\d_]+(?:[ '’-][^\W\d_]+){0,7}", name)
                 or norm(name) in NOT_A_NAME or address.CONTROL.search(norm(name))):
-            return pending_question(current), current
+            return clarify(pending_question(current), current)
         split["has_recipient"] = True
         draft = without_offer(current)
         draft["customer_name"] = name
@@ -198,10 +198,10 @@ async def respond(db, tenant, phone, body, state, shop, available_modes):
             draft = address.restart_destination(state)
             draft["split_order"] = split
             return address.FIRST, draft
-        return "Esse é o endereço da segunda entrega? Pode responder sim ou não.", state
+        return clarify("Esse é o endereço da segunda entrega? Pode responder sim ou não.", state)
     if EDIT_CART.match(value) and not re.search(r"\b(?:endereco|bairro|numero|complemento|pagamento|troco|forma|pix|dinheiro|cartao)\b", value):
-        return ("Separei uma unidade para cada pedido. Para trocar essa divisão, você pode cancelar o "
-                "rascunho atual antes de escolher os itens de novo.", state)
+        return (("Separei uma unidade para cada pedido. Para trocar essa divisão, você pode cancelar o "
+                "rascunho atual antes de escolher os itens de novo."), state)
     return None
 
 

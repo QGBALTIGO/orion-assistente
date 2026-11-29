@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from app.catalog_schemas import StrictModel
 from app.delivery_inbound_media import DeliveryMedia
@@ -265,6 +265,7 @@ class DeviceEvent(StrictModel):
     call_from: str | None = Field(default=None, max_length=200)
     audio: AudioMetadata | None = None
     delivery_media: DeliveryMedia | None = None
+    delivery_text_overflow: StrictBool = False
     state: dict | str | None = None
     avatar_url: str | None = Field(default=None, max_length=2048)
     chatbot_revision: int | None = Field(default=None, strict=True, ge=1)
@@ -287,6 +288,9 @@ class DeviceEvent(StrictModel):
             raise ValueError("Evento individual exige telefone verificado")
         if self.kind == "audio" and (not self.message_id or self.audio is None):
             raise ValueError("Áudio exige identidade da mensagem")
+        if self.delivery_text_overflow and (self.kind != "text" or self.origin != "contact" or not self.message_id
+                or self.text is not None or self.delivery_media or self.selection_id):
+            raise ValueError("Texto excessivo exige somente a identidade da mensagem individual")
         if self.delivery_media is not None:
             expected = "audio" if self.delivery_media.type=="audio" and self.audio is not None else "text"
             if self.kind!=expected or not self.message_id or self.origin!="contact" or self.selection_id or self.text:

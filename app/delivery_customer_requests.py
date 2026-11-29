@@ -65,6 +65,8 @@ _COMPLAINT = re.compile(
 )
 _CANCEL = re.compile(r"\b(?:cancela|cancelar|cancele)\b")
 _SCHEDULED = re.compile(r"\bagend(?:ei|ou|ad[oa]|amento)\b")
+_CREDIT = re.compile(r"\b(?:fiad[oa]|(?:comprar|vender?|pagar|pago|pagamento|venda) a prazo|"
+                     r"pagar (?:so )?depois|pendura(?:r)? na (?:minha )?conta|anota(?:r)? na caderneta)\b")
 
 
 def words(body):
@@ -126,6 +128,15 @@ def interrupt(body, state):
             return ("A chave para pagamento é a que a loja disponibilizou para esse pedido. "
                     "Se ela não apareceu, escreva *atendente* para conferir com a loja.", state)
         return "A loja disponibiliza a chave do Pix no pedido confirmado quando há uma chave cadastrada.", state
+    if _CREDIT.search(value):
+        draft = state
+        if state.get("items") and re.search(r"\b(?:na verdade|vou (?:pagar|querer)|quero|manda|prefiro|deixa|pendura|anota)\b", value):
+            draft = invalidate_proposal(state)
+            draft.pop("payment_preference", None)
+            draft.pop("change_for_cents", None)
+            draft["stage"] = "payment"
+        return ("Pagar a prazo depende de autorização da equipe da loja. Se quiser pedir essa análise, "
+                "escreva *atendente*. Podemos seguir com uma das formas de pagamento da loja.", draft)
     if _RECEIPT.search(value) and not re.search(r"\b(?:nao|nem|nunca)(?: (?:ainda|ja|o))? (?:paguei|fiz|transferi)\b", value):
         return receipt_reply(state, body=body)
     if re.search(r"\b(?:nao|nem|nunca)(?: ainda)? (?:paguei|transferi|fiz o pix)\b", value):
@@ -167,9 +178,26 @@ _FEE = re.compile(r"\b(?:quanto|qual|como|aceita\w*|tem taxa|voces recebem)\b")
 _METHOD_KEY = {alias: key for key, choices in _PAY_ALIASES.items() for alias in choices.split("|")}
 
 
+def payment_with_detail(body, stage):
+    """Separate two explicit clauses so the normal name/address validator sees its original text."""
+    if stage not in {"name", "address"}:
+        return body, None
+    clauses = re.split(
+        r"(?:\s+e\s+|[,;. ]\s+)(?=(?:vou pagar|quero pagar|pago (?:no|em|com)|prefiro|"
+        r"meu nome|me chamo|pode me chamar|rua |avenida |travessa |alameda ))", body, flags=re.I)
+    if len(clauses) != 2:
+        return body, None
+    detail = (r"^(?:meu nome (?:e|eh)|me chamo|pode me chamar de)" if stage == "name"
+              else r"^(?:rua|r\.|avenida|av\.|travessa|alameda|estrada|rodovia)\s")
+    for idx, clause in enumerate(clauses):
+        if re.match(detail, words(clause)) and _PAY_METHOD.search(words(clauses[1-idx])):
+            return clauses[1-idx], clause
+    return body, None
+
+
 def payment_edit(body, state, allowed, parse_change):
     """Recognize an explicit amendment; checkout recalculates price and signature."""
-    if not state.get("items") or state.get("stage") in {"name", "address"}:
+    if not state.get("items"):
         return None
     value = words(body)
     if _FEE.search(value) or ("?" in body and not re.search(r"\b(?:pode (?:mudar|trocar)|troca)\b", value)):

@@ -67,10 +67,10 @@ export async function inspectDeliveryAttachment(message, input, {downloadMediaMe
     const parsed=await inspect({buffer,mediaType:mime,signal:controller.signal});
     if (!['readable','unreadable','unavailable','too_large','unsupported'].includes(parsed?.status))
       return {...metadata,status:'unreadable'};
-    const subjects=['receipt','scheduled_receipt','product','address','unknown'];
+    const subjects=['receipt','scheduled_receipt','unsettled_receipt','product','address','unknown'];
     if(parsed.status!=='readable')return {...metadata,status:parsed.status};
     const receipt={};
-    if(['receipt','scheduled_receipt'].includes(parsed.subject)){
+    if(['receipt','scheduled_receipt','unsettled_receipt'].includes(parsed.subject)){
       if(Number.isSafeInteger(parsed.amount_cents)&&parsed.amount_cents>0&&parsed.amount_cents<=99_999_999_999)receipt.amount_cents=parsed.amount_cents;
       if(typeof parsed.payment_date==='string'&&/^20[0-9]{2}-[01][0-9]-[0-3][0-9]$/.test(parsed.payment_date))receipt.payment_date=parsed.payment_date;
       if(typeof parsed.payment_time==='string'&&/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(parsed.payment_time))receipt.payment_time=parsed.payment_time;

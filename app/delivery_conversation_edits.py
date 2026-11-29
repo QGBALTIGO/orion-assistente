@@ -39,7 +39,15 @@ KEEP_CANCEL = re.compile(
     r"\b(?:(?:nao|n) (?:(?:e |era |foi )?(?:pra|para) |(?:mandei|pedi|falei)(?: (?:pra|para))? |vou |quero |precisa |preciso |e para )?(?:cancel\w*|tir\w*|remov\w*|exclu\w*)|cancela(?:r)? o cancelamento|desist[oi] (?:de cancelar|do cancelamento))\b"
 )
 CANCEL = re.compile(r"\b(?:cancel(?:a(?:r)?|e)|desistir d[oae]|desisto d[oae])\b")
-DRAFT_KEYS = ("items", "choices", "quantity_for", "partial_items", "stage", "cart_edit")
+DRAFT_KEYS = (
+    "items",
+    "choices",
+    "quantity_for",
+    "partial_items",
+    "stage",
+    "cart_edit",
+    "repeat_offer",
+)
 PROPOSAL_KEYS = {
     "proposal",
     "summary",
@@ -48,6 +56,9 @@ PROPOSAL_KEYS = {
     "quantity_for",
     "choices",
     "partial_items",
+    "repeat_offer",
+    "repeat_reference",
+    "catalog_remaining",
 }
 LABELS = {
     "confirmed": "recebido, aguardando atendimento",
@@ -67,7 +78,7 @@ def simplify(body):
 
 def without_offer(state):
     result = {key: val for key, val in state.items() if key not in PROPOSAL_KEYS}
-    if result.get("stage") == "confirm":
+    if result.get("stage") in {"confirm", "catalog_changed"}:
         result.pop("stage")
     return result
 
@@ -154,7 +165,7 @@ def edit_items(body, items, state, *, combined=True):
         if not command(rest):
             return Edit(question="Certo, mantive o seu pedido como estava.")
         value = rest
-    if combined:
+    if combined and command(value):
         operations = re.split(
             rf"(?:\s+(?:e|mas)\s+|[,;]\s*(?:(?:e|mas)\s+)?)(?=(?:{REMOVE}|{ADD}|{SET}|{SWAP}|{KEEP})\b)",
             value,
@@ -311,6 +322,26 @@ def cleared(state):
     return {k: state[k] for k in ("last_order", "order_case") if k in state}
 
 
+def catalog_changed(state, indexed, now):
+    from app import delivery_whatsapp as wa
+
+    remaining = [
+        line
+        for line in state["items"]
+        if line["variant_id"] in indexed
+        and wa.in_stock(indexed[line["variant_id"]], now, line["quantity"])
+    ]
+    updated = {
+        **without_offer(state),
+        "stage": "catalog_changed",
+        "catalog_remaining": remaining,
+    }
+    message = "O catálogo mudou e nem todos os itens do carrinho estão disponíveis como você pediu. "
+    if remaining:
+        return message + wa.partial_question(remaining, indexed), updated
+    return message + "Quais produtos você quer escolher para este carrinho?", updated
+
+
 def quote_issue(error, state, shop):
     """Keep a correctable draft, invalidate its unsigned or stale proposal."""
     updated = without_offer(state)
@@ -337,7 +368,9 @@ def quote_issue(error, state, shop):
     )
 
 
-async def own_orders(db, tenant, phone, now, *, code=None, period=None):
+async def own_orders(
+    db, tenant, phone, now, *, code=None, period=None, with_items=False
+):
     """Only consult incoming-contact WhatsApp orders. Show a bounded shortlist."""
     predicates = []
     params = {"tenant": tenant, "phone": phone, "since": now - timedelta(days=30)}
@@ -347,14 +380,25 @@ async def own_orders(db, tenant, phone, now, *, code=None, period=None):
     if code:
         predicates.append("left(o.id::text, 8) = :code")
         params["code"] = code.lower()
-    sql = """SELECT o.id, o.status, o.created_at FROM commercial_orders o
+    fields = "o.id, o.status, o.created_at"
+    if with_items:
+        predicates.append("o.status IN ('confirmed','dispatched','fulfilled')")
+        fields += """, (SELECT jsonb_agg(jsonb_build_object('variant_id',i.variant_id,'quantity',i.quantity)
+                    ORDER BY i.item_order) FROM commercial_quote_items i
+                    WHERE (i.tenant_id,i.quote_id)=(o.tenant_id,o.quote_id)) AS items"""
+    sql = (
+        "SELECT "
+        + fields
+        + """ FROM commercial_orders o
         JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id)
         JOIN delivery_order_details d ON (d.tenant_id,d.order_id)=(o.tenant_id,o.id)
         WHERE o.tenant_id=:tenant AND q.contact_e164=:phone AND o.origin='delivery'
         AND d.intake_channel='whatsapp' AND o.created_at>=:since"""
+    )
     if predicates:
         sql += " AND " + " AND ".join(predicates)
-    sql += " ORDER BY o.created_at DESC, o.id DESC LIMIT 5"
+    sql += " ORDER BY o.created_at DESC, o.id DESC LIMIT :limit"
+    params["limit"] = 6 if with_items else 5
     return (await db.execute(text(sql), params)).mappings().all()
 
 
@@ -436,7 +480,7 @@ async def handle(db, tenant, phone, body, state, shop, items, now):
         or STATUS.match(value)
         or (cancellation or cmd)
         and HISTORICAL.search(value)
-        or cancellation
+        or (cancellation or cmd)
         and CODE.search(value)
         or not draft
         and (cancellation or state.get("last_order") and cmd)
@@ -477,7 +521,33 @@ async def handle(db, tenant, phone, body, state, shop, items, now):
             "cancela esse pedido",
         }
     ):
-        return "Cancelei o resumo deste carrinho.", cleared(state)
+        message = (
+            "Cancelei o resumo deste carrinho."
+            if state.get("summary")
+            else "Cancelei este carrinho. Nenhum novo pedido foi registrado."
+        )
+        return message, cleared(state)
+    if state.get("stage") == "catalog_changed":
+        indexed = {str(row["variant_id"]): row for row in items}
+        remaining = state.get("catalog_remaining")
+        if value in {"nao", "n", "quero outro", "quero outros"}:
+            return (
+                "Mantive o carrinho em aberto. Quais produtos você quer pedir agora?",
+                {**state, "catalog_remaining": []},
+            )
+        if remaining and wa.affirmative(body):
+            if not shop or not wa.available_lines(remaining, indexed, now):
+                return catalog_changed(state, indexed, now)
+            from app.delivery_storefront import is_open
+
+            if not is_open(shop, now):
+                return (
+                    "A loja está fora do horário. Podemos retomar seu carrinho quando abrir.",
+                    state,
+                )
+            updated = without_offer(state)
+            updated["items"] = remaining
+            return await wa.next_step(db, tenant, shop, items, updated, phone)
     # Defer channel restrictions unless the person is explicitly correcting
     # or removing a selection. Never add a restricted item through cart edits.
     if wa.channel_catalog.restricted(body):
