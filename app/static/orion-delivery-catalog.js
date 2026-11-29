@@ -94,6 +94,7 @@
         control('Editar','delivery-edit','os-outline os-small','edit',id)+
         control('Estoque','delivery-adjust','os-outline os-small','box',id)+
         '<details class="od-product-more"><summary aria-label="Mais ações de '+esc(item.name)+'">'+icon('more')+'<span>Mais</span></summary><div class="od-product-more-content">'+
+        (ui.fiscalEnabled?.()?button('Dados fiscais','delivery-fiscal-variant','os-ghost os-small','fileCheck','data-variant="'+esc(id)+'"'):'')+
         (item.product_active?control('Nova variação','delivery-variant','os-ghost os-small','plus',id):'')+
         control(item.product_active?'Excluir do catálogo':'Reativar produto','delivery-archive','os-ghost os-small od-product-archive',item.product_active?'trash':'check',id)+
         '</div></details></div>':'';

@@ -1,0 +1,208 @@
+/* Fiscal workspace. Reuses the Delivery shell, dialogs, forms and report tables. */
+(function () {
+  'use strict';
+  const models = {'55':'NF-e', '65':'NFC-e', '57':'CT-e', '58':'MDF-e'};
+  const tabs = [['drafts','Documentos'], ['incoming','Recebidos'], ['config','Configurações']];
+  const periods = [['today','Hoje'],['7','7 dias'],['30','30 dias'],['all','Sempre']];
+
+  async function fileValue(input, limit) {
+    const file = input.files[0];
+    if (!file || file.size < 1 || file.size > limit) throw Error('Confira o arquivo e o tamanho permitido.');
+    return new Promise((resolve,reject)=>{
+      const reader = new FileReader();
+      reader.onerror = ()=>reject(Error('Não foi possível ler o arquivo.'));
+      reader.onload = ()=>resolve(String(reader.result).split(',')[1]);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function mount({host,filters,call,allowed,ui,openEditor,openDetails,basePath,orderId,variant}) {
+    if (!host || !allowed()) return;
+    const {esc,icon,field,selectField,checkField,money,fmtDate,empty,title,loading} = ui;
+    const api = (path='',method='GET',data)=>call('/fiscal'+path,method,data);
+    const selected = filters.tab ?? 'drafts';
+    filters.tab = tabs.some(([key])=>key===selected) ? selected : 'drafts';
+    filters.period ??= '30';
+    filters.offset ??= 0;
+    let setup, overview, pending=0;
+    const current = ()=>host.isConnected && allowed();
+    const action = (id,label,style='os-outline',symbol='',attrs='')=>
+      '<button type="button" class="os-button '+style+'" data-fiscal="'+id+'" '+attrs+'>'+
+      (symbol?icon(symbol):'')+esc(label)+'</button>';
+    const pair = (label,value)=>'<div class="os-field"><strong>'+esc(label)+'</strong><span>'+esc(value??'—')+'</span></div>';
+    const info = text=>'<p class="os-help">'+esc(text)+'</p>';
+    const card = (heading,body)=>'<section class="os-card"><h2>'+esc(heading)+'</h2>'+body+'</section>';
+    const formGrid = content=>'<div class="os-form-grid">'+content+'</div>';
+    const activeModels = ()=>Object.entries(models).filter(([key])=>setup.settings.models.includes(key));
+    const formData = form=>Object.fromEntries(new FormData(form));
+    function metric(label,value,symbol,tone){
+      return '<article class="os-card os-delivery-dashboard-metric" data-density="compact" data-tone="'+tone+'"><div class="os-delivery-dashboard-metric-label"><span class="os-square-icon">'+
+        icon(symbol)+'</span><span>'+esc(label)+'</span></div><strong>'+esc(value)+'</strong></article>';
+    }
+    const periodBar = ()=>'<div class="odd-period-quick" role="group" aria-label="Período fiscal">'+periods.map(([key,label])=>
+      '<button type="button" data-fiscal="period" data-id="'+key+'" aria-pressed="'+(filters.period===key)+'">'+label+'</button>').join('')+'</div>';
+    function documentList(){
+      const incoming=filters.tab==='incoming',items=incoming?overview.received:overview.drafts;
+      const count=incoming?overview.received_count:overview.draft_count;
+      const buttons=incoming&&setup.configured?'<div class="os-actions">'+action('import','Importar XML','','upload')+
+        (overview.received_count?action('export','Exportar XMLs','os-outline','download'):'')+'</div>':'';
+      const table=items.length?'<div class="os-table-scroll od-report-table-scroll"><table class="os-table od-report-table"><thead><tr>'+
+        ['Documento',incoming?'Fornecedor':'Pedido','Valor','Situação',''].map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+
+        items.map(row=>'<tr><td data-label="Documento">'+esc(models[row.model])+'</td><td data-label="'+(incoming?'Fornecedor':'Pedido')+'">'+
+          esc(incoming?row.supplier:String(row.order_id).slice(0,8))+'</td><td data-label="Valor">'+money(row.total_cents)+'</td><td data-label="Situação">'+
+          (incoming?'Conferência pendente':'Rascunho')+'</td><td>'+action('detail','Ver detalhes','os-outline os-small','fileCheck','data-id="'+esc(row.id)+'"')+
+          '</td></tr>').join('')+'</tbody></table></div>':
+        empty('fileCheck',incoming?'Nenhum XML recebido':'Nenhum rascunho no período',
+          incoming?'Importe a NF-e enviada pelo fornecedor.':'Prepare o documento nos detalhes de um pedido.');
+      const pager=count>25?'<div class="os-actions">'+action('previous','Anterior','os-outline os-small','',filters.offset?'':'disabled')+
+        action('next','Próxima','os-outline os-small','',filters.offset+25<count?'':'disabled')+'</div>':'';
+      return '<section class="os-card">'+periodBar()+'</section><div class="os-delivery-dashboard-metrics">'+
+        metric('Rascunhos',overview.draft_count,'fileCheck','primary')+metric('XMLs recebidos',overview.received_count,'download','revenue')+
+        '</div><section class="os-card"><div class="os-title-row"><h2>'+(incoming?'Notas de fornecedores':'Documentos de venda')+
+        '</h2>'+buttons+'</div>'+table+pager+'</section>';
+    }
+    function configuration(){
+      const s=setup.settings, cert=setup.certificate;
+      let content=card('Estabelecimento',(setup.configured?'<p><strong>'+esc(s.legal_name)+'</strong><br>'+esc(s.cnpj)+'</p>':'')+
+        action('company',setup.configured?'Editar cadastro':'Configurar estabelecimento','','building'));
+      if(!setup.configured)return content;
+      content+=card('Documentos e credenciamento','<p>'+esc(activeModels().map(([,label])=>label).join(' · ')||'Selecione os modelos aplicáveis.')+'</p>'+
+        action('models','Selecionar modelos','os-outline','fileCheck')+' <a href="https://www.sefaz.ms.gov.br/documentos-fiscais-eletronicos/" target="_blank" rel="noopener noreferrer">Consultar a SEFAZ MS</a>');
+      content+=card('Certificado A1',cert?'<p>Válido até '+esc(fmtDate(String(cert.expires_at).slice(0,10)))+'</p>':
+        info(setup.vault_ready?'Nenhum certificado cadastrado.':'O cofre de certificados aguarda configuração da Orion.') );
+      if(setup.vault_ready || cert)content+='<div class="os-actions">'+(setup.vault_ready?action('certificate',cert?'Substituir A1':'Cadastrar A1','os-outline','shield'):'')+
+        (cert?action('removeCert','Remover acesso','os-outline','shield'):'')+'</div>';
+      content+=card('Séries',setup.series.map(row=>'<p>'+esc(models[row.model]+' · '+(row.environment==='2'?'Homologação':'Produção')+
+        ' · Série '+row.series+' · Próximo '+row.next_number)+'</p>').join('')+(activeModels().length?action('series','Cadastrar série','os-outline','list'):info('Selecione um modelo para configurar a série.')));
+      content+=card('Perfis de produtos',setup.profiles.map(p=>'<p>'+esc(p.name+' · NCM '+p.data.ncm)+'</p>').join('')+
+        action('profile','Novo perfil','os-outline','box'));
+      return content+card('Homologação',info('A emissão está bloqueada. A Orion ainda precisa validar a transmissão e os eventos de cada modelo na SEFAZ MS.'));
+    }
+    function paint(){
+      host.innerHTML=title('Fiscal','')+'<div class="os-delivery-dashboard" data-fiscal-workspace>'+
+        '<div class="os-pill-tabs od-tab-strip" aria-label="Área fiscal">'+tabs.map(([id,label])=>
+        '<button type="button" class="os-pill-tab" data-fiscal="tab" data-id="'+id+'" aria-pressed="'+(filters.tab===id)+'" aria-selected="'+(filters.tab===id)+'">'+label+'</button>').join('')+
+        '</div>'+(filters.tab==='config'?configuration():documentList())+'</div>';
+    }
+    async function load(){
+      const seq=++pending;
+      try{
+        const [a,b]=await Promise.all([api('/setup'),api('?period='+filters.period+'&offset='+filters.offset)]);
+        if(!current()||seq!==pending)return;
+        setup=a;overview=b;paint();
+      }catch(error){
+        if(current()&&seq===pending)host.innerHTML=title('Fiscal','')+'<div class="os-notice os-error" role="alert"><p>'+
+          esc(error.message||'Não foi possível carregar a área fiscal.')+'</p>'+action('retry','Tentar novamente','os-outline','refresh')+'</div>';
+      }
+    }
+    function configEditor(selection){
+      const s=setup.settings;
+      const personal=[['Razão social','legal_name',160],['Nome fantasia','trade_name',160],['Inscrição Estadual','ie',20],
+        ['Inscrição Municipal','im',20],['CNAE','cnae',7],['CEP','cep',8],['Município','city',80],['Código IBGE','ibge',7],
+        ['Logradouro','street',160],['Número','number',20],['Bairro','neighborhood',80],['Complemento','complement',100],
+        ['Telefone','phone',22],['E-mail','email',180]];
+      const companyFields=field('CNPJ','cnpj','text',s.cnpj,'required maxlength="18" '+(setup.configured?'readonly':''))+
+        personal.map(([label,key,max])=>field(label,key,key==='email'?'email':'text',s[key]??'','maxlength="'+max+'" '+(key==='legal_name'?'required':''))).join('')+
+        selectField('UF','uf',[['MS','Mato Grosso do Sul']],s.uf)+selectField('Regime tributário (CRT)','crt',
+          [['','Selecionar'],['1','Simples Nacional'],['2','Simples Nacional com excesso de sublimite'],['3','Regime normal'],['4','MEI']],s.crt);
+      const transport=checkField('Presta transporte para terceiros','third_party_transport',s.third_party_transport);
+      const choices=Object.entries(models).map(([key,value])=>checkField(value,'model_'+key,s.models.includes(key))).join('');
+      openEditor(selection?'Documentos habilitados':'Estabelecimento fiscal',formGrid(selection?transport+choices:companyFields),async form=>{
+        const fields=formData(form);
+        const next={...s};
+        if(selection){
+          next.third_party_transport=form.elements.third_party_transport.checked;
+          next.models=Object.keys(models).filter(key=>form.elements['model_'+key].checked);
+        }else Object.assign(next,fields);
+        await api('/setup','PUT',next);
+      },'Configuração fiscal salva.');
+    }
+    async function show(id){
+      const incoming=filters.tab==='incoming',row=await api('/'+(incoming?'incoming':'drafts')+'/'+encodeURIComponent(id));
+      if(!current())return;
+      const items=incoming?row.details.items:row.snapshot.items;
+      const heading=incoming?'NF-e recebida':'Rascunho de '+models[row.model];
+      const body=incoming?pair('Fornecedor',row.details.supplier)+pair('Emitente',row.issuer)+pair('Destinatário',row.recipient)+
+        pair('Chave de acesso',row.access_key)+pair('Protocolo informado',row.reported_protocol)+
+        pair('Consulta à SEFAZ','Pendente')+pair('Ambiente',row.environment==='1'?'Produção':'Homologação'):
+        pair('Pedido',row.order_id)+pair('Origem',row.snapshot.sales_channel)+pair('Total',money(row.total_cents));
+      openDetails(heading,formGrid(body)+'<ul class="os-delivery-order-items">'+items.map(i=>'<li>'+esc(incoming?
+        i.qCom+' '+i.uCom+' · '+i.xProd:i.quantity+' × '+i.product_name)+' '+(!incoming&&!i.fiscal_profile?' · Perfil fiscal pendente':'')+'</li>').join('')+
+        '</ul>'+(incoming?'<a class="os-button os-outline" download href="'+esc(basePath+'/incoming/'+id+'/xml')+'">'+icon('download')+'Baixar XML original</a>':''));
+    }
+    function editCertificate(remove){
+      const fields=field('Senha da conta Orion','password','password','','autocomplete="current-password" required')+
+        (remove?'':field('Arquivo A1','file','file','','accept=".pfx,.p12" required')+
+          field('Senha do certificado','passphrase','password','','autocomplete="off" required'));
+      openEditor(remove?'Remover acesso ao A1':'Certificado A1',formGrid(fields),async form=>{
+        const data={action:remove?'remove':'replace',password:form.elements.password.value};
+        if(!remove){data.pfx=await fileValue(form.elements.file,65536);data.passphrase=form.elements.passphrase.value;}
+        await api('/certificate/manage','POST',data);
+      },remove?'Acesso ao certificado removido.':'Certificado salvo.');
+    }
+    function series(){
+      openEditor('Cadastrar série',formGrid(selectField('Modelo','model',activeModels())+
+        selectField('Ambiente','environment',[['2','Homologação'],['1','Produção']],'2')+
+        field('Série','series','number','','min="0" max="999" required')+
+        field('Próximo número','next_number','number','','min="1" max="999999999" required'))+
+        info('Na migração de emissor, confira o próximo número com a contabilidade.'),async form=>{
+          const data=formData(form);data.series=Number(data.series);data.next_number=Number(data.next_number);
+          await api('/series','POST',data);
+        },'Série cadastrada.');
+    }
+    function createProfile(){
+      const fields=[['Perfil','name',100],['NCM','ncm',8],['CEST','cest',7],['GTIN','gtin',14],
+        ['Código ANP','anp',9],['Origem da mercadoria (0 a 8)','origin',1],['Unidade comercial','unit',6],['Unidade tributável','tax_unit',6]];
+      openEditor('Perfil de produto',formGrid(fields.map(([label,key,max])=>field(label,key,'text','','maxlength="'+max+'" '+
+        (['name','ncm','origin','unit','tax_unit'].includes(key)?'required':''))).join('')),async form=>{
+          await api('/profiles','POST',formData(form));
+        },'Perfil fiscal cadastrado.');
+    }
+    async function handle(event){
+      const control=event.target.closest('[data-fiscal]');
+      if(!control||!host.contains(control)||!current())return;
+      const id=control.dataset.id,op=control.dataset.fiscal;
+      if(op==='retry')return load();
+      if(!setup)return;
+      if(op==='tab'){filters.tab=id;filters.offset=0;return load();}
+      if(op==='period'){filters.period=id;filters.offset=0;return load();}
+      if(op==='previous'||op==='next'){filters.offset=Math.max(0,filters.offset+(op==='next'?25:-25));return load();}
+      if(op==='company'||op==='models')return configEditor(op==='models');
+      if(op==='series')return series();
+      if(op==='profile')return createProfile();
+      if(op==='certificate'||op==='removeCert')return editCertificate(op==='removeCert');
+      if(op==='detail')return show(id);
+      if(op==='import')return openEditor('Importar NF-e',field('XML do fornecedor','xmlfile','file','','accept=".xml,application/xml,text/xml" required')+
+        info('Até 512 KiB. O arquivo ficará disponível para conferência.'),async form=>{
+          await api('/incoming','POST',{xml:await fileValue(form.elements.xmlfile,524288)});
+        },'XML recebido para conferência.');
+      if(op==='export')return openEditor('Exportar XMLs recebidos',formGrid(field('De','start','date',ui.dateKey(),'required')+
+        field('Até','end','date',ui.dateKey(),'required')),async form=>{
+          const f=formData(form), days=(Date.parse(f.end)-Date.parse(f.start))/86400000;
+          if(!Number.isFinite(days)||days<0||days>30)throw Error('Selecione até 31 dias.');
+          const url=basePath+'/accounting/received.zip?'+new URLSearchParams(f);
+          const response=await fetch(url,{credentials:'same-origin'});
+          if(!response.ok){const msg=await response.json().catch(()=>({}));throw Error(msg.detail||'Falha na exportação.');}
+          const obj=URL.createObjectURL(await response.blob()),link=document.createElement('a');
+          link.href=obj;link.download='recebidos-'+f.start+'-'+f.end+'.zip';link.click();setTimeout(()=>URL.revokeObjectURL(obj),30000);
+        },'Arquivo contábil preparado.',{label:'Exportar'});
+    }
+    host.onclick=event=>{void handle(event).catch(error=>{if(current())openDetails('Fiscal','<p role="alert">'+esc(error.message)+'</p>');});};
+    host.innerHTML=title('Fiscal','')+loading('Carregando documentos fiscais…');
+    await load();
+    if(!current()||!setup)return;
+    if(orderId || variant){
+      if(!setup.configured){filters.tab='config';paint();return configEditor(false);}
+      if(variant){
+        if(!setup.profiles.length){filters.tab='config';paint();return createProfile();}
+        return openEditor('Dados fiscais do produto',selectField('Perfil tributário','profile_id',setup.profiles.map(p=>[p.id,p.name])),
+          async form=>{await api('/variants/'+encodeURIComponent(variant),'PUT',formData(form));},'Produto vinculado ao perfil fiscal.');
+      }
+      const options=activeModels().filter(([key])=>['55','65'].includes(key));
+      if(!options.length){filters.tab='config';paint();return configEditor(true);}
+      openEditor('Preparar documento fiscal',selectField('Modelo para a operação','model',options)+info('O rascunho preserva os itens e os valores deste pedido.'),
+        async form=>{await api('/orders/'+encodeURIComponent(orderId)+'/draft','POST',formData(form));},'Rascunho fiscal preparado.',{label:'Preparar rascunho'});
+    }
+  }
+  window.OrionFiscal=Object.freeze({mount});
+})();

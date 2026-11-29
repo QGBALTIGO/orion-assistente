@@ -1,0 +1,161 @@
+import asyncio
+from base64 import b64encode
+from datetime import date
+from io import BytesIO
+from zipfile import ZipFile
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.catalog_api import Actor, authenticate
+from app.database import tenant_transaction
+from app.delivery_api import router as delivery_router
+from app.fiscal.api import router
+from fiscal_fixtures import BUYER, certificate, incoming
+from test_delivery_catalog_postgres import business, complete_delivery_setup, new_product
+from test_delivery_orders_postgres import order_payload, stock, receipts
+
+pytestmark = pytest.mark.integration
+
+
+def http_for(actor):
+    app = FastAPI()
+    app.include_router(delivery_router)
+    app.include_router(router)
+    app.dependency_overrides[authenticate] = lambda: actor
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://orion.test")
+
+
+@pytest_asyncio.fixture
+async def fiscal(onboarding_db, monkeypatch):
+    ctx = onboarding_db
+    tenant, actor = await business(ctx, monkeypatch)
+    await complete_delivery_setup(ctx, tenant)
+    base = f"/api/v1/tenants/{tenant}/delivery"
+    async with http_for(actor) as http:
+        assert (await http.get(base + "/fiscal")).status_code == 404
+        monkeypatch.setenv("ORION_FISCAL_WORKSPACE_ENABLED", "1")
+        try:
+            yield ctx, tenant, http, base
+        finally:
+            async with ctx.migration.begin() as db:
+                for table in (
+                    "fiscal_audit",
+                    "fiscal_inbox",
+                    "fiscal_drafts",
+                    "fiscal_variants",
+                    "fiscal_profiles",
+                    "fiscal_series",
+                    "fiscal_certificates",
+                    "fiscal_establishments",
+                ):
+                    await db.execute(text(f"DELETE FROM {table} WHERE tenant_id=:t"), {"t": tenant})
+
+
+def company():
+    return {
+        "revision": 0,
+        "cnpj": BUYER,
+        "legal_name": "Orion Empresa Sintética",
+        "uf": "MS",
+        "models": ["55", "65"],
+    }
+
+
+async def test_setup_draft_stock_payments_and_isolation(fiscal):
+    ctx, tenant, http, root = fiscal
+    path = root + "/fiscal"
+    assert (await http.get(path + "/setup")).json()["configured"] is False
+    versions = await asyncio.gather(*(http.put(path + "/setup", json=company()) for _ in range(2)))
+    assert sorted(r.status_code for r in versions) == [200, 409], [r.text for r in versions]
+    setup = (await http.get(path + "/setup")).json()
+    assert not setup["production_enabled"] and not setup["official_homologation"]
+    assert (
+        await http.put(path + "/setup", json={**company(), "revision": 1, "models": ["57"]})
+    ).status_code == 422
+    series = {"model": "55", "environment": "2", "series": 1, "next_number": 100}
+    assert (await http.post(path + "/series", json=series)).status_code == 201
+    assert (await http.post(path + "/series", json={**series, "next_number": 1})).status_code == 409
+    assert (await http.post(path + "/series", json={**series, "environment": "1"})).status_code == 201
+    item = (await http.post(root + "/catalog", json=new_product())).json()
+    profile = (
+        await http.post(
+            path + "/profiles",
+            json={
+                "name": "Água de teste",
+                "ncm": "00000000",
+                "origin": "0",
+                "unit": "UN",
+                "tax_unit": "UN",
+            },
+        )
+    ).json()
+    assert (
+        await http.put(path + "/variants/" + item["variant_id"], json={"profile_id": profile["id"]})
+    ).status_code == 200
+    payload = await order_payload(http, root, item["variant_id"], 1, mode="counter")
+    created = await http.post(root + "/orders", json=payload)
+    assert created.status_code == 201, created.text
+    order = created.json()
+    before = await stock(http, root), await receipts(ctx, tenant)
+    draft_path = path + "/orders/" + order["id"] + "/draft"
+    drafts = await asyncio.gather(*(http.post(draft_path, json={"model": "55"}) for _ in range(8)))
+    assert {r.status_code for r in drafts} == {200}, [r.text for r in drafts]
+    assert len({r.json()["id"] for r in drafts}) == 1
+    assert (await http.post(draft_path, json={"model": "65"})).status_code == 409
+    one = (await http.get(path + "/drafts/" + drafts[0].json()["id"])).json()
+    assert one["snapshot"]["items"][0]["fiscal_profile"]["id"] == profile["id"]
+    assert (await stock(http, root), await receipts(ctx, tenant)) == before
+    assert (await http.get(path + "?period=all")).json()["draft_count"] == 1
+    async with http_for(Actor("member", account_id=ctx.other)) as outsider:
+        assert (await outsider.get(path + "/setup")).status_code == 403
+        assert (await outsider.post(draft_path, json={"model": "55"})).status_code == 403
+    async with ctx.runtime() as db:
+        async with tenant_transaction(db, ctx.b):
+            assert (await db.execute(text("SELECT count(*) FROM fiscal_drafts"))).scalar_one() == 0
+        with pytest.raises(DBAPIError):
+            async with tenant_transaction(db, tenant):
+                await db.execute(
+                    text("UPDATE fiscal_drafts SET total_cents=0 WHERE tenant_id=:t"), {"t": tenant}
+                )
+
+
+async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):
+    ctx, tenant, http, root = fiscal
+    path = root + "/fiscal"
+    assert (await http.put(path + "/setup", json=company())).status_code == 200
+    key, cert, _, _ = certificate()
+    raw = incoming(key, cert)
+    body = {"xml": b64encode(raw).decode()}
+    replies = await asyncio.gather(*(http.post(path + "/incoming", json=body) for _ in range(5)))
+    assert {r.status_code for r in replies} == {200}, [r.text for r in replies]
+    assert len({r.json()["id"] for r in replies}) == 1
+    identity = replies[0].json()["id"]
+    assert (await http.get(path + "/incoming/" + identity + "/xml")).content == raw
+    assert (
+        await http.post(path + "/incoming", json={"xml": b64encode(raw + b"\n").decode()})
+    ).status_code == 409
+    assert (await http.get(path + "/incoming/" + identity)).json()["details"][
+        "verification"
+    ] == "unconfirmed"
+    assert await receipts(ctx, tenant) == []
+    async with ctx.runtime() as db:
+        async with tenant_transaction(db, tenant):
+            assert (await db.execute(text("SELECT count(*) FROM delivery_purchases"))).scalar_one() == 0
+        async with tenant_transaction(db, ctx.b):
+            assert (await db.execute(text("SELECT count(*) FROM fiscal_inbox"))).scalar_one() == 0
+    today = (await http.get(path + "/incoming/" + identity)).json()["received_at"].split("T")[0]
+    from datetime import timedelta
+
+    start = date.fromisoformat(today) - timedelta(days=1)
+    zipped = await http.get(path + f"/accounting/received.zip?start={start}&end={today}")
+    assert zipped.status_code == 200, zipped.text[:100] if zipped.status_code != 200 else ""
+    with ZipFile(BytesIO(zipped.content)) as z:
+        assert z.read(z.namelist()[0]) == raw
+    async with http_for(Actor("member", account_id=ctx.other)) as outsider:
+        assert (await outsider.get(path + "/incoming/" + identity + "/xml")).status_code == 403
+    assert (await http.post(path + "/incoming", content=b" " * 700000)).status_code == 413
