@@ -55,7 +55,7 @@ async def test_owner_business_identity_updates_legacy_name_and_phone_atomically(
 async def test_password_change_requires_current_secret_and_revokes_previous_sessions(onboarding_db,monkeypatch):
     ctx=onboarding_db
     old="Old#SyntheticSecret123"
-    new="New#SyntheticSecret456"
+    new="Nova#SenhaSintética456"
     async with ctx.migration.begin() as db:
         await db.execute(text("UPDATE panel_accounts SET password_hash=:hash WHERE id=:id"),
                          {"id":ctx.actor.account_id,"hash":account_auth._hasher.hash(old)})
@@ -94,3 +94,17 @@ async def test_password_change_requires_current_secret_and_revokes_previous_sess
         f"onboarding-{ctx.actor.account_id}@example.test",new)
     assert not await account_auth.authenticate_account(
         f"onboarding-{ctx.actor.account_id}@example.test",old)
+
+    # A second request authenticated against the previous password generation
+    # cannot rotate credentials even when it presents the newly known password.
+    with pytest.raises(HTTPException) as stale_session:
+        await account_auth.change_own_password(
+            account_auth.ChangeOwnPassword(current_password=new,new_password="Outra#Senha789",confirm_password="Outra#Senha789"),
+            request,claims)
+    assert stale_session.value.status_code==401
+    current={**claims,"auth_version":before+1}
+    with pytest.raises(HTTPException) as unchanged:
+        await account_auth.change_own_password(
+            account_auth.ChangeOwnPassword(current_password=new,new_password=new,confirm_password=new),request,current)
+    assert unchanged.value.status_code==422
+    assert await account_auth.authenticate_account(f"onboarding-{ctx.actor.account_id}@example.test",new)

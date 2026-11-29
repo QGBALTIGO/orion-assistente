@@ -43,6 +43,14 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
             grant=await admin.put(base+"/logistics/couriers/"+courier.json()["id"]+"/portal",json={"email":claims["email"],"expected_revision":0})
             assert grant.status_code==200,grant.text
             assert (await driver.put(root+"/shift",json={"state":"available"})).status_code==200
+        # Profile only exposes verified driver's display name and company contact.
+        profile=(await d1.get(root+"/profile")).json()
+        assert profile["name"]==c1["email"] and profile["company_name"]
+        assert set(profile)=={"name","company_name","company_phone"}
+        assert (await d2.get(root+"/profile")).json()["name"]==c2["email"]
+        async with driver_client({**c1,"email_verified":False}) as denied:
+            assert (await denied.get(root+"/profile")).status_code==403
+        assert (await d1.get(f"/api/v1/entregador/{ctx.b}/profile")).status_code in (403,404)
         # Both couriers publish simultaneously without cross-account key reuse.
         k1,k2=await asyncio.gather(d1.post(root+"/location"),d2.post(root+"/location"))
         assert k1.status_code==k2.status_code==200

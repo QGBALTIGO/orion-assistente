@@ -425,7 +425,7 @@ async def change_own_password(payload: ChangeOwnPassword, request: Request,
         raise HTTPException(403, "Esta conta não utiliza senha pessoal")
     if payload.new_password != payload.confirm_password:
         raise HTTPException(422, "As novas senhas não coincidem")
-    if hmac.compare_digest(payload.current_password, payload.new_password):
+    if hmac.compare_digest(payload.current_password.encode('utf-8'), payload.new_password.encode('utf-8')):
         raise HTTPException(422, "Escolha uma senha diferente da atual")
     await _throttle(request, "change-password", str(data["account_id"]), count=5, window=900)
     async with _storage()() as session:
@@ -438,6 +438,8 @@ async def change_own_password(payload: ChangeOwnPassword, request: Request,
             """), {"id": UUID(str(data["account_id"]))})).mappings().first()
             if not row or row["registration_pending"]:
                 raise HTTPException(403, "Conta indisponível para alteração de senha")
+            if row["auth_version"] != data.get("auth_version"):
+                raise HTTPException(401, "Sua sessão expirou. Entre novamente")
             try:
                 valid = _hasher.verify(row["password_hash"], payload.current_password)
             except (argon2_errors.VerificationError, argon2_errors.InvalidHashError):

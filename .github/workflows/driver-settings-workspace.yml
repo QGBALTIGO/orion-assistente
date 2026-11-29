@@ -1,0 +1,103 @@
+name: Orion - Configurações do entregador
+on:
+  push:
+    branches: [codex/driver-settings-workspace-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: synthetic-test-pg
+          POSTGRES_DB: orion_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 4s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+    env:
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:synthetic-runtime@127.0.0.1:5432/orion_test
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:synthetic-migrator@127.0.0.1:5432/orion_test
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_test
+      REDIS_URL: redis://127.0.0.1:6379/15
+      REQUIRE_POSTGRES_TESTS: '1'
+      ORION_INTAKE_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      ORION_REQUIRE_INTAKE_REDIS_TEST: '1'
+      SETTINGS_REVISION: ${{ github.sha }}
+      SETTINGS_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:driver-settings-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Construir imagem exata preservando a producao
+        run: python scripts/package_driver_settings_workspace.py
+      - name: Banco isolado e migracoes
+        run: |
+          set -euo pipefail
+          python -m pip install -c requirements.lock '.[test]' -r tests/e2e/requirements.txt
+          PGPASSWORD=synthetic-test-pg psql -h 127.0.0.1 -U postgres -d orion_test -v ON_ERROR_STOP=1 -v db_name=orion_test -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
+          alembic upgrade head
+          alembic -n fiscal upgrade head
+          alembic -n fleet upgrade head
+      - name: Perfil autorizado, senha, sessões e regressões em PostgreSQL
+        run: python -m pytest -q -ra tests/integration/test_delivery_logistics_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py tests/integration/test_delivery_storefront_postgres.py tests/integration/test_account_self_service.py tests/integration/test_panel_session_pool_redis.py tests/integration/test_driver_settings_security.py
+      - name: Regressao de interface
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-delivery-driver.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-*.test.mjs ui-tests/orion-suite.test.mjs ui-tests/orion-finance-mobile.test.mjs ui-tests/member-account-settings.test.mjs
+      - name: Chromium e WebKit - configurações, senha, GPS e preferências
+        run: |
+          set -euo pipefail
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q -ra tests/e2e/test_driver_dashboard_parity.py tests/e2e/test_delivery_fleet.py tests/e2e/test_driver_order_discovery.py tests/e2e/test_driver_route_workspace.py tests/e2e/test_driver_cash_workspace.py tests/e2e/test_driver_settings_workspace.py
+          python tests/e2e/driver_route_portal_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orion-configuracoes-ficticias
+          path: artifacts/driver-settings-workspace
+          retention-days: 14
+      - name: Verificar inicializacao real da imagem e healthcheck
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --network host -e PORT=18785 -e APP_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL -e SUPPORT_API_TOKEN=synthetic-route-test-token -e PANEL_EMAIL_ENABLED=0 -e PANEL_EMAIL_LIVE_SEND=0 "$SETTINGS_IMAGE" python -m scripts.start_api)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          for attempt in $(seq 1 35); do
+            if body=$(curl -fsS --max-time 2 http://127.0.0.1:18785/health 2>/dev/null); then
+              python -c 'import json,sys; assert json.loads(sys.argv[1])["status"]=="ok"' "$body"
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true || break
+            sleep 1
+          done
+          docker logs --tail 40 "$cid"
+          exit 1
+      - name: Publicar somente imagem aprovada
+        run: |
+          set -euo pipefail
+          docker push "$SETTINGS_IMAGE"
+          digest=$(docker image inspect "$SETTINGS_IMAGE" --format '{{index .RepoDigests 0}}')
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          echo "RepoDigest=$digest" | tee -a "$GITHUB_STEP_SUMMARY"

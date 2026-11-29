@@ -302,6 +302,16 @@ def route_point(value):
     return None
 
 
+async def profile(db,tenant,person):
+    """Minimal company contact and identity, after driver authorization."""
+    row=(await db.execute(text("""SELECT t.name AS company_name,b.configuration->>'contact_phone' AS contact_phone
+        FROM tenants t LEFT JOIN business_onboarding b ON b.tenant_id=t.id WHERE t.id=:t"""),
+        {"t":tenant})).mappings().one()
+    phone=row["contact_phone"]
+    phone=phone if isinstance(phone,str) and re.fullmatch(r"\+?[0-9]{10,15}",phone) else None
+    return {"name":person["name"],"company_name":row["company_name"],"company_phone":phone}
+
+
 async def dashboard(db,tenant,person):
     rows=[]
     if person['shift_started_at']:
