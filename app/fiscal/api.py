@@ -184,6 +184,11 @@ async def homologated_artifact(
 
     async def fetch_document(db, tenant, access):
         key, model, raw = await store.authorized_sale(db, tenant, access, identity)
+        if layout!="xml":
+            from sqlalchemy import text
+            cancelled=await db.scalar(text("""SELECT 1 FROM fiscal_sale_events WHERE tenant_id=:t AND draft_id=:d
+                                      AND kind='cancel' AND state='registered'"""),{"t":tenant,"d":identity})
+            if cancelled:raise HTTPException(409,"Documento cancelado em homologação. Consulte o XML e o evento.")
         if layout != "xml" and ((model == "55" and layout != "a4") or (model == "65" and layout == "a4")):
             raise HTTPException(422, "Formato de impressão incompatível com o modelo.")
         return Response(
@@ -321,3 +326,12 @@ async def lookup_classification(
         return lookup(payload)
 
     return await run(actor, tenant_id, query, publish=True)
+
+@router.get("/drafts/{identity}/events/{kind}/{sequence}.xml")
+async def registered_event(tenant_id: UUID, identity:UUID, kind:Literal["cancel","correction"], sequence:int, actor:Actor=Depends(authenticate)):
+    from app.fiscal.event_store import download
+    async def fetch(db,tenant,access):
+        data=await download(db,tenant,access,identity,kind,sequence)
+        return Response(data,media_type="application/xml",headers={"X-Content-Type-Options":"nosniff",
+            "Content-Disposition":f'attachment; filename="homologacao-{kind}-{sequence}.xml"'})
+    return await run(actor,tenant_id,fetch,write=True,publish=True)

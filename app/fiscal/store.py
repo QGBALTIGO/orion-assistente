@@ -374,7 +374,10 @@ async def workspace(db, tenant, period, offset):
             "draft_count",
             "created_at",
             """id,order_id,model,status,total_cents,created_at,(SELECT x.state FROM fiscal_submissions x WHERE
-              (x.tenant_id,x.establishment_id,x.draft_id)=(fiscal_drafts.tenant_id,fiscal_drafts.establishment_id,fiscal_drafts.id)) AS homologation_state""",
+              (x.tenant_id,x.establishment_id,x.draft_id)=(fiscal_drafts.tenant_id,fiscal_drafts.establishment_id,fiscal_drafts.id)) AS homologation_state,
+               EXISTS(SELECT 1 FROM fiscal_sale_events v WHERE (v.tenant_id,v.establishment_id,v.draft_id)=
+               (fiscal_drafts.tenant_id,fiscal_drafts.establishment_id,fiscal_drafts.id)
+               AND v.kind='cancel' AND v.state='registered') AS cancelled_homologation""",
         ),
         (
             "fiscal_inbox",
@@ -394,6 +397,14 @@ async def workspace(db, tenant, period, offset):
             **params,
         )
         result["has_more"] |= result[count] > offset + 25
+    result["homologation_metrics"]=await rows(db,
+        """SELECT CASE WHEN cancel.state IS NOT NULL THEN 'cancelled' ELSE s.state END AS state,
+             count(*) AS quantity, sum(d.total_cents)::bigint AS total_cents
+             FROM fiscal_submissions s JOIN fiscal_drafts d ON (d.tenant_id,d.establishment_id,d.id)=(s.tenant_id,s.establishment_id,s.draft_id)
+             LEFT JOIN fiscal_sale_events cancel ON (cancel.tenant_id,cancel.establishment_id,cancel.draft_id)=(s.tenant_id,s.establishment_id,s.draft_id)
+             AND cancel.kind='cancel' AND cancel.state='registered'
+             WHERE s.tenant_id=:t AND s.establishment_id=:e AND (CAST(:since AS timestamptz) IS NULL OR d.created_at>=:since)
+             AND d.created_at<:end GROUP BY 1 ORDER BY 1""",**params)
     return result
 
 
@@ -430,10 +441,16 @@ async def detail(db, tenant, kind, identity):
             d=identity,
         )
         record["homologation"] = hml[0] if hml else None
+        if hml:
+            record["homologation"]["events"]=await rows(db,
+                """SELECT kind,sequence,state,code,reason,protocol,created_at FROM fiscal_sale_events
+                   WHERE tenant_id=:t AND establishment_id=:e AND draft_id=:d ORDER BY created_at,kind,sequence""",
+                t=tenant,e=est["id"],d=identity)
+
     return record
 
 
-async def authorized_sale(db, tenant, actor, identity):
+async def official_sale(db, tenant, identity):
     from app.fiscal.sales_xml import processed
 
     est = await establishment(db, tenant)
@@ -458,8 +475,14 @@ async def authorized_sale(db, tenant, actor, identity):
         data = processed(raw, proof, row["model"], row["access_key"], row["digest"], row["protocol"])
     except ValueError:
         raise HTTPException(503, "Falha na conferência do protocolo.") from None
-    await audit(db, tenant, est["id"], actor, "homologation.download", identity)
     return row["access_key"], row["model"], data
+
+
+async def authorized_sale(db, tenant, actor, identity):
+    result=await official_sale(db,tenant,identity)
+    est=await establishment(db,tenant)
+    await audit(db,tenant,est["id"],actor,"homologation.download",identity)
+    return result
 
 
 async def archive(db, tenant, actor, identity, action="incoming.downloaded"):

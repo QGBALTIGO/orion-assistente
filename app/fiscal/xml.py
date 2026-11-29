@@ -61,7 +61,10 @@ def schema(model: str, operation: str):
         "response": "retConsSit" + prefix,
         "service_response": "retConsStatServ" + service,
     }
-    filename = names[operation] + "_v" + version + ".xsd"
+    event_names = {"cancel_request":"envEventoCancNFe","cancel_reply":"retEnvEventoCancNFe","cancel_processed":"procEventoCancNFe",
+                   "correction_request":"envCCe","correction_reply":"retEnvCCe","correction_processed":"procCCeNFe"}
+    filename = (event_names[operation]+"_v1.00.xsd" if operation in event_names and family=="nfe"
+                else names[operation]+"_v"+version+".xsd")
     with ZipFile(Path(__file__).with_name("resources") / "schemas.zip") as bundle:
         files = {
             name.split("/", 1)[1]: bundle.read(name)

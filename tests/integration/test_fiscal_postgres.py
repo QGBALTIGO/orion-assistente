@@ -51,6 +51,8 @@ async def fiscal(onboarding_db, monkeypatch):
         finally:
             async with ctx.migration.begin() as db:
                 for table in (
+                    "fiscal_sale_event_attempts",
+                    "fiscal_sale_events",
                     "fiscal_submission_evidence",
                     "fiscal_submissions",
                     "fiscal_purchase_links",
@@ -560,3 +562,109 @@ async def test_signed_sale_reservation_worker_loss_and_original_key_recovery(
                 {"d": draft},
             )
         ).scalar_one() == 2
+
+    from datetime import datetime
+    from app.fiscal import event_store, events
+    from fiscal_fixtures import event_reply
+
+    when = datetime.fromisoformat("2026-11-29T14:12:00-04:00")
+    monkeypatch.setattr(event_store, "now", lambda: when)
+    reason = "Cancelamento de ensaio antes da circulação"
+    with pytest.raises(ValueError, match="requisitos legais"):
+        await submissions.transact(
+            tenant, event_store.stage, draft, "cancel", 1, reason, key, cert
+        )
+    await asyncio.gather(
+        *(
+            submissions.transact(
+                tenant, event_store.stage, draft, "cancel", 1, reason, key, cert, True
+            )
+            for _ in range(3)
+        )
+    )
+    with pytest.raises(ValueError, match="outro texto"):
+        await submissions.transact(
+            tenant,
+            event_store.stage,
+            draft,
+            "cancel",
+            1,
+            "Outro texto completo de ensaio",
+            key,
+            cert,
+            True,
+        )
+    captured = []
+
+    def lost_event(target, data, tls):
+        envelope = xml.parse(data)
+        captured.append(etree.tostring(envelope.find(".//" + NS + "envEvento")))
+        raise ConnectionError("Resposta de ensaio perdida.")
+
+    monkeypatch.setattr(authorizer, "exchange", lost_event)
+    await asyncio.gather(
+        *(event_store.process(tenant, draft, "cancel", 1, None, cert) for _ in range(3))
+    )
+    assert len(captured) == 1
+    assert (
+        await http.get(f"{path}/drafts/{draft}/events/cancel/1.xml")
+    ).status_code == 404
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("UPDATE fiscal_sale_events SET next_check=now() WHERE draft_id=:d"),
+            {"d": draft},
+        )
+
+    def found_event(model, tls, *, key, expected_digest):
+        original = recovered(model, tls, key=key, expected_digest=expected_digest)
+        root = xml.parse(original.proof)
+        root.find(NS + "cStat").text = "101"
+        root.find(NS + "xMotivo").text = "Cancelamento de ensaio homologado"
+        request = captured[0]
+        reply = events.interpret(
+            model, "cancel", request, event_reply(model, "cancel", request)
+        )
+        root.append(xml.parse(reply.processed))
+        xml.validate(model, "response", root)
+        return authorizer.Reply(
+            "101", "Cancelamento de ensaio", None, etree.tostring(root), False
+        )
+
+    simulated = found_event(
+        "55", None, key=row["access_key"], expected_digest=row["digest"]
+    )
+    assert (
+        events.recover("55", "cancel", captured[0], simulated.proof).protocol
+        == "150000000000002"
+    )
+    monkeypatch.setattr(authorizer, "consult", found_event)
+    await asyncio.gather(
+        *(event_store.process(tenant, draft, "cancel", 1, None, cert) for _ in range(3))
+    )
+    status = (await http.get(f"{path}/drafts/{draft}")).json()["homologation"]["events"]
+    assert len(captured) == 1 and [(e["state"], e["protocol"]) for e in status] == [
+        ("registered", "150000000000002")
+    ]
+    metrics = (await http.get(path + "?period=all")).json()["homologation_metrics"]
+    assert metrics == [{"state": "cancelled", "quantity": 1, "total_cents": 1250}]
+    assert (
+        await http.get(f"{path}/drafts/{draft}/events/cancel/1.xml")
+    ).status_code == 200
+    assert (await http.get(f"{path}/drafts/{draft}/homologation/a4")).status_code == 409
+    assert (
+        await http.get(f"{path}/drafts/{draft}/homologation/xml")
+    ).status_code == 200
+    async with http_for(Actor("member", account_id=ctx.other)) as stranger:
+        assert (
+            await stranger.get(f"{path}/drafts/{draft}/events/cancel/1.xml")
+        ).status_code == 403
+
+    async with ctx.runtime() as db:
+        with pytest.raises(DBAPIError):
+            async with tenant_transaction(db, tenant):
+                await db.execute(
+                    text(
+                        "UPDATE fiscal_sale_events SET protocol='000000000000000' WHERE tenant_id=:t AND draft_id=:d"
+                    ),
+                    {"t": tenant, "d": draft},
+                )

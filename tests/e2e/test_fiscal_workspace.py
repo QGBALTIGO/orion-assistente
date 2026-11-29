@@ -17,6 +17,8 @@ PAYLOAD = """    if(path.includes('/delivery/fiscal')){
         if(method==='PUT'){ if(!data.cnpj)throw Error('CNPJ obrigatório');window.fiscalStore={...data,revision:1};}
         return {settings:window.fiscalStore,configured:!!window.fiscalStore.revision,profiles:[],series:[],vault_ready:false};
       }
+      if(path.includes('period=7&'))return {draft_count:2,received_count:0,drafts:[],received:[],
+        homologation_metrics:[{state:'authorized',quantity:1,total_cents:9876543210},{state:'cancelled',quantity:1,total_cents:100}],configured:true};
       return {draft_count:0,received_count:0,drafts:[],received:[],configured:!!window.fiscalStore.revision};
     }
     return [];"""
@@ -67,6 +69,11 @@ def test_fiscal_workspace(engine, width, theme):
             for key in ("today", "7", "30", "all"):
                 b = ws.locator('[data-fiscal="period"][data-id="' + key + '"]')
                 b.click()
+                if key=="7":
+                    label=ws.get_by_text("Valor autorizado · Homologação",exact=True)
+                    label.wait_for()
+                    card=label.locator("xpath=ancestor::article")
+                    assert card.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
                 page.wait_for_function(
                     "(k)=>document.querySelector('[data-fiscal=period][data-id=\"'+k+'\"]').getAttribute('aria-pressed')==='true'",
                     arg=key,

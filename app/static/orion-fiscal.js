@@ -4,6 +4,10 @@
   const models = {'55':'NF-e', '65':'NFC-e', '57':'CT-e', '58':'MDF-e'};
   const tabs = [['drafts','Documentos'], ['incoming','Recebidos'], ['config','Configurações']];
 const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',rejected:'Rejeitado',authorized:'Autorizado em homologação',needs_review:'Revisão necessária'};
+  const fiscalAdvice={'203':'Confira o credenciamento do emitente na SEFAZ MS.','207':'Confira o CNPJ no cadastro do estabelecimento.',
+    '208':'Confira o CNPJ do destinatário da venda.','209':'Confira a inscrição estadual do emitente.',
+    '210':'Confira a inscrição estadual do destinatário.','215':'Revise a estrutura do XML e a versão do leiaute.',
+    '225':'Revise o leiaute do lote e a validação XSD.','656':'Aguarde o intervalo de consulta imposto pelo autorizador.'};
   const periods = [['today','Hoje'],['7','7 dias'],['30','30 dias'],['all','Sempre']];
 
   async function fileValue(input, limit) {
@@ -50,15 +54,22 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
         ['Documento',incoming?'Fornecedor':'Pedido','Valor','Situação',''].map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+
         items.map(row=>'<tr><td data-label="Documento">'+esc(models[row.model])+'</td><td data-label="'+(incoming?'Fornecedor':'Pedido')+'">'+
           esc(incoming?row.supplier:String(row.order_id).slice(0,8))+'</td><td data-label="Valor">'+money(row.total_cents)+'</td><td data-label="Situação">'+
-          (incoming?(row.purchase_id?'Entrada registrada':'A conferir'):(row.homologation_state?esc(statuses[row.homologation_state]):'Rascunho'))+'</td><td>'+action('detail','Ver detalhes','os-outline os-small','fileCheck','data-id="'+esc(row.id)+'"')+
+          (incoming?(row.purchase_id?'Entrada registrada':'A conferir'):(row.cancelled_homologation?'Cancelado em homologação':row.homologation_state?esc(statuses[row.homologation_state]):'Rascunho'))+'</td><td>'+action('detail','Ver detalhes','os-outline os-small','fileCheck','data-id="'+esc(row.id)+'"')+
           (incoming&&row.environment==='1'&&!row.purchase_id?action('review','Conferir entrada','os-outline os-small','box','data-id="'+esc(row.id)+'"'):'')+
           '</td></tr>').join('')+'</tbody></table></div>':
         empty('fileCheck',incoming?'Nenhum XML recebido':'Nenhum rascunho no período',
           incoming?'Importe a NF-e enviada pelo fornecedor.':'Prepare o documento nos detalhes de um pedido.');
+      const summary=overview.homologation_metrics||[];
+      const reserved=summary.reduce((sum,r)=>sum+r.quantity,0);
+      const names={authorized:'Autorizados',cancelled:'Cancelados',queued:'Na fila',uncertain:'Situação incerta',needs_review:'Revisão necessária',rejected:'Rejeitados'};
+      const totals=summary.map(r=>metric((names[r.state]||r.state)+' · Homologação',r.quantity,'fileCheck','primary')+
+        (r.state==='authorized'?metric('Valor autorizado · Homologação',money(r.total_cents),'fileCheck','revenue'):'')).join('');
+      const days=setup.certificate?Math.floor((Date.parse(setup.certificate.expires_at)-Date.now())/86400000):null;
+      const certNotice=days!==null&&days<=30?metric(days<0?'A1 vencido':'A1 vence em',days<0?fmtDate(setup.certificate.expires_at.slice(0,10)):days+' dias','shield','primary'):'';
       const pager=count>25?'<div class="os-actions">'+action('previous','Anterior','os-outline os-small','',filters.offset?'':'disabled')+
         action('next','Próxima','os-outline os-small','',filters.offset+25<count?'':'disabled')+'</div>':'';
       return '<section class="os-card">'+periodBar()+'</section><div class="os-delivery-dashboard-metrics">'+
-        metric('Rascunhos',overview.draft_count,'fileCheck','primary')+metric('XMLs recebidos',overview.received_count,'download','revenue')+
+        metric('Rascunhos',Math.max(0,overview.draft_count-reserved),'fileCheck','primary')+metric('XMLs recebidos',overview.received_count,'download','revenue')+totals+certNotice+
         '</div><section class="os-card"><div class="os-title-row"><h2>'+(incoming?'Notas de fornecedores':'Documentos de venda')+
         '</h2>'+buttons+'</div>'+table+pager+'</section>';
     }
@@ -135,13 +146,20 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
       const h=row.homologation;
       let stage='';
       if(!incoming && h){
-        stage=formGrid(pair('Homologação MS',statuses[h.state]||h.state)+pair('Chave de acesso',h.access_key)+
-          (h.last_code?pair('Resposta da SEFAZ',h.last_code+' · '+h.reason):''));
+        const events=h.events||[],cancelled=events.some(e=>e.kind==='cancel'&&e.state==='registered');
+        stage=formGrid(pair('Homologação MS',cancelled?'Cancelado em homologação':statuses[h.state]||h.state)+pair('Chave de acesso',h.access_key)+
+          (h.last_code?pair('Resposta da SEFAZ',h.last_code+' · '+h.reason):'')+(fiscalAdvice[h.last_code]?pair('Conferir',fiscalAdvice[h.last_code]):''));
         if(h.state==='authorized'){
-          const layouts=row.model==='65'?[['xml','XML autorizado'],['58','Imprimir 58 mm'],['80','Imprimir 80 mm']]:[['xml','XML autorizado'],['a4','Abrir DANFE']];
+          const layouts=cancelled?[['xml','XML original']]:row.model==='65'?[['xml','XML autorizado'],['58','Imprimir 58 mm'],['80','Imprimir 80 mm']]:[['xml','XML autorizado'],['a4','Abrir DANFE']];
           stage+='<div class="os-actions">'+layouts.map(([type,label])=>'<a class="os-button os-outline" rel="noopener noreferrer" target="_blank" href="'+
             esc(basePath+'/drafts/'+id+'/homologation/'+type)+'">'+esc(label)+'</a>').join('')+'</div>';
         }
+      }
+      if(h?.events?.length){
+        const state={registered:'Registrado',uncertain:'Situação incerta',queued:'Aguardando transmissão',review:'Revisão necessária'};
+        stage+=card('Eventos de homologação',h.events.map(e=>'<p><strong>'+esc((e.kind==='cancel'?'Cancelamento':'Carta de correção')+' · '+e.sequence)+'</strong><br>'+
+          esc(state[e.state]||e.state)+(e.code?' · '+esc(e.code+' '+e.reason):'')+
+          (e.state==='registered'?' <a download href="'+esc(basePath+'/drafts/'+id+'/events/'+e.kind+'/'+e.sequence+'.xml')+'">Baixar evento</a>':'')+'</p>').join(''));
       }
       openDetails(heading,formGrid(body)+stage+'<ul class="os-delivery-order-items">'+items.map(i=>'<li>'+esc(incoming?
         i.qCom+' '+i.uCom+' · '+i.xProd:i.quantity+' × '+i.product_name)+' '+(!incoming&&!i.fiscal_profile?' · Perfil fiscal pendente':'')+'</li>').join('')+

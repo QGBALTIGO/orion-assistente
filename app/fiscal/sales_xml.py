@@ -144,7 +144,7 @@ def batch(model, raw):
     etree.SubElement(root, NS + "indSinc").text = "1"
     root.append(xml.parse(raw))
     xml.validate(model, "batch", root)
-    doc = etree.Element(etree.QName(SOAP, "Envelope"), nsmap={"soap12": SOAP})
+    doc = etree.Element(etree.QName(SOAP, "Envelope"), nsmap={None: SOAP})
     body = etree.SubElement(doc, etree.QName(SOAP, "Body"))
     msg = etree.SubElement(
         body,

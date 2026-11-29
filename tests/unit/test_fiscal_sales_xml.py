@@ -26,6 +26,9 @@ def test_batch_validation_totals_binding_qr_and_protocol(model):
     sale = sales_xml.validate_sale(raw, ISSUER, model, snapshot, 100)
     target, payload = sales_xml.batch(model, raw)
     assert sale.key.encode() in payload and b"indSinc" in payload
+    from app.fiscal import signature
+    on_wire=xml.parse(payload).find(".//"+sales_xml.NS+"NFe")
+    assert signature.verify(on_wire,on_wire.find(sales_xml.NS+"infNFe"))==cert
     with pytest.raises(ValueError, match="Valor"):
         sales_xml.validate_sale(raw, ISSUER, model, snapshot, 101)
     with pytest.raises(ValueError, match="itens"):

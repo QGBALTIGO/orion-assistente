@@ -20,7 +20,9 @@ def certificate(holder=ISSUER, expired=False):
     now = datetime.now(timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "CA local de teste Orion")])
+    ca_name = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "CA local de teste Orion")]
+    )
 
     def base(name, issuer, public):
         return (
@@ -38,22 +40,31 @@ def certificate(holder=ISSUER, expired=False):
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
-    dn = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Emitente sintético Orion")])
+    dn = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "Emitente sintético Orion")]
+    )
     leaf = (
         base(dn, ca.subject, key.public_key())
         .not_valid_after(now + timedelta(days=-1 if expired else 30))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(
-            x509.KeyUsage(True, True, False, False, False, False, False, None, None), critical=True
+            x509.KeyUsage(True, True, False, False, False, False, False, None, None),
+            critical=True,
         )
         .add_extension(
-            x509.SubjectAlternativeName([x509.OtherName(OID_CNPJ, b"\x04\x0e" + holder.encode())]),
+            x509.SubjectAlternativeName(
+                [x509.OtherName(OID_CNPJ, b"\x04\x0e" + holder.encode())]
+            ),
             critical=False,
         )
         .sign(ca_key, hashes.SHA256())
     )
     pfx = pkcs12.serialize_key_and_certificates(
-        None, key, leaf, [ca], serialization.BestAvailableEncryption(b"fixture-password")
+        None,
+        key,
+        leaf,
+        [ca],
+        serialization.BestAvailableEncryption(b"fixture-password"),
     )
     return key, leaf, ca, pfx
 
@@ -112,7 +123,10 @@ def incoming(key, certificate, recipient=BUYER, environment="2"):
     dest = group(
         info,
         "dest",
-        [("CNPJ", recipient), ("xNome", "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL")],
+        [
+            ("CNPJ", recipient),
+            ("xNome", "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"),
+        ],
     )
     group(dest, "enderDest", address)
     group(dest, "indIEDest").text = "9"
@@ -226,3 +240,56 @@ def signed_sale(key, cert, variant_id, model="55", series=1, number=1, unit_cent
         etree.SubElement(supl, ns + "urlChave").text = "www.dfe.ms.gov.br/nfce/consulta"
     sign(root, info, key, cert)
     return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+
+def event_reply(model, kind, packet, status="135", other_key=None):
+    from app.fiscal import events, xml
+
+    ns = events.NS
+    root = xml.parse(packet)
+    original = root.find(ns + "evento/" + ns + "infEvento")
+    answer = etree.Element(ns + "retEnvEvento", nsmap={None: ns[1:-1]}, versao="1.00")
+
+    def fields(parent, pairs):
+        for k, v in pairs:
+            etree.SubElement(parent, ns + k).text = v
+
+    fields(
+        answer,
+        [
+            ("idLote", root.findtext(ns + "idLote")),
+            ("tpAmb", "2"),
+            ("verAplic", "ORION-TESTE"),
+            ("cOrgao", "50"),
+            ("cStat", "128"),
+            ("xMotivo", "Lote processado em ensaio"),
+        ],
+    )
+    record = etree.SubElement(
+        etree.SubElement(answer, ns + "retEvento", versao="1.00"), ns + "infEvento"
+    )
+    fields(
+        record,
+        [
+            ("tpAmb", "2"),
+            ("verAplic", "ORION-TESTE"),
+            ("cOrgao", "50"),
+            ("cStat", status),
+            ("xMotivo", "Resultado de ensaio fiscal"),
+            ("chNFe", other_key or original.findtext(ns + "chNFe")),
+            ("tpEvento", events.CODES[kind]),
+            ("nSeqEvento", original.findtext(ns + "nSeqEvento")),
+            ("dhRegEvento", "2026-11-29T14:12:00-04:00"),
+            ("nProt", "150000000000002"),
+        ],
+    )
+    target, _ = events.envelope(model, packet)
+    from app.fiscal.authorizer import SOAP
+
+    doc = etree.Element(etree.QName(SOAP, "Envelope"))
+    msg = etree.SubElement(
+        etree.SubElement(doc, etree.QName(SOAP, "Body")),
+        etree.QName(target.namespace, "nfeResultMsg"),
+    )
+    msg.append(answer)
+    return etree.tostring(doc)
