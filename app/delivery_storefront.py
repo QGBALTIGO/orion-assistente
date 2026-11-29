@@ -180,6 +180,7 @@ class Checkout(CheckoutDraft):
 class Tracking(ProfileModel):
     tracking_code: str = Field(pattern=r"^[a-zA-Z0-9_-]{43}$")
     include_delivery: StrictBool = False
+    include_live_position: StrictBool = False
 
 
 def configured_public(tenant, niche):
@@ -723,7 +724,11 @@ async def public_checkout(slug: str, payload: Checkout, request: Request):
 async def public_progress(slug: str, payload: Tracking, request: Request):
     from app import delivery_manual_pix as manual_pix
     _same_origin(request)
-    await rate(request, slug, "status", 45)
+    if payload.include_live_position:
+        await rate(request, slug, "live-peer", 300)
+        await rate(request, slug, "live-order", 60, subject=hashlib.sha256(payload.tracking_code.encode()).hexdigest())
+    else:
+        await rate(request, slug, "status", 45)
     async with public_session(slug) as (db, tenant, _):
         row = (await db.execute(text("""
             SELECT o.id,o.status,q.total_cents,d.mode,d.scheduled_at,a.status AS assignment,
@@ -739,6 +744,31 @@ async def public_progress(slug: str, payload: Tracking, request: Request):
             WHERE s.tenant_id=:tenant AND s.tracking_digest=:digest
                 AND greatest(o.updated_at,coalesce(d.scheduled_at,o.created_at))>=now()-interval '30 days'
         """), {"tenant": tenant, "digest": hashlib.sha256(payload.tracking_code.encode()).hexdigest()})).mappings().one_or_none()
+        live = None
+        if row and payload.include_delivery and payload.include_live_position and row["status"] == "dispatched" and row["mode"] == "delivery":
+            # Only the current stop, only while the verified courier is actively sharing.
+            # No identities, other stops, exact location, or stale coordinates leave this boundary.
+            live = (await db.execute(text("""
+                SELECT round(g.latitude::numeric,3)::double precision AS latitude,
+                       round(g.longitude::numeric,3)::double precision AS longitude,g.location_at AS observed_at
+                FROM delivery_driver_assignments a
+                JOIN delivery_driver_access g ON (g.tenant_id,g.courier_id,g.revision)=(a.tenant_id,a.courier_id,a.access_revision)
+                JOIN delivery_couriers c ON (c.tenant_id,c.id)=(g.tenant_id,g.courier_id)
+                JOIN delivery_order_details d ON (d.tenant_id,d.order_id,d.courier_id)=(a.tenant_id,a.order_id,a.courier_id)
+                JOIN commercial_orders o ON (o.tenant_id,o.id)=(a.tenant_id,a.order_id)
+                WHERE a.tenant_id=:tenant AND a.order_id=:order AND a.status='accepted'
+                  AND o.status='dispatched' AND d.mode='delivery' AND c.active AND g.account_id IS NOT NULL
+                  AND g.available AND g.shift_started_at IS NOT NULL AND g.sharing_key IS NOT NULL
+                  AND g.location_at>=now()-interval '30 seconds'
+                  AND g.location_at>=g.shift_started_at
+                  AND NOT EXISTS (
+                    SELECT 1 FROM delivery_driver_assignments b
+                    JOIN commercial_orders bo ON (bo.tenant_id,bo.id)=(b.tenant_id,b.order_id)
+                    WHERE b.tenant_id=a.tenant_id AND b.courier_id=a.courier_id AND b.order_id<>a.order_id
+                      AND b.access_revision=a.access_revision AND b.status IN ('accepted','arrived') AND bo.status='dispatched'
+                      AND (b.status='arrived' OR a.route_position IS NULL OR b.route_position IS NULL OR b.route_position<=a.route_position)
+                  )
+            """), {"tenant": tenant, "order": row["id"]})).mappings().one_or_none()
         details = None
         if row and payload.include_delivery and row["status"] in {"confirmed","dispatched"} and row["payment_status"] == "not_verified":
             details = await manual_pix.instructions(db, tenant, hashlib.sha256(payload.tracking_code.encode()).hexdigest())
@@ -754,6 +784,8 @@ async def public_progress(slug: str, payload: Tracking, request: Request):
         elif stage=="awaiting_dispatch" and row["assignment"]=="offered" and row["offer_current"]:
             stage="awaiting_acceptance"
         result.update(delivery_stage=stage,scheduled_at=row["scheduled_at"])
+        if payload.include_live_position:
+            result["live_position"] = dict(live) if live else None
     return public_json(result)
 
 

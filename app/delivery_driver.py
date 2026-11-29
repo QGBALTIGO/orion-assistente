@@ -56,7 +56,7 @@ class Position(ProfileModel):
 
 
 async def start_position(db,tenant,person):
-    if not person["shift_started_at"]: raise HTTPException(409,"Inicie o expediente antes de compartilhar a posição.")
+    if not person["shift_started_at"] or not person["available"]: raise HTTPException(409,"Fique disponível para compartilhar a posição.")
     key=uuid4()
     await db.execute(text("""UPDATE delivery_driver_access SET sharing_key=:key,latitude=NULL,longitude=NULL,location_at=NULL
         WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"],"key":key})
@@ -64,12 +64,12 @@ async def start_position(db,tenant,person):
 
 
 async def set_position(db,tenant,person,payload):
-    if not person["shift_started_at"]: raise HTTPException(409,"Inicie o expediente antes de compartilhar a posição.")
+    if not person["shift_started_at"] or not person["available"]: raise HTTPException(409,"Fique disponível para compartilhar a posição.")
     now=commerce.now_utc()
-    if payload.observed_at < max(person["shift_started_at"],now-timedelta(minutes=2)) or payload.observed_at>now+timedelta(seconds=10):
+    if payload.observed_at < max(person["shift_started_at"],now-timedelta(seconds=30)) or payload.observed_at>now+timedelta(seconds=10):
         raise HTTPException(422,"A posição precisa ter sido observada recentemente, durante o expediente.")
     updated=await db.scalar(text("""UPDATE delivery_driver_access SET latitude=:lat,longitude=:lon,location_at=:stamp
-        WHERE tenant_id=:t AND courier_id=:c AND sharing_key=:key AND (location_at IS NULL OR location_at<=:stamp) RETURNING true"""),
+        WHERE tenant_id=:t AND courier_id=:c AND available AND sharing_key=:key AND (location_at IS NULL OR location_at<:stamp) RETURNING true"""),
         {"t":tenant,"c":person["courier_id"],"lat":payload.latitude,"lon":payload.longitude,"stamp":payload.observed_at,"key":payload.sharing_key})
     if not updated: raise HTTPException(409,"O compartilhamento encerrou ou já existe uma posição mais recente.")
     return {"ok":True}
@@ -119,8 +119,11 @@ async def positions(db,tenant):
             SELECT reserved_to AS courier_id,count(*) AS waiting_load FROM queue
             WHERE reserved_to IS NOT NULL GROUP BY reserved_to
         )
-        SELECT c.name,a.courier_id,a.available,a.shift_started_at,a.latitude,a.longitude,a.location_at,
-            a.location_at<now()-interval '3 minutes' AS stale,
+        SELECT c.name,a.courier_id,a.available,a.shift_started_at,
+            CASE WHEN a.available AND a.sharing_key IS NOT NULL AND a.location_at>=now()-interval '30 seconds' THEN a.latitude END AS latitude,
+            CASE WHEN a.available AND a.sharing_key IS NOT NULL AND a.location_at>=now()-interval '30 seconds' THEN a.longitude END AS longitude,
+            CASE WHEN a.available AND a.sharing_key IS NOT NULL THEN a.location_at END AS location_at,
+            a.location_at<now()-interval '30 seconds' AS stale,
             coalesce(w.on_route,0) AS on_route,coalesce(f.waiting_acceptance,0) AS waiting_acceptance,
             coalesce(l.waiting_load,0) AS waiting_load
         FROM delivery_driver_access a JOIN delivery_couriers c
@@ -222,8 +225,8 @@ async def shift(db,tenant,person,payload):
             raise HTTPException(409,"Conclua ou libere os pedidos antes de encerrar o expediente.")
     await db.execute(text("""UPDATE delivery_driver_access SET account_id=:account,
         shift_started_at=CASE WHEN :active THEN coalesce(shift_started_at,now()) ELSE NULL END,available=:available,
-        latitude=CASE WHEN :active THEN latitude END,longitude=CASE WHEN :active THEN longitude END,
-        location_at=CASE WHEN :active THEN location_at END,sharing_key=CASE WHEN :active THEN sharing_key END
+        latitude=CASE WHEN :available AND available THEN latitude END,longitude=CASE WHEN :available AND available THEN longitude END,
+        location_at=CASE WHEN :available AND available THEN location_at END,sharing_key=CASE WHEN :available AND available THEN sharing_key END
         WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"],"account":person["account_id"],"active":active,"available":payload.state=="available"})
     await audit(db,tenant,"driver_shift_"+payload.state,"delivery_courier",person["courier_id"])
     return {"state":payload.state}
