@@ -128,3 +128,42 @@ def test_gas_risk_interrupts_commercial_flow(body):
 @pytest.mark.parametrize("body", ["Tem água com gás?", "Qual o preço da água?", "Quero retirar meu pedido"])
 def test_normal_questions_do_not_trigger_emergency(body):
     assert not wa.emergency(body)
+
+
+@pytest.mark.parametrize(("phrase", "blocked"), [
+    ("Uma água com gás", False), ("Água mineral sem gás", False),
+    ("Dois reguladores de gás", False), ("Mangueira para gás", False),
+    ("Mangueira de gás e um botijão", True), ("P-13", True),
+    ("Água sanitária", True), ("Água com gás e GLP", True),
+    ("Cerveja", True), ("Gases combustíveis", True),
+])
+def test_catalogue_distinguishes_merchandise(phrase, blocked):
+    assert wa.channel_catalog.restricted(phrase) is blocked
+
+
+def test_channel_checks_source_and_variation_independently_of_display_label():
+    for origin in ({"category": "GLP"}, {"sku": "gas-p13"}, {"preset_image": "gas-p13"},
+                   {"name": "Botijão P13"}, {"variant_name": "Gás GLP"}, {"synonyms": ["botijão"]}):
+        assert wa.channel_catalog.restricted_item({"label": "Água", **origin})
+
+
+def test_selection_quantities_variants_and_unavailable_sizes():
+    small = {**WATER, "label": "Água mineral 10 L", "name": "Água mineral 10 L", "variant_id": "small"}
+    ice = {**WATER, "name": "Gelo em cubos", "label": "Gelo em cubos", "variant_id": "ice"}
+    products = [WATER, small, ice]
+    assert wa.interpret_items("quero água", products).ambiguous_products
+    assert wa.interpret_items("quero 2 águas de 10 litros e três gelos", products).items == [
+        {"variant_id": "small", "quantity": 2}, {"variant_id": "ice", "quantity": 3}]
+    assert wa.interpret_items("quero água 5l", products).ambiguous_products
+    assert wa.interpret_items("quero água com gás", [WATER]).ambiguous_products
+    assert not wa.interpret_items("quero água", [ice]).items
+
+
+def test_restricted_request_preserves_cart_and_does_not_treat_bleach_as_water():
+    state = {**CART, "stage": "payment"}
+    for body in ("Quero gás P13", "Quero água sanitária"):
+        _, current = wa.restricted_request(body, [WATER], state, NOW)
+        assert current == state
+    reply, proposal = wa.restricted_request("Queria um gás e duas águas", [WATER], state, NOW)
+    assert "2 × Água mineral" in reply and proposal["partial_items"] == CART["items"]
+    assert "partial_items" not in state

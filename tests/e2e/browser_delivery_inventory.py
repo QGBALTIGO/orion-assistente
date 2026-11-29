@@ -31,7 +31,7 @@ def run(browser,width,theme):
       const features=['plan.manage','account.manage','business.setup'];
       const effective_plan={code:'none',name:'Sem acesso ativo',source:'none',status:'inactive',active:false,valid_until:null,version:1,revision:'synthetic-none',features,permissions:Object.fromEntries(features.map(f=>[f,true])),limits:{max_professionals:0,active_professionals:0,excess_professionals:0},manual_assignment:null,commercial_subscription:null,trial:null,platform_workspace:false,delivery_catalog_preview:true};
       const rows=[{variant_id:V,product_id:P,name:'Água mineral 20 L',variant_name:'Unidade',category:'Água',brand:'Fonte',price_kind:'fixed',unit_price_cents:1000,product_active:true,variant_active:true,product_revision:1,variant_revision:1,inventory_revision:1,mode:'tracked',quantity_on_hand:10,reserved_quantity:0,valid_until:new Date(Date.now()+86400000).toISOString(),minimum_quantity:1,whatsapp_catalogue_status:'ready',unit:'un',allow_delivery:true,allow_pickup:true,sell_internally:true},
-        {variant_id:'54000000-0000-4000-8000-000000000004',product_id:'54000000-0000-4000-8000-000000000005',name:'Produto com nome longo para verificar o alinhamento',variant_name:'Unidade',category:'Outros',price_kind:'fixed',unit_price_cents:55500,product_active:true,variant_active:true,product_revision:1,variant_revision:1,inventory_revision:1,mode:'tracked',quantity_on_hand:100,reserved_quantity:0,valid_until:'2020-01-01T00:00:00Z',minimum_quantity:1,whatsapp_catalogue_status:'not_selected'}];
+        {variant_id:'54000000-0000-4000-8000-000000000004',product_id:'54000000-0000-4000-8000-000000000005',name:'Produto com nome longo para verificar o alinhamento',variant_name:'Unidade',category:'Outros',price_kind:'fixed',unit_price_cents:55500,product_active:true,variant_active:true,product_revision:1,variant_revision:1,inventory_revision:1,mode:'tracked',quantity_on_hand:100,reserved_quantity:0,valid_until:'2020-01-01T00:00:00Z',minimum_quantity:1,whatsapp_catalogue_status:'restricted'}];
       window.qa=[];
       const result=items=>({items,offset:0,limit:25,has_more:false,categories:['Água','Outros']});
       window.OrionSuite.mount({user:{role:'member',name:'Synthetic',email:'synthetic@example.invalid'},tenants:[{id:tenant,name:'Empresa A',slug:'empresa-a',timezone:'America/Sao_Paulo',role:'owner'}],tenantId:tenant,initialRoute:'produtos-delivery',openLegacy(){},onRouteChange(){},
@@ -56,6 +56,7 @@ def run(browser,width,theme):
     host=page.locator("#osPageBody")
     cards=host.locator(".os-delivery-product-card")
     expect(cards).to_have_count(2)
+    expect(cards.nth(1).get_by_text("Restrito no WhatsApp",exact=True)).to_be_visible()
     def no_overflow():
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2"),width
     no_overflow()
@@ -94,6 +95,7 @@ def run(browser,width,theme):
     host.locator('[data-os-action=delivery-create]').click()
     form=host.locator("#osDeliveryProductForm")
     expect(form).to_be_visible()
+    expect(form.get_by_text("Habilita no WhatsApp os produtos permitidos.",exact=True)).to_be_visible()
     form.locator('[name=product_model]').select_option("agua-20l")
     expect(form.locator('[name=name]')).to_have_value("Água mineral 20 L")
     a,b=[form.locator(f'[name={n}]').bounding_box() for n in ("price","cost")]

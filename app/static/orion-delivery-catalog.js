@@ -86,7 +86,7 @@
       const tracked=item.mode==='tracked'&&Date.parse(item.valid_until)>Date.now();
       const channelLabels={ready:['Apto no catálogo','success'],stock_unavailable:['Sem estoque válido','warning'],review:['Revisar aprovação','warning'],
         not_selected:['Não selecionado','neutral'],disabled:['Canal desabilitado','neutral'],price_required:['Requer preço fixo','neutral'],
-        not_eligible:['Não elegível para a atendente','neutral'],no_mode:['Sem modalidade compatível','warning']};
+        restricted:['Restrito no WhatsApp','warning'],configure_store:['Configurar Loja rápida','warning'],not_eligible:['Categoria sem atendimento','neutral'],no_mode:['Sem modalidade compatível','warning']};
       const channel=channelLabels[item.whatsapp_catalogue_status];
       const channelStatus=channel?'<div class="os-delivery-catalog-channel"><span>'+icon('phone')+' WhatsApp</span><strong data-channel-tone="'+channel[1]+'">'+channel[0]+'</strong></div>':'';
       const presentation=window.OrionDeliveryEditor?.picture(item.image_url,esc)||'<div class="os-square-icon">'+icon('box')+'</div>';

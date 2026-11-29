@@ -92,7 +92,7 @@
         checkField('Entrega','allow_delivery',variant?.allow_delivery??true)+
         checkField('Retirada','allow_pickup',variant?.allow_pickup??true)+
         checkField('Disponível para a Loja rápida','allow_storefront',variant?.allow_storefront??false,
-          'Inclua a variação na vitrine em Loja rápida.'),'od-product-availability')+advanced+'</div>'+imagePanel+'</div>'+
+          variant?.whatsapp_catalogue_status==='restricted'?'Venda restrita no WhatsApp.':'Habilita no WhatsApp os produtos permitidos.'),'od-product-availability')+advanced+'</div>'+imagePanel+'</div>'+
       '<div class="os-form-message" role="alert" data-delivery-fields-error></div>'+
       '<div class="os-form-actions od-product-save-bar">'+button('Cancelar','delivery-editor-back','os-outline')+save+'</div></form>';
     window.OrionFields.refresh(host);

@@ -148,13 +148,9 @@ async def annotate_whatsapp_channels(db,tenant,items):
     No catalogue approval or product flags are changed by this read.
     """
     from app import delivery_whatsapp as wa
-    selections=(await db.execute(text("""
-        SELECT variant_id,product_revision,variant_revision FROM delivery_storefront_items
-        WHERE tenant_id=:t AND variant_id=ANY(:ids)
-    """),{"t":tenant,"ids":[row["variant_id"] for row in items]})).mappings().all()
-    selected={row["variant_id"]:row for row in selections}
+    from app import delivery_whatsapp_catalog as channel_catalog
     try:
-        shop,eligible=await wa.shop_and_items(db,tenant)
+        shop,eligible=await wa.shop_and_items(db,tenant,ids=[item["variant_id"] for item in items])
     except HTTPException as exc:
         if exc.status_code!=403:
             raise
@@ -163,21 +159,20 @@ async def annotate_whatsapp_channels(db,tenant,items):
     now=commerce.now_utc()
     for item in items:
         identity=item["variant_id"]
-        entry=selected.get(identity)
         allowed=approved.get(identity)
         if not item["product_active"] or not item["variant_active"] or not item["allow_storefront"]:
             status="disabled"
         elif item["price_kind"]!="fixed":
             status="price_required"
-        elif entry is None:
-            status="not_selected"
-        elif entry["product_revision"]!=item["product_revision"] or entry["variant_revision"]!=item["variant_revision"]:
-            status="review"
+        elif channel_catalog.restricted_item({**item, "product_description": item.get("description")}):
+            status="restricted"
+        elif shop is None:
+            status="configure_store"
+        elif not ((shop["allow_pickup"] and item["allow_pickup"]) or
+                  (shop["allow_delivery"] and item["allow_delivery"])):
+            status="no_mode"
         elif allowed is None:
             status="not_eligible"
-        elif not ((shop["allow_pickup"] and allowed["allow_pickup"]) or
-                  (shop["allow_delivery"] and allowed["allow_delivery"])):
-            status="no_mode"
         else:
             status="ready" if wa.in_stock(allowed,now) else "stock_unavailable"
         item["whatsapp_catalogue_status"]=status

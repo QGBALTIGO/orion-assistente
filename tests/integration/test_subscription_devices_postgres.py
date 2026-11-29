@@ -377,21 +377,31 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
             created=await catalog.create_item(db,c.tenant,access,catalog.ProductCreate.model_validate(new_product("Água mineral 20 L")))
             draft_catalogue=await catalog.list_items(db,c.tenant,search="",category="",status_filter="all",
                 low_stock=False,offset=0,include_channels=True)
-            assert draft_catalogue["items"][0]["whatsapp_catalogue_status"]=="not_selected"
-            items=(await store.operator_items(db,c.tenant,"",0))["items"]
-            selected=next(x for x in items if str(x["variant_id"])==str(created["variant_id"]))
+            assert draft_catalogue["items"][0]["whatsapp_catalogue_status"]=="configure_store"
+            for name, category, key, enabled in (
+                ("Gelo em cubos", "Gelo", "gelo", True),
+                ("Regulador de gás", "Acessórios", "regulador", True),
+                ("Botijão P13", "GLP", "botijao", True),
+                ("Suco de uva", "Bebidas", "suco", False),
+            ):
+                data = new_product(name)
+                data["product"]["synonyms"] = []
+                data["variant"]["sku"] = key
+                data["details"].update(category=category, allow_storefront=enabled, barcode=None)
+                await catalog.create_item(db,c.tenant,access,catalog.ProductCreate.model_validate(data))
             await store.save_store(db,c.tenant,access,store.Storefront(
                 revision=0,slug="wa-"+uuid4().hex[:12],title="Distribuidora teste",enabled=False,
-                allow_pickup=True,pickup_details="Depósito",payment_methods=["cash","pix"],
-                items=[store.PublicItem(variant_id=selected["variant_id"],product_revision=selected["product_revision"],
-                    variant_revision=selected["variant_revision"],label="Água mineral 20 L",kind="water")]))
+                allow_pickup=True,pickup_details="Depósito",payment_methods=["cash","pix"],items=[]))
     status=(await c.client.get(config)).json()
-    assert status["eligible_products"]==1
+    assert status["eligible_products"]==3
     async with c.ctx.runtime() as db:
         async with tenant_transaction(db,c.tenant):
             catalogue=await catalog.list_items(db,c.tenant,search="",category="",status_filter="all",
                 low_stock=False,offset=0,include_channels=True)
-            assert catalogue["items"][0]["whatsapp_catalogue_status"]=="ready"
+            statuses={r["name"]:r["whatsapp_catalogue_status"] for r in catalogue["items"]}
+            assert statuses == {"Água mineral 20 L":"ready", "Gelo em cubos":"ready", "Regulador de gás":"ready",
+                                "Botijão P13":"restricted", "Suco de uva":"disabled"}
+            assert (await store.store_state(db,c.tenant))["items"] == []
     activated=await c.client.put(config,json={"enabled":True,"expected_revision":status["revision"]})
     assert activated.status_code==200,activated.text
     c.device["revision"]=activated.json()["revision"]
@@ -417,7 +427,16 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
                 JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id) WHERE d.tenant_id=:t"""),
                 {"t":c.tenant})).all()
 
-    assert "equipe" in await talk("Quero gás P13")
+    assert "botijões" in await talk("Quero gás P13")
+    listing = await talk("Catálogo")
+    assert all(name in listing for name in ("Água mineral 20 L","Gelo em cubos","Regulador de gás"))
+    assert "Botijão P13" not in listing and "Suco de uva" not in listing
+    other_contact = "5567999999904"
+    mixed = await talk("Queria pedir um gás e um água",contact=other_contact)
+    assert "Quer continuar só com *1 × Água mineral 20 L*" in mixed and "botijões" in mixed
+    assert "nome" in await talk("sim",contact=other_contact)
+    assert await orders() == []
+    assert "Cancelei" in await talk("desistir",contact=other_contact)
     assert "desconto" in (await talk("Tem desconto? Posso retirar?")).lower()
     assert "retirar" in (await talk("Posso retirar?")).lower()
     assert "não estamos fazendo entregas" in (await talk("Quanto tempo leva a entrega?")).lower()
@@ -490,6 +509,42 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
     assert "Pausei" in await talk("atendente")
     silent=await event(c,phone=phone,text="oi",message_id=uuid4().hex)
     assert silent["effects"]==[]
+    # The flag takes effect immediately, including on a previously signed summary.
+    from test_delivery_catalog_postgres import client as catalog_client
+    root=f"/api/v1/tenants/{c.tenant}/delivery/catalog"
+    async with catalog_client(c.ctx.actor) as merchant:
+        listing=(await merchant.get(root)).json()["items"]
+        ice=next(r for r in listing if r["name"]=="Gelo em cubos")
+        data=new_product(ice["name"])
+        data["product"]["synonyms"]=[]
+        data["variant"]["sku"]="gelo"
+        data["details"].update(category="Gelo",barcode=None)
+        update={k:data[k] for k in ("product","variant","details")}
+        another="5567999999905"
+        assert "nome" in await talk("Quero dois gelos e um regulador de gás",contact=another)
+        await talk("Cliente Catálogo",contact=another)
+        await talk("retirada",contact=another)
+        both=await talk("pix",contact=another)
+        assert "Gelo em cubos" in both and "Regulador de gás" in both and "R$ 37,50" in both
+        update.update(product_revision=ice["product_revision"],variant_revision=ice["variant_revision"])
+        update["details"]["allow_storefront"]=False
+        changed=await merchant.put(root+"/variants/"+str(ice["variant_id"]),json=update)
+        assert changed.status_code==200,changed.text
+        assert "expirou" in await talk("confirmo",contact=another)
+        assert "Gelo em cubos" not in await talk("catálogo",contact=another)
+        assert await orders()==[("whatsapp",2500,"confirmed")]
+        ice=next(r for r in (await merchant.get(root)).json()["items"] if r["name"]=="Gelo em cubos")
+        update.update(product_revision=ice["product_revision"],variant_revision=ice["variant_revision"])
+        update["details"]["allow_storefront"]=True
+        changed=await merchant.put(root+"/variants/"+str(ice["variant_id"]),json=update)
+        assert changed.status_code==200,changed.text
+        assert "Gelo em cubos" in await talk("catálogo",contact=another)
+        await talk("Quero dois gelos e um regulador",contact=another)
+        await talk("Cliente Catálogo",contact=another)
+        await talk("retirada",contact=another)
+        assert "R$ 37,50" in await talk("pix",contact=another)
+        assert "registrado" in await talk("CONFIRMO",contact=another)
+        assert sorted(await orders())==[("whatsapp",2500,"confirmed"),("whatsapp",3750,"confirmed")]
     paused=await c.client.put(config,json={"enabled":False,"expected_revision":c.device["revision"]})
     assert paused.status_code==200,paused.text
     c.device["revision"]=paused.json()["revision"]

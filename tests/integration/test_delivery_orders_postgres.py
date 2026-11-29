@@ -501,3 +501,28 @@ async def test_crm_enrollment_is_atomic_idempotent_and_addresses_are_reusable(on
         async with client(Actor("member",account_id=ctx.other)) as viewer:
             assert (await viewer.get(path)).status_code == 200
             assert (await viewer.post(path,json={**payload,"idempotency_key":uuid4().hex})).status_code == 403
+
+
+async def test_pos_accepts_household_lpg_and_water_as_a_single_counter_order(onboarding_db, monkeypatch):
+    tenant, actor = await business(onboarding_db, monkeypatch)
+    await complete_delivery_setup(onboarding_db, tenant)
+    root = f"/api/v1/tenants/{tenant}/delivery"
+    async with client(actor) as http:
+        lines = []
+        for name, category, sku in [("Botijão GLP P13", "Gás", "p13"), ("Água mineral", "Água", "agua")]:
+            product = new_product(name)
+            product["details"].update(category=category, barcode=None, allow_storefront=True)
+            product["variant"]["sku"] = sku
+            product["product"]["synonyms"] = []
+            created = await http.post(root+"/catalog", json=product)
+            assert created.status_code == 201, created.text
+            lines.append({"variant_id": created.json()["variant_id"], "quantity": 1})
+        base = {"items": lines, "mode": "counter"}
+        estimate = await http.post(root+"/orders/estimate", json=base)
+        assert estimate.status_code == 200 and estimate.json()["total_cents"] == 2500
+        order = await http.post(root+"/orders", json={**base, "intake_channel":"pos",
+            "estimate_version": estimate.json()["estimate_version"], "idempotency_key":uuid4().hex})
+        assert order.status_code == 201, order.text
+        view = await http.get(root+"/orders/"+order.json()["id"])
+        assert view.status_code == 200
+        assert "Botijão GLP P13" in view.text and "Água mineral" in view.text
