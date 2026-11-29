@@ -194,14 +194,15 @@
           '<div class="os-card"><span class="os-square-icon">'+icon('calendar')+'</span><div><small>Agendamento</small><strong>'+(policy.scheduling_enabled?'Ativo':'Desativado')+'</strong></div></div>'+
           '<div class="os-card"><span class="os-square-icon">'+icon('users')+'</span><div><small>Entregadores nesta página</small><strong>'+esc(String(couriers.items.length))+'</strong></div></div></div>'+
           coverage()+scheduling()+courierList()+
-          (canManagePolicy()?'<section class="os-card os-section-gap os-delivery-monitor"><div class="os-card-header"><div><h2>Central operacional</h2><p>Pedidos em andamento e última posição compartilhada pelos entregadores.</p></div>'+
+          (canManagePolicy()?'<section class="os-card os-section-gap os-delivery-monitor"><div class="os-card-header"><div><h2>Central operacional</h2><p>Pedidos em andamento e posições recentes dos entregadores disponíveis.</p></div>'+
             command('Consultar operação','logistics-positions','pin')+'</div>'+
-            '<label class="os-check"><input type="checkbox" data-logistics-auto> Atualizar a cada 20 segundos enquanto esta tela estiver aberta</label>'+
-            '<div data-logistics-positions aria-live="polite"><p class="os-help">Consulte a operação para acompanhar a fila e os entregadores em expediente.</p></div></section>':'')+
+            '<label class="os-check"><input type="checkbox" data-logistics-auto checked> Atualizar a cada 5 segundos enquanto esta tela estiver aberta</label>'+
+            '<div data-logistics-positions aria-live="polite"><p class="os-help">Carregando a operação em tempo real…</p></div></section>':'')+
           (canManagePolicy()&&policy.offering==='gas_agua'?'<section class="os-card os-section-gap"><div class="os-card-header">'+
             '<h2>Cadastro da revenda de GLP</h2>'+command('Consultar ANP','logistics-registry','search')+
             '</div><div data-logistics-registry aria-live="polite"></div></section>':'');
         window.OrionFields.refresh(output);
+        if(canManagePolicy())void readMonitor(output.querySelector('[data-logistics-positions]'));
       } catch (ex) {
         if (current()&&ticket===version) {
           const target=previousResults||output;
@@ -209,6 +210,20 @@
           target.removeAttribute('aria-busy');
         }
       }
+    }
+
+    function livePositionsPlot(rows){
+      const points=rows.filter(r=>r.available&&!r.stale&&r.location_at&&Number.isFinite(r.latitude)&&Number.isFinite(r.longitude));
+      if(!points.length)return '';
+      const minLat=Math.min(...points.map(r=>r.latitude)),maxLat=Math.max(...points.map(r=>r.latitude)),
+        minLon=Math.min(...points.map(r=>r.longitude)),maxLon=Math.max(...points.map(r=>r.longitude));
+      const dx=Math.max(maxLon-minLon,0.002),dy=Math.max(maxLat-minLat,0.002);
+      const cx=(minLon+maxLon)/2,cy=(minLat+maxLat)/2;
+      const markers=points.map((r,i)=>{
+        const x=250+(r.longitude-cx)/dx*380,y=125-(r.latitude-cy)/dy*170;
+        return '<g><title>'+esc(r.name)+'</title><circle cx="'+x+'" cy="'+y+'" r="12" fill="#2563eb" stroke="white" stroke-width="2"/><text x="'+x+'" y="'+(y+4)+'" fill="white" font-size="11" text-anchor="middle">'+(i+1)+'</text></g>';
+      }).join('');
+      return '<figure class="os-card"><figcaption>Posições simultâneas · '+points.length+' com GPS recente</figcaption><svg width="100%" viewBox="0 0 500 250" role="img" aria-label="Posições relativas dos entregadores, sem ruas"><rect x="1" y="1" width="498" height="248" rx="12" fill="none" stroke="currentColor" opacity=".3"/><path d="M250 15V235 M15 125H485" stroke="currentColor" stroke-dasharray="4 6" opacity=".2"/><text x="250" y="15" text-anchor="middle" fill="currentColor" font-size="10">Norte</text>'+markers+'</svg><p class="os-help">Visão relativa, sem ruas ou escala de distância. Abra a posição individual no mapa de ruas.</p><ol>'+points.map(r=>'<li>'+esc(r.name)+'</li>').join('')+'</ol></figure>';
     }
 
     async function readMonitor(region){
@@ -234,13 +249,14 @@
           (a.scheduled_past_due?'<p class="os-help">Atenção: '+esc(n(a.scheduled_past_due))+' entrega(s) agendada(s) com horário passado e ainda em aberto.</p>':'')+
           (a.unlinked_on_route?'<p class="os-help">'+esc(n(a.unlinked_on_route))+' entrega(s) em rota sem entregador cadastrado vinculado.</p>':'')+
           '<p class="os-help">Consulta em '+esc(stamp(a.observed_at))+' · '+esc(n(a.fresh_positions))+' posição(ões) recente(s).</p>'+
+          livePositionsPlot(result.items)+
           (result.items.length?table(['Entregador','Disponibilidade','Em rota','Aguardando aceite','Aguardando carga','Última posição'],result.items.map(row=>[
             esc(row.name)+'<br><small>Expediente desde '+esc(stamp(row.shift_started_at))+'</small>',
             esc(row.available?'Disponível':'Indisponível'),esc(n(row.on_route)),esc(n(row.waiting_acceptance)),esc(n(row.waiting_load??0)),
-            row.location_at&&Number.isFinite(row.latitude)&&Number.isFinite(row.longitude)?
-              '<span>'+esc((row.stale?'Desatualizada · ':'')+stamp(row.location_at))+'</span><br><a rel="noreferrer" target="_blank" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(row.latitude)+'&amp;mlon='+encodeURIComponent(row.longitude)+'">Ver posição no mapa</a>':
-              'Sem localização compartilhada'])):'<p class="os-help">Nenhum entregador em expediente.</p>')+
-          '<p class="os-help">A posição depende do compartilhamento voluntário com o aplicativo aberto. A partir de 3 minutos, é sinalizada como desatualizada. Disponibilidade não comprova estoque ou capacidade do veículo.</p>'+
+            row.available&&!row.stale&&row.location_at&&Number.isFinite(row.latitude)&&Number.isFinite(row.longitude)?
+              '<span>'+esc('GPS recente · '+stamp(row.location_at))+'</span><br><a rel="noreferrer" target="_blank" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(row.latitude)+'&amp;mlon='+encodeURIComponent(row.longitude)+'#map=17/'+encodeURIComponent(row.latitude)+'/'+encodeURIComponent(row.longitude)+'">Ver posição no mapa</a>':
+              row.stale?'Desatualizada · aguardando GPS':row.available?'Sem localização compartilhada':'GPS pausado'])):'<p class="os-help">Nenhum entregador em expediente.</p>')+
+          '<p class="os-help">A posição depende do GPS autorizado. Após 30 segundos sem atualização, as coordenadas são ocultadas. A disponibilidade não comprova capacidade do veículo.</p>'+
           (routeButton?'<div class="os-actions">'+routeButton('Ver entregas','entregas-delivery','os-outline os-small','deliveryTruck')+'</div>':'');
         region.dataset.loaded='true';
       }catch(ex){
@@ -251,10 +267,10 @@
           if(auto.checked){
             const tick=()=>{
               if(!current()||!region.isConnected||!auto.checked||!canManagePolicy())return;
-              if(document.visibilityState==='hidden'){monitorTimer=setTimeout(tick,20000);return;}
+              if(document.visibilityState==='hidden'){monitorTimer=setTimeout(tick,5000);return;}
               void readMonitor(region);
             };
-            monitorTimer=setTimeout(tick,20000);
+            monitorTimer=setTimeout(tick,5000);
           }
         }
       }
