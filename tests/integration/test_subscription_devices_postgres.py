@@ -878,3 +878,86 @@ async def test_delivery_whatsapp_connection_slow_receipt_cannot_block_live_qr(de
     result=(await c.client.get(endpoint)).json()
     assert result["operation"]["status"]=="failed" and result["device"]["capabilities"]["connect"]
     assert len([v for v in c.bridge.calls if v[1]=="device/connect"])==1
+
+
+@pytest.mark.asyncio
+async def test_delivery_whatsapp_connection_reclaims_only_proven_stale_removal_on_owner_connect(device_case, monkeypatch):
+    c=device_case
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE business_onboarding SET
+          configuration=jsonb_set(configuration,'{niche}',to_jsonb(CAST(:niche AS text)))
+          WHERE tenant_id=:t"""),{"niche":"delivery_distribuicao","t":c.tenant})
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS",str(c.tenant))
+    await create(c)
+    await action(c,"connect")
+    initial_id=c.device["id"]
+    initial_revision=c.device["revision"]
+    initial_scope=scope(c)
+    c.bridge.lose_finish=True
+    c.bridge.timeout_after_result=True
+    removed=await action(c,"remove")
+    assert removed["operation"]["status"]=="uncertain"
+    oid=removed["operation"]["id"]
+    detail=c.prefix+"/"+initial_id
+    endpoint=detail+"/actions"
+    receipt={**initial_scope,"operation_id":oid,"action":"remove","status":"uncertain",
+             "error_code":"DEVICE_OPERATION_UNAVAILABLE"}
+    c.bridge.results[oid]=receipt
+    async def reconnect(key=None):
+        return await c.client.post(endpoint,json={"action":"connect","expected_revision":initial_revision,
+                                                   "idempotency_key":str(key or uuid4())})
+    # A fresh operation cannot be superseded, even when the owner asks.
+    assert (await reconnect()).status_code==409
+    assert not (await c.client.get(detail)).json()["device"]["capabilities"]["recover_connect"]
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE subscription_device_operations SET
+            created_at=clock_timestamp()-interval '19 hours',
+            started_at=clock_timestamp()-interval '19 hours'
+            WHERE id=:o"""),{"o":UUID(oid)})
+        await db.execute(text("""UPDATE qr_channels SET lease_owner=:owner,
+            lease_expires_at=clock_timestamp()+interval '30 seconds' WHERE id=:c"""),
+            {"owner":uuid4(),"c":c.row["id"]})
+    assert not (await c.client.get(detail)).json()["device"]["capabilities"]["recover_connect"]
+    assert (await reconnect()).status_code==409
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("UPDATE qr_channels SET lease_owner=NULL,lease_expires_at=NULL WHERE id=:c"),{"c":c.row["id"]})
+        before=dict((await db.execute(text("SELECT * FROM subscription_devices WHERE id=:d"),
+                        {"d":UUID(initial_id)})).mappings().one())
+        fence_before=await db.scalar(text("SELECT fence FROM qr_channels WHERE id=:c"),{"c":c.row["id"]})
+    item=(await c.client.get(detail)).json()["device"]
+    assert item["status"]=="removing" and item["capabilities"]["recover_connect"]
+    # A passive read must not cancel the removal or prepare another socket.
+    assert (await c.client.get(detail+"/operations/"+oid)).json()["operation"]["status"]=="uncertain"
+    c.bridge.results[oid]={**receipt,"generation":str(uuid4())}
+    assert (await reconnect()).status_code==409
+    c.bridge.results[oid]={"operation_id":oid,"status":"uncertain","recorded":False}
+    assert (await reconnect()).status_code==409
+    c.bridge.results[oid]=receipt
+    c.bridge.lose_finish=c.bridge.timeout_after_result=False
+    key=uuid4()
+    count=sum(x[1]=="device/connect" and x[2]=="POST" for x in c.bridge.calls)
+    response=await reconnect(key)
+    assert response.status_code==202,response.text
+    value=response.json()
+    assert value["operation"]["status"]=="succeeded"
+    assert value["device"]["id"]==initial_id and value["device"]["revision"]==initial_revision+1
+    assert (await reconnect(key)).json()["operation"]==value["operation"]
+    assert sum(x[1]=="device/connect" and x[2]=="POST" for x in c.bridge.calls)==count+1
+    assert sum(x[1]=="device/remove" and x[2]=="POST" for x in c.bridge.calls)==1
+    current=(await c.client.get(detail)).json()["device"]
+    assert current["status"]=="qr_ready" and current["pending_operation"] is None
+    assert (await c.client.get(detail+"/qr")).json()["image"]
+    async with c.ctx.migration.connect() as db:
+        after=dict((await db.execute(text("SELECT * FROM subscription_devices WHERE id=:d"),
+                        {"d":UUID(initial_id)})).mappings().one())
+        old=dict((await db.execute(text("SELECT * FROM subscription_device_operations WHERE id=:o"),
+                        {"o":UUID(oid)})).mappings().one())
+        fence_after=await db.scalar(text("SELECT fence FROM qr_channels WHERE id=:c"),{"c":c.row["id"]})
+    assert after["generation"]==before["generation"] and after["settings"]==before["settings"]
+    assert after["removed_at"] is None and fence_after>fence_before
+    assert old["status"]=="failed" and old["error_code"]=="remove_superseded_by_connect"
+    # A late successful deletion callback cannot delete the recovered device.
+    late=await internal(c,"/control/finish",{**initial_scope,"operation_id":oid,"status":"succeeded"},
+                        headers=c.bridge.headers(c.row))
+    assert late.status_code==200 and late.json()["status"]=="failed"
+    assert (await c.client.get(detail)).json()["device"]["id"]==initial_id

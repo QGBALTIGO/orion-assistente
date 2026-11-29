@@ -588,3 +588,43 @@ test('Delivery reads the authoritative device when operation status is unavailab
   assert.ok(h.document.querySelector('.os-device-connected'));
   assert.equal(writes(h).length,1);assert.deepEqual(h.errors,[]);
 });
+
+
+for(const method of ['qr','code'])test('Delivery '+method+' explicitly resumes stale uncertain deletion without creating another device',async t=>{
+  const old=operation('remove',device(),'uncertain').operation;
+  const item=device({status:'removing',revision:3,pending_operation:old,
+    capabilities:{...device().capabilities,connect:false,qr:false,pair:false,remove:false,recover_connect:true},
+    connection_health:{state:'needs_attention',action:'inspect_session_state'}});
+  const next=ready({revision:4,pending_operation:null});
+  const h=await makeDevices({simple:true,data:listing([item]),respond(path,verb,payload,server){
+    if(path.endsWith('/operations/'+operationId))return {operation:old,device:item};
+    if(path.endsWith('/actions')&&verb==='POST'){
+      assert.equal(payload.action,'connect');assert.equal(payload.expected_revision,3);
+      server.data=listing([next]);
+      return operation('connect',next,'succeeded',{id:'99999999-9999-4999-8999-999999999999'});
+    }
+  }});
+  t.after(()=>h.close());
+  assert.equal(writes(h).length,0);
+  assert.ok(h.document.querySelector('.os-sd-guide'));
+  h.click('[data-sd-method='+method+']');await flush();
+  h.click(act('confirm-guide'));await flush();
+  assert.equal(writes(h).length,1);
+  assert.equal(writes(h)[0].data.action,'connect');
+  assert.equal(h.controller.getState().pending,null);
+  if(method==='qr')assert.ok(h.document.querySelector('[data-sd-qr] img'));
+  else assert.equal(h.document.querySelector('[data-sd-form=pair] button[type=submit]').disabled,false);
+  assert.deepEqual(h.errors,[]);
+});
+test('Delivery does not supersede a pending removal without server eligibility',async t=>{
+  const old=operation('remove',device(),'uncertain').operation;
+  const item=device({status:'removing',pending_operation:old,capabilities:{...device().capabilities,connect:false,qr:false,pair:false,recover_connect:false}});
+  const h=await makeDevices({simple:true,data:listing([item]),respond(path){if(path.endsWith('/operations/'+operationId))return {operation:old,device:item};}});
+  t.after(()=>h.close());
+  h.click(act('confirm-guide'));await flush();
+  assert.match(h.element('.os-sd-simple-wait-message').textContent,/Exclusão anterior pendente/);
+  await h.tick(8000);
+  assert.equal(writes(h).length,0);
+  assert.equal(h.document.querySelector('[data-sd-qr]'),null);
+  assert.deepEqual(h.errors,[]);
+});
