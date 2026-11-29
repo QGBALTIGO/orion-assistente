@@ -1,0 +1,65 @@
+name: Orion - Carregamento e tema do entregador
+on:
+  push:
+    branches: [codex/driver-session-visual-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:ef02a189a9853a354e9a54692957d6423552e2f8fb9ecc9036345c25be310ce3
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:driver-session-${{ github.sha }}
+      PREDECESSOR: 3278a4e83458ca4afc159a9e4cfc279fba1203f0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Overlay somente nos tres assets sobre a imagem ativa
+        run: |
+          set -euo pipefail
+          files=(app/static/orion-delivery-driver.html app/static/orion-delivery-driver.css app/static/orion-delivery-driver.js)
+          git diff "$PREDECESSOR" HEAD -- "${files[@]}" > /tmp/driver-session.patch
+          test -s /tmp/driver-session.patch
+          docker pull "$BASE"
+          cid=$(docker create "$BASE")
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          mkdir -p /tmp/orion-overlay/source/app/static /tmp/orion-original/app/static
+          for f in "${files[@]}"; do
+            docker cp "$cid:/srv/app/$f" "/tmp/orion-overlay/source/$f"
+            cp "/tmp/orion-overlay/source/$f" "/tmp/orion-original/$f"
+          done
+          (cd /tmp/orion-overlay/source && git apply --check /tmp/driver-session.patch && git apply /tmp/driver-session.patch)
+          cp -a /tmp/orion-overlay/source /tmp/orion-reverse
+          (cd /tmp/orion-reverse && git apply --reverse /tmp/driver-session.patch)
+          diff -r /tmp/orion-original /tmp/orion-reverse
+          printf 'FROM %s\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision="%s"\n' "$BASE" "$GITHUB_SHA" > /tmp/orion-overlay/Dockerfile
+          docker build --platform linux/amd64 -t "$IMAGE" /tmp/orion-overlay
+          for f in "${files[@]}"; do cp "/tmp/orion-overlay/source/$f" "$f"; done
+      - name: Chromium e WebKit - sessao, temas, acesso e regressao
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-delivery-driver.js
+          python -m pip install 'pytest>=8,<10' 'pytest-asyncio>=0.24,<2' -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q tests/e2e/test_driver_session_visual.py tests/e2e/test_driver_dashboard_parity.py tests/e2e/test_driver_settings_workspace.py
+      - name: Publicar imagem candidata somente apos testes
+        run: |
+          docker push "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}' | tee -a "$GITHUB_STEP_SUMMARY"
