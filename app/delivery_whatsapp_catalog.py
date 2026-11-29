@@ -14,7 +14,7 @@ VARIANTS = """
            d.category, d.allow_pickup, d.allow_delivery, d.exchange_container_id,
            m.brand, m.preset_image, v.unit_price_cents,
            s.label, s.description, s.kind, s.sort_order,
-           i.mode, i.observed_at, i.valid_until, i.quantity_on_hand, i.reserved_quantity
+           i.mode, i.source, i.observed_at, i.valid_until, i.quantity_on_hand, i.reserved_quantity
     FROM commercial_variants v
     JOIN commercial_products p ON (p.tenant_id,p.id)=(v.tenant_id,v.product_id)
     JOIN delivery_variant_details d ON (d.tenant_id,d.variant_id)=(v.tenant_id,v.id)

@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from app.commercial_schemas import QuoteLineRequest
 from app import commercial_fulfillment as fulfillment
+from app.inventory_availability import DELIVERY_LEDGER, available_quantity
 from app.database import tenant_transaction
 from app.tenant_access import check_access
 
@@ -108,6 +109,8 @@ async def write_variant(db, tenant, product_id, variant, access, *, variant_id=N
 async def observe_stock(db, tenant, variant_id, payload, access):
     check_access(access.role, "draft")
     stock = payload.stock
+    if stock.source == DELIVERY_LEDGER:
+        raise HTTPException(422, "O saldo gerenciado só pode ser iniciado pela contagem de estoque do Delivery")
     if stock.observed_at and stock.observed_at > now_utc() + timedelta(seconds=60):
         raise HTTPException(422, "A observação de estoque não pode estar no futuro")
     async with tenant_transaction(db, tenant):
@@ -211,11 +214,10 @@ def calculate(lines, now):
         if not exact:
             reasons.add("non_fixed_price")
         known = line["mode"] == "tracked"
-        fresh = known and line["observed_at"] <= now < line["valid_until"]
-        available = line["quantity_on_hand"] - line["reserved_quantity"] if fresh else None
+        available = available_quantity(line, now)
         if not known:
             reasons.add("unknown_stock")
-        elif not fresh:
+        elif available is None:
             reasons.add("stale_stock")
         elif available < line["quantity"]:
             reasons.add("insufficient_stock")

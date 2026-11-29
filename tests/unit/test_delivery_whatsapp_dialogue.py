@@ -167,3 +167,29 @@ def test_restricted_request_preserves_cart_and_does_not_treat_bleach_as_water():
     reply, proposal = wa.restricted_request("Queria um gás e duas águas", [WATER], state, NOW)
     assert "2 × Água mineral" in reply and proposal["partial_items"] == CART["items"]
     assert "partial_items" not in state
+
+
+@pytest.mark.parametrize("phrase,quantity", [("20 litros", 3), ("a de 20 L", 3), ("opção 1", 3),
+                                             ("quero uma água de 20 litros", 1)])
+def test_variant_choice_keeps_requested_quantity_and_uses_previous_numbering(phrase, quantity):
+    water10 = {**WATER, "variant_id": "water10", "name": "Água mineral 10 L", "label": "Água mineral 10 L"}
+    rows = [WATER, water10]
+    group, = wa.variant_choices(wa.interpret_items("quero três águas", rows), rows)
+    indexed = {r["variant_id"]: r for r in reversed(rows)}
+    assert wa.choose_variant(phrase, group, indexed) == {"variant_id": WATER["variant_id"], "quantity": quantity}
+    assert wa.choose_variant("5 litros", group, indexed) is None
+    assert wa.choose_variant("opção 1", group, {"water10": water10}) is None
+
+
+def test_stock_explains_reserved_and_external_and_future_counts():
+    from app.inventory_availability import DELIVERY_LEDGER
+    line = {"variant_id": WATER["variant_id"], "quantity": 2}
+    def message(**values):
+        row = {**WATER, **values}
+        return wa.stock_problem([line], {line["variant_id"]: row}, NOW)
+    assert "1 unidade disponível" in message(reserved_quantity=4)
+    assert "esgotado" in message(reserved_quantity=5)
+    assert "confira o estoque" in message(mode="unknown", observed_at=None, valid_until=None)
+    assert "confira o estoque" in message(valid_until=NOW)
+    assert not message(source=DELIVERY_LEDGER, valid_until=NOW)
+    assert "confira o estoque" in message(source=DELIVERY_LEDGER, observed_at=NOW + timedelta(minutes=5))

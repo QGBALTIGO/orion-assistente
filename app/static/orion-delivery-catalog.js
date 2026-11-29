@@ -69,9 +69,14 @@
       revealActiveTab(byId('osDeliveryTab-'+filters.tab));
     }
 
+    function stockCurrent(item) {
+      if (item.mode !== 'tracked' || (item.observed_at && Date.parse(item.observed_at) > Date.now())) return false;
+      return item.stock_managed === true || Date.parse(item.valid_until) > Date.now();
+    }
+
     function stockLabel(item) {
       if (item.mode !== 'tracked') return badge('pending','Sem contagem');
-      if (!(Date.parse(item.valid_until) > Date.now())) return badge('pending','Contagem vencida');
+      if (!stockCurrent(item)) return badge('pending','Contagem vencida');
       if (item.quantity_on_hand - (item.reserved_quantity||0) <= 0) return badge('pending','Sem estoque');
       if (item.quantity_on_hand - (item.reserved_quantity||0) <= item.minimum_quantity) return badge('pending','Estoque baixo');
       return '';
@@ -83,8 +88,9 @@
         item.price_kind==='fixed'?money(item.unit_price_cents):
           prices.find(([key])=>key===item.price_kind)?.[1];
       const available=item.quantity_on_hand==null?null:item.quantity_on_hand-(item.reserved_quantity||0);
-      const tracked=item.mode==='tracked'&&Date.parse(item.valid_until)>Date.now();
-      const channelLabels={ready:['Apto no catálogo','success'],stock_unavailable:['Sem estoque válido','warning'],review:['Revisar aprovação','warning'],
+      const tracked=stockCurrent(item);
+      const channelLabels={ready:['Apto no catálogo','success'],stock_unavailable:['Sem estoque válido','warning'],
+        stock_unverified:['Atualizar contagem','warning'],stock_empty:['Sem unidades disponíveis','warning'],review:['Revisar aprovação','warning'],
         not_selected:['Não selecionado','neutral'],disabled:['Canal desabilitado','neutral'],price_required:['Requer preço fixo','neutral'],
         restricted:['Restrito no WhatsApp','warning'],configure_store:['Configurar Loja rápida','warning'],not_eligible:['Categoria sem atendimento','neutral'],no_mode:['Sem modalidade compatível','warning']};
       const channel=channelLabels[item.whatsapp_catalogue_status];
@@ -200,7 +206,7 @@
     }
 
     function stockEditor(item) {
-      const isFresh=item.mode==='tracked'&&Date.parse(item.valid_until)>Date.now();
+      const isFresh=stockCurrent(item);
       const content='<div class="od-inventory-adjust"><p class="od-inventory-item-name">'+esc(item.name+' · '+item.variant_name)+'</p><div class="od-inventory-balance">'+
         '<span>Saldo atual <strong>'+esc(item.quantity_on_hand??'—')+'</strong></span><span>Reservado <strong>'+esc(item.reserved_quantity??'—')+'</strong></span></div><div class="od-inventory-pair">'+
         selectField('Movimento','movement',isFresh?movements:movements.slice(2),isFresh?'purchase':'count')+

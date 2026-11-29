@@ -30,7 +30,7 @@ def run(browser,width,theme):
       const tenant='10000000-0000-4000-8000-000000000001';
       const features=['plan.manage','account.manage','business.setup'];
       const effective_plan={code:'none',name:'Sem acesso ativo',source:'none',status:'inactive',active:false,valid_until:null,version:1,revision:'synthetic-none',features,permissions:Object.fromEntries(features.map(f=>[f,true])),limits:{max_professionals:0,active_professionals:0,excess_professionals:0},manual_assignment:null,commercial_subscription:null,trial:null,platform_workspace:false,delivery_catalog_preview:true};
-      const rows=[{variant_id:V,product_id:P,name:'Água mineral 20 L',variant_name:'Unidade',category:'Água',brand:'Fonte',price_kind:'fixed',unit_price_cents:1000,product_active:true,variant_active:true,product_revision:1,variant_revision:1,inventory_revision:1,mode:'tracked',quantity_on_hand:10,reserved_quantity:0,valid_until:new Date(Date.now()+86400000).toISOString(),minimum_quantity:1,whatsapp_catalogue_status:'ready',unit:'un',allow_delivery:true,allow_pickup:true,sell_internally:true},
+      const rows=[{variant_id:V,product_id:P,name:'Água mineral 20 L',variant_name:'Unidade',category:'Água',brand:'Fonte',price_kind:'fixed',unit_price_cents:1000,product_active:true,variant_active:true,product_revision:1,variant_revision:1,inventory_revision:1,mode:'tracked',quantity_on_hand:10,reserved_quantity:1,stock_managed:true,observed_at:'2020-01-01T00:00:00Z',valid_until:'2020-01-02T00:00:00Z',minimum_quantity:1,whatsapp_catalogue_status:'ready',unit:'un',allow_delivery:true,allow_pickup:true,sell_internally:true},
         {variant_id:'54000000-0000-4000-8000-000000000004',product_id:'54000000-0000-4000-8000-000000000005',name:'Produto com nome longo para verificar o alinhamento',variant_name:'Unidade',category:'Outros',price_kind:'fixed',unit_price_cents:55500,product_active:true,variant_active:true,product_revision:1,variant_revision:1,inventory_revision:1,mode:'tracked',quantity_on_hand:100,reserved_quantity:0,valid_until:'2020-01-01T00:00:00Z',minimum_quantity:1,whatsapp_catalogue_status:'restricted'}];
       window.qa=[];
       const result=items=>({items,offset:0,limit:25,has_more:false,categories:['Água','Outros']});
@@ -67,6 +67,8 @@ def run(browser,width,theme):
     search.fill("Água");expect(cards).to_have_count(1)
     search.fill("");expect(cards).to_have_count(2)
     first=cards.first
+    expect(first.locator(".od-available-stock strong")).to_have_text("9")
+    expect(first.get_by_text("Contagem vencida",exact=True)).to_have_count(0)
     controls=first.locator(".od-product-actions").locator(":scope > button, :scope > details > summary")
     assert controls.count()==3
     bounds=[controls.nth(i).bounding_box() for i in range(3)]
@@ -133,7 +135,8 @@ def run(browser,width,theme):
 with sync_playwright() as p:
     for engine in (p.chromium,p.webkit):
         browser=engine.launch(headless=True)
-        for width,theme in ((320,"light"),(390,"dark"),(430,"light"),(768,"light"),(1440,"dark")):
-            run(browser,width,theme)
-            print("PASS",engine.name,width,theme,flush=True)
+        for width in (320,360,390,430,768,1024,1440):
+            for theme in ("light","dark"):
+                run(browser,width,theme)
+                print("PASS",engine.name,width,theme,flush=True)
         browser.close()

@@ -18,6 +18,12 @@ SERVICES = {
         "app/static/orion-delivery-catalog.js", "app/static/orion-delivery-editor.js",
         "app/static/orion-suite.js",
     ]),
+    "stock": ("/srv/app/", "", [
+        "app/inventory_availability.py", "app/commercial_service.py", "app/delivery_catalog.py",
+        "app/delivery_purchasing.py", "app/delivery_reports_ops.py", "app/delivery_storefront.py",
+        "app/delivery_whatsapp.py", "app/delivery_whatsapp_catalog.py", "app/qr_commerce_store.py",
+        "app/static/orion-delivery-catalog.js", "scripts/qualify_delivery_test_store.py",
+    ]),
     "bridge": ("/srv/qr/", "qr-bridge/", [
         "src/channel-session.mjs", "src/inbound-recipient.mjs",
         "src/outbound-health.mjs", "src/pilot-recipient.mjs",
@@ -74,7 +80,7 @@ def build():
                            f'LABEL org.opencontainers.image.base.name="{base}"'])
         (root / "Dockerfile").write_text("\n".join(dockerfile)+"\n")
         run("docker", "build", "--platform", "linux/amd64", "-t", image, str(root))
-        if kind in {"api", "catalog"}:
+        if kind in {"api", "catalog", "stock"}:
             cid = subprocess.check_output(["docker", "create", image], text=True).strip()
             try:
                 run("docker", "cp", f"{cid}:/srv/app/app/static/.", "app/static/")

@@ -1,0 +1,118 @@
+name: Delivery · estoque e pedidos do atendente
+on:
+  push:
+    branches: [codex/delivery-estoque-atendente-20261129]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: barber_saas_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-postgres-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -d barber_saas_e2e" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:e996df77b47004d070c162dfa992347c625aa7b7d0bfa07e75ecd9421ac9caf7
+      BEFORE: b3acb36a7b74465f2481a2ddcfc5830f36620a45
+      SERVICE: stock
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:estoque-atendente-${{ github.sha }}
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas_e2e
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/barber_saas_e2e
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/barber_saas_e2e
+      REDIS_URL: redis://127.0.0.1:6379/15
+      SUPPORT_API_TOKEN: synthetic-delivery-assistant-test-token-never-use-in-production
+      REQUIRE_POSTGRES_TESTS: '1'
+      PANEL_EMAIL_ENABLED: '0'
+      PANEL_EMAIL_LIVE_SEND: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Empacotar somente os arquivos revisados
+        run: python scripts/package_delivery_reply_health.py
+      - name: Banco descartavel para validar recuperacao
+        env:
+          PGPASSWORD: ci-postgres-only
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -d barber_saas_e2e -v ON_ERROR_STOP=1 \
+            -v db_name=barber_saas_e2e -v runtime_password=ci-runtime-only -v migrator_password=ci-migrator-only -v support_password=ci-support-only \
+            -f infra/postgres/init/001-roles.sql
+          docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$IMAGE" -m alembic upgrade 0119_delivery_invite_email
+          docker run --rm --network host \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL -e SUPPORT_API_TOKEN -e REQUIRE_POSTGRES_TESTS \
+            -e PANEL_EMAIL_ENABLED -e PANEL_EMAIL_LIVE_SEND \
+            -v "$GITHUB_WORKSPACE/tests:/srv/app/tests:ro" --entrypoint python "$IMAGE" -m pytest -q -ra -o cache_dir=/tmp/orion-pytest \
+            tests/unit/test_delivery_whatsapp_dialogue.py \
+            tests/integration/test_delivery_wa_stock_postgres.py \
+            tests/integration/test_commercial_catalog_postgres.py \
+            tests/integration/test_delivery_catalog_postgres.py::test_catalog_and_ledger_roundtrip \
+            tests/integration/test_delivery_catalog_postgres.py::test_supplier_receipt_retries_and_updates_stock_and_payable_atomically \
+            tests/integration/test_delivery_orders_postgres.py::test_last_stock_cannot_be_reserved_twice_and_cancel_releases \
+            tests/integration/test_subscription_devices_postgres.py::test_delivery_whatsapp_connection_checkout_with_same_device_and_explicit_confirmation \
+            tests/integration/test_delivery_orders_postgres.py::test_pos_accepts_household_lpg_and_water_as_a_single_counter_order \
+            tests/integration/test_delivery_storefront_postgres.py::test_owner_publication_filters_draft_and_restricted_products
+      - name: Iniciar a API empacotada e conferir a saúde por HTTP
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --network host -e PORT=18784 -e APP_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL \
+            -e SUPPORT_API_TOKEN -e PANEL_EMAIL_ENABLED -e PANEL_EMAIL_LIVE_SEND "$IMAGE" python -m scripts.start_api)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          for attempt in $(seq 1 35); do
+            if body=$(curl -fsS --max-time 2 http://127.0.0.1:18784/health 2>/dev/null); then
+              python -c 'import json,sys; assert json.loads(sys.argv[1])["status"] == "ok"' "$body"
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true || break
+            sleep 1
+          done
+          docker logs --tail 40 "$cid"
+          exit 1
+      - name: Regressoes do painel e WhatsApp
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-subscription-devices.js
+          node --check app/static/orion-suite.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/subscription-devices.test.mjs ui-tests/delivery-catalog.test.mjs
+      - name: Validar QR e atendente em Chromium e WebKit
+        run: |
+          set -euo pipefail
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python tests/e2e/browser_delivery_simple_whatsapp.py
+          python tests/e2e/browser_delivery_inventory.py
+      - name: Publicar a imagem validada
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+          docker push "$IMAGE" | tee /tmp/published
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' /tmp/published | tail -1)
+          test "${#digest}" = 71
+          docker pull "ghcr.io/qgbaltigo/orion-assistente-api@$digest"
+          echo "ORION_RELEASE_DIGEST=$digest REVISION=$GITHUB_SHA"
