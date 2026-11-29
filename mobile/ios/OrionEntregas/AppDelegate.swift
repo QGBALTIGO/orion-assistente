@@ -14,7 +14,7 @@ import CoreLocation
 }
 
 enum PortalPolicy {
-    static let hosts:Set<String>=["orionagenda.pro","orion-assistente-production.up.railway.app"]
+    static let hosts:Set<String> =["orionagenda.pro","orion-assistente-production.up.railway.app"]
     static func trusted(_ url:URL?) -> (origin:String,tenant:String)? {
         guard let url, let c=URLComponents(url:url,resolvingAgainstBaseURL:false),c.scheme=="https",let h=c.host,hosts.contains(h),c.user==nil,c.password==nil,c.port==nil,c.fragment==nil else{return nil}
         let parts=c.percentEncodedPath.split(separator:"/").map(String.init)
@@ -46,32 +46,32 @@ final class PortalController:UIViewController,WKNavigationDelegate,WKScriptMessa
     private struct Session:Equatable {let origin:String,tenant:String,key:String,csrf:String}
     override func viewDidLoad(){
         super.viewDidLoad()
-        view.backgroundColor=.systemBackground
+        view.backgroundColor = .systemBackground
         manager.delegate=self
         manager.desiredAccuracy=kCLLocationAccuracyBest
         manager.distanceFilter=kCLDistanceFilterNone
-        manager.activityType=.automotiveNavigation
+        manager.activityType = .automotiveNavigation
         manager.pausesLocationUpdatesAutomatically=false
         manager.allowsBackgroundLocationUpdates=true
         manager.showsBackgroundLocationIndicator=true
         if let raw=UserDefaults.standard.string(forKey:"portal"),let url=URL(string:raw),PortalPolicy.trusted(url) != nil {open(url)}else{setup()}
     }
     private func setup(){
-        let title=UILabel();title.text="Orion Entregas";title.font=.boldSystemFont(ofSize:26)
+        let title=UILabel();title.text="Orion Entregas";title.font = .boldSystemFont(ofSize:26)
         let info=UILabel();info.text="Cole o link oficial da central do entregador. A localização é compartilhada somente enquanto você estiver disponível e autorizar.";info.numberOfLines=0
-        let input=UITextField();input.placeholder="https://orionagenda.pro/entregador/…";input.borderStyle=.roundedRect;input.keyboardType=.URL;input.autocapitalizationType=.none;input.autocorrectionType=.no
+        let input=UITextField();input.placeholder="https://orionagenda.pro/entregador/…";input.borderStyle = .roundedRect;input.keyboardType = .URL;input.autocapitalizationType = .none;input.autocorrectionType = .no
         let button=UIButton(type:.system);button.setTitle("Abrir central",for:.normal)
         button.addAction(UIAction{[weak self,weak input] _ in
             guard let self,let raw=input?.text,let u=URL(string:raw.trimmingCharacters(in:.whitespacesAndNewlines)),PortalPolicy.trusted(u) != nil else{return}
             UserDefaults.standard.set(u.absoluteString,forKey:"portal");self.open(u)
         },for:.touchUpInside)
-        let stack=UIStackView(arrangedSubviews:[title,info,input,button]);stack.axis=.vertical;stack.spacing=16;stack.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(stack)
+        let stack=UIStackView(arrangedSubviews:[title,info,input,button]);stack.axis = .vertical;stack.spacing=16;stack.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(stack)
         NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:28),stack.leadingAnchor.constraint(equalTo:view.leadingAnchor,constant:24),stack.trailingAnchor.constraint(equalTo:view.trailingAnchor,constant:-24)])
     }
     private func open(_ url:URL){
         guard let trusted=PortalPolicy.trusted(url) else{return}
         portal=url;origin=trusted.origin;tenant=trusted.tenant;view.subviews.forEach{$0.removeFromSuperview()}
-        let config=WKWebViewConfiguration();config.websiteDataStore=.default();config.userContentController.add(self,name:"OrionNativeLocation")
+        let config=WKWebViewConfiguration();config.websiteDataStore = .default();config.userContentController.add(self,name:"OrionNativeLocation")
         let web=WKWebView(frame:.zero,configuration:config);self.web=web;web.navigationDelegate=self;web.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(web)
         NSLayoutConstraint.activate([web.leadingAnchor.constraint(equalTo:view.leadingAnchor),web.trailingAnchor.constraint(equalTo:view.trailingAnchor),web.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor),web.bottomAnchor.constraint(equalTo:view.bottomAnchor)])
         web.load(URLRequest(url:url))
