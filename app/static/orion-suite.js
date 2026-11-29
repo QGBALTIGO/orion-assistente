@@ -1105,32 +1105,20 @@
     else{f.periodStart=shiftDay(today,value==='today'?0:value==='week'?-6:-29);f.periodEnd=today;}
     f.financeOffset=0;f.financeChartGroup='';f.financeChartIndex=null;f.financeRangeChoice={type:value,start:f.periodStart,end:f.periodEnd};return true;
   }
-  function previousFinancePeriod(){
-    const {periodStart:start,periodEnd:end}=state.filters;
-    const days=Math.round((dayDate(end)-dayDate(start))/86400000)+1;
-    if(!Number.isFinite(days)||days<1||days>366)return null;
-    const previous={start_date:shiftDay(start,-days),end_date:shiftDay(start,-1)};
-    return previous.start_date<'1900-01-01'?null:previous;
-  }
   function deliveryFinanceAvailable(value){return value!==null&&value!==undefined&&Number.isSafeInteger(Number(value));}
-  function deliveryFinanceMetrics(s,previous){
+  function deliveryFinanceMetrics(s){
     const available=deliveryFinanceAvailable,value=key=>available(s[key])?money(s[key]):'—';
-    const compare=key=>{
-      if(!available(s[key])||!available(previous?.[key]))return '';
-      const diff=Number(s[key])-Number(previous[key]);if(!Number.isSafeInteger(diff))return '';
-      return diff===0?'Sem mudança vs. período anterior':(diff>0?'+ ':'− ')+money(Math.abs(diff))+' vs. período anterior';
-    };
-    // Exact card composition used by Dashboard (not a finance-only metric skin).
-    const card=(key,label,amount,symbol,tone,note,comparison='')=>'<article class="os-card os-delivery-dashboard-metric" data-finance-kpi="'+key+'" data-tone="'+tone+'"><div class="os-delivery-dashboard-metric-label"><span class="os-square-icon">'+icon(symbol)+'</span><span>'+esc(label)+'</span></div><strong>'+esc(amount)+'</strong><p>'+esc(note)+'</p>'+(comparison?'<p>'+esc(comparison)+'</p>':'')+'</article>';
-    const income=number(s.income_cents),balance=number(s.balance_cents),count=number(s.count);
+    // Shared Dashboard card, compact when the metric does not need a caption.
+    const card=(key,label,amount,symbol,tone)=>'<article class="os-card os-delivery-dashboard-metric" data-density="compact" data-finance-kpi="'+key+'" data-tone="'+tone+'"><div class="os-delivery-dashboard-metric-label"><span class="os-square-icon">'+icon(symbol)+'</span><span>'+esc(label)+'</span></div><strong>'+esc(amount)+'</strong></article>';
+    const income=number(s.income_cents),balance=number(s.balance_cents);
     const margin=income>0&&available(s.balance_cents)?new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(balance/income*100)+'%':'—';
     return '<div class="os-delivery-dashboard-metrics" data-finance-metrics aria-label="Indicadores financeiros">'+
-      card('income_cents','Entradas',value('income_cents'),'chart','revenue','Recebidas',compare('income_cents'))+
-      card('expense_cents','Saídas',value('expense_cents'),'arrowDown','warning','Pagas',compare('expense_cents'))+
-      card('balance_cents','Resultado',value('balance_cents'),'wallet',balance<0?'warning':'success','Resultado do período. Não é o saldo bancário.',compare('balance_cents'))+
-      card('pending_income_cents','A receber',value('pending_income_cents'),'clock','primary','Pendências do caixa',compare('pending_income_cents'))+
-      card('pending_expense_cents','A pagar',value('pending_expense_cents'),'calendarClock','warning','Pendências do caixa',compare('pending_expense_cents'))+
-      card('margin','Margem de caixa',margin,'activity','violet',count.toLocaleString('pt-BR')+' lançamento(s) no período')+'</div>';
+      card('income_cents','Entradas',value('income_cents'),'chart','revenue')+
+      card('expense_cents','Saídas',value('expense_cents'),'arrowDown','warning')+
+      card('balance_cents','Resultado',value('balance_cents'),'wallet',balance<0?'warning':'success')+
+      card('pending_income_cents','A receber',value('pending_income_cents'),'clock','primary')+
+      card('pending_expense_cents','A pagar',value('pending_expense_cents'),'calendarClock','warning')+
+      card('margin','Margem de caixa',margin,'activity','violet')+'</div>';
   }
   function deliveryFinanceChartSeries(aggregate){
     const f=state.filters,s=aggregate.summary||aggregate,start=f.periodStart,end=f.periodEnd;
@@ -1236,14 +1224,12 @@
       if(!['entries','history'].includes(f.financeTab))f.financeTab='entries';
       f.financeReceivables=false;
       const history=f.financeTab==='history';
-      const previous=previousFinancePeriod();
-      const [entries,summary,prior]=await Promise.all([
+      const [entries,summary]=await Promise.all([
         request(mgmt('/finance?'+query({start_date:f.periodStart,end_date:f.periodEnd,kind:history?'':f.financeKind,status:history?'':f.financeStatus,limit:100,offset:f.financeOffset||0}))),
-        request(mgmt('/finance/summary?'+periodQuery())),
-        previous?request(mgmt('/finance/summary?'+query(previous))).catch(()=>null):Promise.resolve(null)
+        request(mgmt('/finance/summary?'+periodQuery()))
       ]);
       if(!current(c))return;
-      Object.assign(state.data,{finance:entries,financeSummary:summary,financePrevious:prior?.summary||prior,commissions:{items:[]},dre:{summary:{}},professionals:[],financeAdvances:{items:[]},financePayments:{items:[]},settlements:{items:[]},receiptSummary:{count:0}});
+      Object.assign(state.data,{finance:entries,financeSummary:summary,commissions:{items:[]},dre:{summary:{}},professionals:[],financeAdvances:{items:[]},financePayments:{items:[]},settlements:{items:[]},receiptSummary:{count:0}});
       renderFinance(entries);return;
     }
     if(!permitted(financeFeature(state.filters.financeTab)))state.filters.financeTab='entries';
@@ -2812,7 +2798,7 @@
   function renderFinance(data){
     const aggregate=state.data.financeSummary||{},s=aggregate.summary||aggregate,list=rows(data),tab=state.filters.financeTab,income=number(s.income_cents),balance=number(s.balance_cents),dre=state.data.dre?.summary||{},count=number(s.count);
     const ticket=s.average_ticket_cents;
-    let html=deliveryPreview()?'<div class="os-delivery-dashboard" data-finance-workspace>'+deliveryFinancePeriod()+deliveryFinanceMetrics(s,state.data.financePrevious)+financeTabs():'<div class="os-finance-metrics">'+metric('Receitas',money(income),'arrowUp','','os-positive')+metric('Despesas',money(s.expense_cents),'arrowDown','','os-negative')+metric('Saldo/Lucro',money(balance),'wallet','',balance<0?'os-negative':'os-positive')+metric('Margem',(income?balance/income*100:0).toFixed(1)+'%','chart')+metric('Ticket médio',ticket!=null?money(ticket):'—','credit')+metric('Lançamentos',count,'list')+'</div>'+financeTabs();
+    let html=deliveryPreview()?'<div class="os-delivery-dashboard" data-finance-workspace>'+deliveryFinancePeriod()+deliveryFinanceMetrics(s)+financeTabs():'<div class="os-finance-metrics">'+metric('Receitas',money(income),'arrowUp','','os-positive')+metric('Despesas',money(s.expense_cents),'arrowDown','','os-negative')+metric('Saldo/Lucro',money(balance),'wallet','',balance<0?'os-negative':'os-positive')+metric('Margem',(income?balance/income*100:0).toFixed(1)+'%','chart')+metric('Ticket médio',ticket!=null?money(ticket):'—','credit')+metric('Lançamentos',count,'list')+'</div>'+financeTabs();
     if(tab==='entries'&&deliveryPreview())html+=deliveryFinanceLedger(data,aggregate);
     else if(tab==='entries'){
       html+='<div class="os-actions os-receipt-toolbar">'+button('A receber · '+number(state.data.receiptSummary?.count),'finance-receivables','os-outline os-small','','aria-pressed="'+!!state.filters.financeReceivables+'"')+button('Configurar recebimentos','receipt-settings','os-ghost os-small','settings')+'</div>'+(state.filters.financeReceivables?'<p class="os-help os-receipt-scope">Pendências de atendimentos de todos os meses. O resumo acima continua mostrando o mês selecionado.</p>':'');

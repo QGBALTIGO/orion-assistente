@@ -28,7 +28,7 @@ test('real cash summary, pending values, correct terminology, payment and catego
  assert.match(doc.querySelector('[data-finance-kpi=pending_income_cents]').textContent,/50,00/);
  assert.match(doc.querySelector('[data-finance-kpi=pending_expense_cents]').textContent,/30,00/);
  assert.match(doc.querySelector('[data-finance-pending-impact]').textContent,/140,00/);
- assert.match(doc.querySelector('[data-finance-kpi=balance_cents]').textContent,/Não é o saldo bancário/);
+ assert.equal(doc.querySelector('[data-finance-kpi=balance_cents] .os-delivery-dashboard-metric-label>span:last-child').textContent,'Resultado');
  assert.doesNotMatch(doc.querySelector('[data-finance-metrics]').textContent,/Ticket médio|9\.999,99/);
  assert.match(doc.querySelector('[data-delivery-section=payment]').textContent,/Pix/i);
  assert.ok(doc.querySelector('[data-os-route=vendas-prazo-delivery]'));
@@ -148,4 +148,24 @@ test('custom period uses the shared modal form, aligned date group and a single 
  assert.equal(read().get('start_date').slice(-2),'01');
  assert.equal(doc.querySelector('#osFinanceMonth,.os-month-picker'),null);
  assert.deepEqual(h.errors,[]);
+});
+
+test('finance KPIs show only labels, SVGs and accurate values, without extra captions or previous-period requests',async t=>{
+ for(const empty of [false,true]){
+   const h=await fixture(t,{empty}),doc=h.document;
+   const cards=[...doc.querySelectorAll('[data-finance-metrics]>.os-delivery-dashboard-metric')];
+   assert.equal(cards.length,6);
+   const labels=['Entradas','Saídas','Resultado','A receber','A pagar','Margem de caixa'];
+   assert.deepEqual(cards.map(card=>card.querySelector('.os-delivery-dashboard-metric-label>span:last-child').textContent),labels);
+   assert.ok(cards.every(card=>card.dataset.density==='compact'&&card.children.length===2&&card.querySelector('svg')&&card.querySelector(':scope>strong')&&!card.querySelector('p,small')));
+   assert.doesNotMatch(doc.querySelector('[data-finance-metrics]').textContent,/Pendências do caixa|Sem mudança|período anterior|saldo bancário|Recebidas|Pagas|lançamento\(s\)/);
+   const vals=cards.map(card=>card.querySelector(':scope>strong').textContent.replace(/\s/g,''));
+   assert.deepEqual(vals,empty?['R$0,00','R$0,00','R$0,00','R$0,00','R$0,00','—']:['R$140,00','R$20,00','R$120,00','R$50,00','R$30,00','85,7%']);
+   const summaries=()=>h.calls.filter(c=>c.path.includes('/management/finance/summary?'));
+   const initial=summaries().length;
+   assert.equal(initial,1);
+   h.click('[data-finance-range=today]');await flush();
+   assert.equal(summaries().length,initial+1);
+   assert.deepEqual(h.errors,[]);
+ }
 });
