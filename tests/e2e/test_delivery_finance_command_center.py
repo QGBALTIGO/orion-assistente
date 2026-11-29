@@ -87,6 +87,32 @@ def test_delivery_finance_layout(engine,width,theme):
             page.locator("[data-finance-range=month][aria-pressed=true]").wait_for()
             assert page.locator("#osFinanceMonth,.os-month-picker").count()==0
             page.locator('[data-delivery-section=period] [data-os-action=custom-period]').click()
+            dialog=page.locator("#osDialog.os-period-dialog[open]")
+            assert dialog.is_visible()
+            assert dialog.locator('[data-os-action=close-dialog]').count()==1
+            assert dialog.locator("#osPeriodForm .os-form-actions button").count()==2
+            geometry=dialog.evaluate("""node=>{
+              const box=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom}};
+              return {dialog:box(node),fields:[...node.querySelectorAll('.os-period-dates input')].map(box),
+                labels:[...node.querySelectorAll('.os-period-dates label')].map(box),
+                buttons:[...node.querySelectorAll('#osPeriodForm .os-form-actions button')].map(box),
+                innerOverflow:node.scrollWidth-node.clientWidth}
+            }""")
+            d=geometry["dialog"];a,b=geometry["fields"];la,lb=geometry["labels"];c,e=geometry["buttons"]
+            assert d["x"]>=10 and d["right"]<=width-10,geometry
+            assert geometry["innerOverflow"]<=1,geometry
+            assert abs(a["w"]-b["w"])<=1 and abs(a["h"]-b["h"])<=1,geometry
+            assert a["h"]>=44 and b["h"]>=44,geometry
+            assert abs(la["x"]-a["x"])<=1 and abs(lb["x"]-b["x"])<=1,geometry
+            assert a["x"]>=d["x"] and b["right"]<=d["right"],geometry
+            if width<=500:
+                assert abs(a["x"]-b["x"])<=1 and b["y"]>a["bottom"]+10,geometry
+            else:
+                assert abs(a["y"]-b["y"])<=1 and b["x"]>=a["right"]+10,geometry
+            assert abs(c["w"]-e["w"])<=1 and abs(c["h"]-e["h"])<=1,geometry
+            assert abs(c["y"]-e["y"])<=1 and e["x"]>=c["right"]+7,geometry
+            assert c["x"]>=d["x"] and e["right"]<=d["right"],geometry
+            assert c["h"]>=44 and e["h"]>=44,geometry
             page.locator("#osPeriodStart").fill("2026-10-03")
             page.locator("#osPeriodEnd").fill("2026-10-18")
             page.locator("#osPeriodForm button[type=submit]").click()

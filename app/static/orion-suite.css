@@ -4115,3 +4115,37 @@ html:has(.os-professional-history[open]){overflow:hidden}
 }
 
 
+
+
+/* Shared custom period dialog: native date fields must fit their own tracks,
+   including WebKit's localized dates. Retain Orion's form/button tokens. */
+#osDialog.os-period-dialog{
+  box-sizing:border-box;width:min(480px,calc(100vw - 24px));
+  max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);
+  margin:auto;padding:20px;border-radius:16px;overscroll-behavior:contain
+}
+#osDialog.os-period-dialog>#osDialogTitle{margin:0 36px 20px 0}
+#osDialog.os-period-dialog>.os-close{top:12px;right:12px;width:36px;height:36px;min-width:36px;min-height:36px}
+#osDialog #osPeriodForm.os-form{display:grid;gap:16px;min-width:0;max-width:100%;margin:0}
+#osDialog #osPeriodForm .os-period-dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0;max-width:100%}
+#osDialog #osPeriodForm .os-period-dates>.os-field{display:grid;gap:6px;min-width:0;width:100%;margin:0;align-content:start}
+#osDialog #osPeriodForm .os-period-dates label{margin:0}
+#osDialog #osPeriodForm input[type=date]{
+  display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;
+  margin:0;height:44px;min-height:44px;padding:9px 12px;
+  font:400 16px/24px var(--os-font);text-align:start;overflow:hidden
+}
+#osDialog #osPeriodForm input[type=date]::-webkit-date-and-time-value{min-width:0;min-height:24px;line-height:24px;text-align:start}
+#osDialog #osPeriodForm input[type=date]::-webkit-datetime-edit{min-width:0;padding:0;line-height:24px}
+#osDialog #osPeriodForm>.os-form-actions{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+  align-items:stretch;min-width:0;margin:0;padding:0
+}
+#osDialog #osPeriodForm>.os-form-actions>.os-button{
+  box-sizing:border-box;width:100%;min-width:0;min-height:44px;
+  margin:0;padding:8px 10px;white-space:normal;justify-content:center
+}
+@media(max-width:500px){
+  #osDialog.os-period-dialog{padding:16px}
+  #osDialog #osPeriodForm .os-period-dates{grid-template-columns:minmax(0,1fr);gap:12px}
+}

@@ -1062,7 +1062,12 @@
     if(state.route==='novidades')html=title('Novidades','O que você já pode fazer no seu painel Orion.')+'<div id="osPageBody"></div>';
     pageHTML(html);
   }
-  function periodFilters(){return '<form id="osPeriodForm" class="os-filter-row"><div class="os-field"><label for="osPeriodStart">De</label><input id="osPeriodStart" name="start_date" type="date" value="'+esc(state.filters.periodStart)+'" required></div><div class="os-field"><label for="osPeriodEnd">Até</label><input id="osPeriodEnd" name="end_date" type="date" value="'+esc(state.filters.periodEnd)+'" required></div>'+button('Este mês','period-month','os-outline','calendar')+'<button type="submit" class="os-button">Aplicar</button></form>';}
+  function periodFilters(){
+    const dates=[['osPeriodStart','start_date','De',state.filters.periodStart],['osPeriodEnd','end_date','Até',state.filters.periodEnd]];
+    return '<form id="osPeriodForm" class="os-form">'+
+      '<div class="os-form-grid os-period-dates">'+dates.map(([id,name,label,value])=>'<div class="os-field"><label for="'+id+'">'+label+'</label><input id="'+id+'" name="'+name+'" type="date" value="'+esc(value)+'" required></div>').join('')+'</div>'+
+      '<div class="os-form-actions">'+button('Este mês','period-month','os-outline','calendar')+'<button type="submit" class="os-button">Aplicar</button></div></form>';
+  }
   function deliveryFinanceRange(){
     const f=state.filters,today=dateKey(),month=today.slice(0,7),last=dayDate(month+'-01');last.setUTCMonth(last.getUTCMonth()+1,0);
     const start=f.periodStart,end=f.periodEnd,chosen=f.financeRangeChoice;
@@ -4010,7 +4015,7 @@
     if(!permitted(dialogFeature(type))){toast('Seu plano não inclui este recurso.',true);return false;}
     closeDialog();const d=$('osDialog');
     state.dialog={type,requiredFeature:dialogFeature(type),epoch:state.epoch,tenantId:state.tenantId,trigger:document.activeElement,key:crypto.randomUUID(),...meta};
-    d.className='os-dialog'+(wide?' os-dialog-wide':'')+(meta.drawer?' os-sheet':'')+(type==='customer'?' os-customer-dialog':'')+(meta.agendaSheet?' os-appointment-sheet':'')+(type==='delivery-editor'||type==='delivery-details'||(deliveryPreview()&&['customer','finance'].includes(type))?' os-delivery-dialog':'');
+    d.className='os-dialog'+(wide?' os-dialog-wide':'')+(meta.drawer?' os-sheet':'')+(type==='customer'?' os-customer-dialog':'')+(type==='period'?' os-period-dialog':'')+(meta.agendaSheet?' os-appointment-sheet':'')+(type==='delivery-editor'||type==='delivery-details'||(deliveryPreview()&&['customer','finance'].includes(type))?' os-delivery-dialog':'');
     d.innerHTML='<button type="button" class="os-icon-button os-close" data-os-action="close-dialog" aria-label="Fechar">'+icon('close')+'</button><h2 id="osDialogTitle">'+esc(titleText)+'</h2>'+content;
     window.OrionFields?.refresh(d);d.showModal();const opened=state.dialog;setTimeout(()=>{if(state.dialog!==opened)return;if(meta.focusTitle)$('osDialogTitle')?.focus({preventScroll:true});else if(meta.agendaSheet)$('osDialogTitle')?.focus();else d.querySelector('input:not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not(.os-close):not([disabled])')?.focus();},0);return true;
   }
@@ -6024,7 +6029,7 @@
       case 'new-commission-payment':await showStaffFinance('commission_payment',element.dataset.professional);break;
       case 'print-finance':window.print();break;
       case 'refresh-performance':await open('desempenho',{keepScroll:true});break;
-      case 'custom-period':showDialog('period','Escolher período',periodFilters()+button('Fechar','close-dialog','os-ghost'));break;
+      case 'custom-period':showDialog('period','Escolher período',periodFilters());break;
       case 'new-professional':await showProfessional();break;
       case 'dental-team-retry':if(dentalReceptionEnabled()&&state.route==='funcionarios')await loadDentalTeam();break;
       case 'new-invitation':showInvitation();break;
@@ -6242,7 +6247,7 @@
       case 'customers-next':f.customerOffset+=50;await open('clientes',{keepScroll:true});break;
       case 'customer-birthdays':f.customerStatus=f.customerStatus==='birthday'?'active':'birthday';f.customerOffset=0;await open('clientes',{keepScroll:true});break;
       case 'export-customers':{const url=mgmt('/customers/export.csv?'+query({q:f.customerQuery,status:f.customerStatus,risk_days:f.customerRisk}));if(state.bridge.exportRequest){await state.bridge.exportRequest(url,'clientes.csv');}else{const a=document.createElement('a');a.href=url;a.download='clientes.csv';a.rel='noopener';document.body.appendChild(a);a.click();a.remove();}break;}
-      case 'period-month':resetPeriod();await open(state.route,{keepScroll:true});break;
+      case 'period-month':if(state.route==='financeiro'&&deliveryPreview())setDeliveryFinanceRange('month');else resetPeriod();closeDialog();await open(state.route,{keepScroll:true});break;
       case 'new-income':showFinance('income');break;
       case 'new-expense':showFinance('expense');break;
       case 'new-campaign':showCampaign();break;
