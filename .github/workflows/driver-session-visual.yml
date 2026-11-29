@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           node --check app/static/orion-delivery-driver.js
-          python -m pip install -r tests/e2e/requirements.txt
+          python -m pip install 'pytest>=8,<10' 'pytest-asyncio>=0.24,<2' -r tests/e2e/requirements.txt
           python -m playwright install --with-deps chromium webkit
           python -m pytest -q tests/e2e/test_driver_session_visual.py tests/e2e/test_driver_dashboard_parity.py tests/e2e/test_driver_settings_workspace.py
       - name: Publicar imagem candidata somente apos testes
