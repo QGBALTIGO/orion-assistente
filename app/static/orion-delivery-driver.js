@@ -11,6 +11,16 @@
   const labels={offered:'Aguardando seu aceite',reserved:'Separado · aguardando conferência',accepted:'Em rota',arrived:'No endereço'};
   let csrf='',personId='',model=null,busy=false,sequence=0,watch=null,lastUpload=0,lastShape='',sharing=0;
   const actionKeys=new Map(), selected=new Set();
+  let geoStarting=false,geoKey=null,geoTimer=null,lastFix=0,geoInFlight=false,geoWanted=false,geoRead=null;
+  const trackingPreference=()=> 'orion-driver-tracking:'+tenant+':'+personId;
+  function saveTracking(value){geoWanted=value;try{sessionStorage.setItem(trackingPreference(),value?'yes':'no')}catch{}}
+  function geoStatus(value){el('geo-status').textContent=value;el('home-geo-status').textContent=value;}
+  function disableTracking(){saveTracking(false);stopWatch();geoStatus('Localização pausada.');}
+  function syncTracking(){
+    if(!model||model.state!=='available'){stopWatch();geoStatus('Localização desligada enquanto os pedidos estão pausados.');return;}
+    if(!geoWanted){geoStatus('Disponível sem GPS. Ative a localização para acompanhar as entregas.');return;}
+    if(!geoKey&&!geoStarting&&navigator.onLine&&!document.hidden)void startTracking();
+  }
   let lastLoadShape='';
   async function request(path,method='GET',body){
     const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{
@@ -20,8 +30,8 @@
     return result;
   }
   function stopWatch(){
-    sharing++;if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;lastUpload=0;
-    el('geo-button').textContent='Compartilhar localização';
+    sharing++;if(watch!==null)navigator.geolocation?.clearWatch(watch);watch=null;lastUpload=0;lastFix=0;geoStarting=false;geoKey=null;clearInterval(geoTimer);geoTimer=null;geoRead=null;
+    el('geo-button').textContent='Ativar localização';el('home-geo-button').textContent='Ativar GPS';
   }
   function actionButton(text,action,secondary=false){
     return '<button type="button" data-action="'+action+'"'+(secondary?' class="secondary"':'')+'>'+text+'</button>';
@@ -215,7 +225,7 @@
     el('shift-actions').innerHTML=(data.state==='off'?actionButton('Iniciar expediente','available'):
       actionButton(data.state==='available'?'Ficar indisponível':'Ficar disponível',data.state==='available'?'unavailable':'available',true)+
       actionButton('Encerrar expediente','off',true));
-    el('geo').hidden=data.state==='off';if(data.state==='off')stopWatch();
+    el('geo').hidden=data.state==='off';syncTracking();
     const shape=JSON.stringify([data.orders,data.available_orders,data.route_v2,data.state,data.vehicle_capacity,data.max_stops]);
     if(shape!==lastShape){
       renderOrders();renderBatch();renderVehicle();renderHome();lastShape=shape;
@@ -242,7 +252,7 @@
   }
   async function start({quiet=false}={}){
     let sessionProbe=true;
-    try{const me=await request('/auth/me');sessionProbe=false;csrf=me.csrf;personId=me.account_id||me.email||'';el('logout').hidden=false;
+    try{const me=await request('/auth/me');sessionProbe=false;csrf=me.csrf;personId=me.account_id||me.email||'';try{geoWanted=sessionStorage.getItem(trackingPreference())==='yes'}catch{}el('logout').hidden=false;
       await refresh();showView('home');void refreshHistory();notice('');
     }catch(error){fault(error,{quiet,sessionProbe});}
   }
@@ -350,7 +360,7 @@
   el('retry').onclick=()=>start();
   el('auth-retry').onclick=()=>start({quiet:true});
   el('logout').onclick=async()=>{
-    try{stopWatch();if(model&&model.state!=='off'&&!active().length&&!reserved().length)await request(api+'/shift','PUT',{state:'off'});
+    try{disableTracking();if(model?.state==='available')await request(api+'/location','DELETE');if(model&&model.state!=='off'&&!active().length&&!reserved().length)await request(api+'/shift','PUT',{state:'off'});
       await request('/auth/logout','POST');location.reload();}catch(error){fault(error);}
   };
   el('workspace').addEventListener('click',event=>{
@@ -369,6 +379,13 @@
     if(action==='unload'){const c=model.vehicle_capacity;if(c?.return_ids?.length&&!c.open_orders&&confirm('Confirma que os vasilhames foram descarregados fisicamente?'))void perform(()=>request(api+'/vehicle/unload','POST',{orders:c.return_ids,checked:true}));return;}
     if(action==='available'&&model.vehicle_capacity?.managed&&!model.vehicle_capacity.active_vehicle){chooseVehicleOnHome();notice('Selecione e confirme o veículo em uso.');return;}
     if(action==='release'&&article){const o=model.orders.find(r=>r.id===article.dataset.id);if(o&&confirm('Liberar o pedido para outros entregadores?'))void perform(()=>batchRequest('/reservations/release',{orders:[ref(o)]}));return;}
+    if(!article&&['available','unavailable','off'].includes(action)){
+      if(action!=='available'){disableTracking();}
+      else if(!geoWanted){
+        saveTracking(confirm('Ao ficar disponível, a Orion compartilha seu GPS com a empresa e uma posição aproximada com o cliente da próxima entrega. A coleta termina ao pausar pedidos; o navegador pode interromper o GPS com a tela bloqueada. Ativar localização?'));
+      }
+      void perform(()=>request(api+'/shift','PUT',{state:action}));return;
+    }
     void perform(async()=>{if(article){await orderAction(article,action)}else await request(api+'/shift','PUT',{state:action})});
   });
   el('workspace').addEventListener('input',event=>{
@@ -394,30 +411,60 @@
     if(method==='split'){const a=Math.round(Number(f.elements.amount1.value)*100),m1=f.elements.method1.value,m2=f.elements.method2.value;if(!m1||!m2||m1===m2||!Number.isSafeInteger(a)||a<=0||a>=Number(o.total_cents)){notice('Confira os dois pagamentos.');return}tenders=[{method:m1,amount_cents:a},{method:m2,amount_cents:Number(o.total_cents)-a}];method=null}
     void perform(()=>orderAction(article,'complete',{payment_method:method,tenders,received:!!f.elements.received?.checked,containers_confirmed:!!f.elements.containers?.checked})).then(()=>{if(!active().some(x=>x.id===o.id)){focusId=null;renderFocus();void refreshHistory()}});
   });
-  el('geo-button').onclick=async()=>{
-    if(watch!==null){
-      stopWatch();try{await request(api+'/location','DELETE');el('geo-status').textContent='Compartilhamento encerrado.';}catch(error){fault(error);}return;
-    }
-    if(!navigator.geolocation){notice('O navegador não oferece geolocalização.');return;}
+  async function startTracking(){
+    if(!geoWanted||geoStarting||geoKey||model?.state!=='available'||!navigator.onLine)return;
+    if(!navigator.geolocation){geoStatus('GPS indisponível neste navegador.');return;}
+    geoStarting=true;
     const epoch=++sharing;
-    let key;
-    el('geo-button').disabled=true;
-    try{key=(await request(api+'/location','POST')).sharing_key;}
-    catch(error){fault(error);return;}finally{el('geo-button').disabled=false;}
-    if(epoch!==sharing)return;
-    watch=navigator.geolocation.watchPosition(async position=>{
-      if(epoch!==sharing||document.hidden||Date.now()-lastUpload<15000||model?.state==='off')return;
-      lastUpload=Date.now();
-      try{await request(api+'/location','PUT',{sharing_key:key,latitude:position.coords.latitude,longitude:position.coords.longitude,
-        observed_at:new Date(position.timestamp).toISOString()});
-        if(epoch===sharing)el('geo-status').textContent='Última posição enviada às '+new Date().toLocaleTimeString('pt-BR')+'.';}
-      catch(error){if(epoch===sharing)el('geo-status').textContent=error.message;}
-    },error=>{if(epoch===sharing){stopWatch();el('geo-status').textContent=error.message;}},{maximumAge:0,timeout:20000});
-    el('geo-button').textContent='Parar compartilhamento';
-  };
-  window.addEventListener('online',()=>{syncHomeActions();if(csrf&&!busy)void refresh().catch(fault);});
-  window.addEventListener('offline',()=>{notice('Sem conexão. Consulte apenas a tela já carregada e reconecte para confirmar.');updateSelection();checkLoad();syncHomeActions();});
+    geoStatus('Aguardando permissão e sinal de GPS…');
+    try{
+      const result=await request(api+'/location','POST');
+      if(epoch!==sharing||!geoWanted||model?.state!=='available')return;
+      geoKey=result.sharing_key;
+      const send=async position=>{
+        if(epoch!==sharing||!geoWanted||!geoKey||model?.state!=='available'||!navigator.onLine||geoInFlight)return;
+        const now=Date.now(), observed=Number(position.timestamp);
+        if(!Number.isFinite(observed)||observed<now-25000||observed>now+10000||now-lastUpload<5000)return;
+        if(!Number.isFinite(position.coords.accuracy)||position.coords.accuracy>150){geoStatus('Sinal GPS impreciso. Aguardando melhor precisão.');return;}
+        lastFix=now;lastUpload=now;geoInFlight=true;
+        try{
+          await request(api+'/location','PUT',{sharing_key:geoKey,latitude:position.coords.latitude,longitude:position.coords.longitude,observed_at:new Date(observed).toISOString()});
+          if(epoch===sharing)geoStatus('GPS ativo · atualizado às '+new Date(observed).toLocaleTimeString('pt-BR')+'.');
+        }catch(error){
+          if(epoch===sharing){
+            if([401,403,409].includes(error.status)){disableTracking();geoStatus('Sessão GPS encerrada. Ative novamente se desejar.');}
+            else geoStatus('GPS sem confirmação do servidor. Tentando novamente.');
+          }
+        }finally{geoInFlight=false;}
+      };
+      const fail=error=>{
+        if(epoch!==sharing)return;
+        if(error.code===1){disableTracking();geoStatus('Permissão de localização negada. Altere nas configurações do aparelho.');if(navigator.onLine)void request(api+'/location','DELETE').catch(()=>{});}
+        else geoStatus('Sem sinal GPS recente. Aguardando nova posição.');
+      };
+      const options={enableHighAccuracy:true,maximumAge:0,timeout:15000};
+      geoRead=()=>navigator.geolocation.getCurrentPosition(send,fail,options);
+      watch=navigator.geolocation.watchPosition(send,fail,options);
+      geoTimer=setInterval(()=>{
+        if(epoch!==sharing||!navigator.onLine||document.hidden)return;
+        if(Date.now()-lastFix>=10000)geoRead?.();
+      },10000);
+      el('geo-button').textContent='Parar localização';el('home-geo-button').textContent='Parar GPS';
+    }catch(error){if(epoch===sharing)geoStatus('Não foi possível ativar o GPS. Nova tentativa ao reconectar.');}
+    finally{if(epoch===sharing)geoStarting=false;}
+  }
+  async function toggleTracking(){
+    if(geoWanted||geoKey||geoStarting){disableTracking();if(navigator.onLine)try{await request(api+'/location','DELETE');}catch{geoStatus('GPS desligado neste aparelho; a última posição expirará em até 30 segundos.');}return;}
+    if(model?.state!=='available'){geoStatus('Fique disponível antes de ativar o GPS.');return;}
+    saveTracking(true);await startTracking();
+  }
+  el('geo-button').onclick=toggleTracking;
+  el('home-geo-button').onclick=toggleTracking;
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&model?.state==='available'&&geoWanted){syncTracking();if(navigator.onLine)geoRead?.();}});
+  window.addEventListener('online',()=>{syncTracking();geoRead?.();syncHomeActions();if(csrf&&!busy)void refresh().catch(fault);});
+  window.addEventListener('offline',()=>{if(geoWanted)geoStatus('Sem internet. A posição deixa de ser exibida após 30 segundos.');notice('Sem conexão. Consulte apenas a tela já carregada e reconecte para confirmar.');updateSelection();checkLoad();syncHomeActions();});
   window.addEventListener('pagehide',stopWatch);
+  window.addEventListener('pageshow',()=>{if(model?.state==='available')syncTracking();});
   window.setInterval(()=>{if(!busy&&model&&!document.hidden&&navigator.onLine)void refresh().catch(fault);},15000);
   void start({quiet:true});
 })();

@@ -30,6 +30,7 @@ def test_home_states_and_layout(engine,width,height,theme):
         browser=getattr(pw,engine).launch()
         context=browser.new_context(viewport={"width":width,"height":height},color_scheme=theme,service_workers="block",has_touch=width<768)
         page=context.new_page()
+        page.add_init_script("""Object.defineProperty(navigator,\'geolocation\',{value:{watchPosition(ok){setTimeout(()=>ok({coords:{latitude:-20.45,longitude:-54.6,accuracy:15},timestamp:Date.now()}),20);return 7;},clearWatch(){},getCurrentPosition(ok){ok({coords:{latitude:-20.45,longitude:-54.6,accuracy:15},timestamp:Date.now()});}}})""")
         page.on("pageerror",lambda e:errors.append(str(e)))
         def route(r):
             path=urlsplit(r.request.url).path
@@ -45,6 +46,9 @@ def test_home_states_and_layout(engine,width,height,theme):
                 calls.append((path,r.request.post_data_json))
                 data["state"]=r.request.post_data_json["state"]
                 return send({"state":data["state"]})
+            if path==API+"/location":
+                calls.append((path,r.request.method))
+                return send({"sharing_key":VEHICLE,"ok":True})
             if path==API+"/vehicle/unload":
                 calls.append((path,r.request.post_data_json))
                 state.update(return_ids=[],return_quantities={},weight_g=0,remaining_g=112000,used_percent=0,space_percent=0,can_switch=True)
@@ -93,6 +97,8 @@ def test_home_states_and_layout(engine,width,height,theme):
         home.get_by_role("button",name="Iniciar expediente").click()
         expect(home.locator("#shift-state")).to_have_text("Disponível para pedidos")
         expect(home.get_by_role("button",name="Pausar pedidos")).to_be_visible()
+        expect(home.locator("#home-geo-status")).to_contain_text("GPS ativo")
+        assert (API+"/location","POST") in calls and (API+"/location","PUT") in calls
         data["available_orders"]=[order,{**order,"id":"00000000-0000-4000-8000-000000000099","capacity_eligible":False}]
         # Exercise the normal online refresh event without waiting for the polling interval.
         page.evaluate("dispatchEvent(new Event('online'))")
@@ -126,6 +132,7 @@ def test_home_states_and_layout(engine,width,height,theme):
         assert calls[-1]==(API+"/vehicle/unload",{"orders":[ORDER],"checked":True})
         home.get_by_role("button",name="Pausar pedidos").click()
         expect(home.locator("#shift-state")).to_have_text("Indisponível para novos pedidos")
+        expect(home.locator("#home-geo-status")).to_contain_text("Localização desligada")
         home.get_by_role("button",name="Ficar disponível").click()
         expect(home.locator("#shift-state")).to_have_text("Disponível para pedidos")
         data["vehicle_capacity"]={"managed":False,"allowed":True,"vehicles":[],"active_vehicle":None}
