@@ -176,3 +176,51 @@
 .os-sd-simple-options summary{cursor:pointer;padding:8px}
 .os-sd-simple-options>.os-button{margin-top:8px}
 @media(max-width:767px){.os-devices-simple-connect .os-sd-simple-card{padding:16px;gap:14px}.os-sd-simple-qr,.os-sd-simple-qr-wait{min-height:242px}}
+
+/* Guided connection in Delivery, using the existing Orion method cards. */
+.os-devices-simple-connect .os-sd-simple.os-connect{margin-bottom:12px;width:100%;max-width:640px;min-width:0}
+.os-devices-simple-connect .os-sd-simple>.wizard-heading{margin:0 0 12px}
+.os-devices-simple-connect .os-sd-simple>.wizard-heading h2{font:650 20px/1.35 var(--os-display);margin:0}
+.os-devices-simple-connect .os-sd-simple>.wizard-heading p{font:400 13px/1.5 var(--os-font);margin:6px 0 0;max-width:100%}
+.os-devices-simple-connect .os-sd-simple>.wizard-methods{gap:9px;margin:0 0 12px}
+.os-devices-simple-connect .os-sd-simple .wizard-method{min-width:0;min-height:112px;padding:12px 8px;box-sizing:border-box;overflow-wrap:anywhere}
+.os-devices-simple-connect .os-sd-simple .wizard-method strong{text-align:center;font:650 14px/1.3 var(--os-display)}
+.os-devices-simple-connect .os-sd-simple .wizard-method>span:last-child{text-align:center;font-size:12px}
+.os-devices-simple-connect .os-sd-guide.os-card{display:grid;gap:18px;padding:18px;min-width:0;margin:0;box-sizing:border-box}
+.os-sd-guide>header{display:grid;gap:6px;min-width:0}
+.os-sd-guide>header h3{margin:0;font:650 18px/1.4 var(--os-display)}
+.os-sd-guide>header p{margin:0;font:400 13px/1.5 var(--os-font)}
+.os-sd-guide-steps{list-style:none;display:grid;gap:0;margin:0;padding:0;min-width:0}
+.os-sd-guide-steps>li{position:relative;display:grid;grid-template-columns:32px minmax(0,1fr);gap:11px;padding:0 0 17px;margin:0;align-items:start;min-width:0}
+.os-sd-guide-steps>li:last-child{padding-bottom:0}
+.os-sd-guide-steps>li:not(:last-child)::before{position:absolute;content:"";top:31px;bottom:0;left:15px;width:2px;background:var(--os-border)}
+.os-sd-guide-number{position:relative;display:grid;place-items:center;z-index:1;width:32px;height:32px;box-sizing:border-box;border:1px solid var(--os-border);border-radius:50%;color:var(--os-primary);background:var(--os-tint);font:650 13px/1 var(--os-font)}
+.os-sd-guide-steps>li:first-child>.os-sd-guide-number,.os-sd-guide-steps>li:last-child>.os-sd-guide-number{background:var(--os-primary);color:#fff;border-color:var(--os-primary)}
+.os-sd-guide-steps>li>div{display:grid;gap:3px;min-width:0}
+.os-sd-guide-steps small{color:var(--os-primary);font:650 10px/1.4 var(--os-font);letter-spacing:.08em}
+.os-sd-guide-steps strong{color:var(--os-text);font:650 14px/1.4 var(--os-display);overflow-wrap:anywhere}
+.os-sd-guide-steps p{margin:0;font:400 12px/1.5 var(--os-font);overflow-wrap:anywhere}
+.os-devices-simple-connect .os-sd-guide .os-sd-simple-actions>.os-button{width:100%;max-width:none;min-height:44px;white-space:normal;padding:10px;font-size:13px;line-height:1.4}
+.os-devices-simple-connect .os-sd-simple .os-sd-simple-card{margin-top:0}
+.os-sd-guided-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0;scroll-margin-top:92px}
+.os-sd-guided-heading>div{min-width:0;flex:1}
+.os-devices-simple-connect .os-sd-simple-card .os-sd-guided-heading h2{text-align:left;font:650 17px/1.35 var(--os-display);overflow-wrap:anywhere}
+.os-devices-simple-connect .os-sd-simple-card .os-sd-guided-heading p{text-align:left;margin:4px 0 0;color:var(--os-muted);font:400 12px/1.4 var(--os-font)}
+.os-sd-guided-heading>.os-button{flex:0 0 auto;max-width:45%;min-height:38px;white-space:normal;box-shadow:none;padding:6px 8px;gap:4px}
+.os-sd-guided-heading>.os-button>.os-icon{flex:none;width:14px;height:14px}
+.os-sd-simple-wait-message{display:grid;justify-items:center;gap:10px;padding:18px 10px;background:var(--os-bg);border:1px solid var(--os-border);border-radius:12px;min-width:0;text-align:center}
+.os-sd-simple-wait-message .os-loading{min-height:64px;padding:8px;margin:0}
+.os-devices-simple-connect .os-sd-simple-qr-wait{min-height:140px;gap:6px}
+.os-devices-simple-connect .os-sd-simple-qr-wait .os-loading{min-height:0;padding:16px 8px}
+.os-devices-simple-connect .os-sd-simple-qr{min-height:0;gap:8px}
+.os-devices-simple-connect .os-sd-simple-qr .wizard-qr-wrap{margin:0 auto;width:min(264px,100%)}
+.os-devices-simple-connect .os-sd-simple .wizard-card .os-connect-steps{margin:0}
+@media(max-width:360px){
+  .os-devices-simple-connect .os-sd-guide.os-card{padding:13px;gap:14px}
+  .os-sd-guide-steps>li{grid-template-columns:28px minmax(0,1fr);gap:9px;padding-bottom:15px}
+  .os-sd-guide-number{width:28px;height:28px}
+  .os-sd-guide-steps>li:not(:last-child)::before{top:27px;left:13px}
+  .os-sd-guide-steps strong{font-size:13px}
+  .os-devices-simple-connect .os-sd-simple .wizard-method strong{font-size:13px}
+  .os-devices-simple-connect .os-sd-simple .wizard-method>span:last-child{font-size:11px}
+}

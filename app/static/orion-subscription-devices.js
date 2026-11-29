@@ -50,8 +50,8 @@
     const host=typeof bridge?.host==='string'?document.querySelector(bridge.host):bridge?.host;
     if(!host||typeof bridge?.request!=='function'||!uuid(bridge.tenantId))throw Error('Não foi possível confirmar a empresa deste dispositivo.');
     const fields=window.OrionFields,connectView=window.OrionConnectView;
-    // Only Delivery uses the direct connection screen. Subscription and
-    // affiliate device-management contracts remain unchanged.
+    // Only Delivery uses the guided, connection-only screen. The other
+    // device-management contracts remain unchanged.
     const simple=bridge.connectionOnly===true&&!!host.closest('[data-os-current-route="whatsapp-delivery"]');
     if(!fields||!connectView)throw Error('Atualize o painel para abrir Dispositivos.');
     const state={mounted:true,epoch:1,read:0,view:'list',id:null,items:[],usage:null,capabilities:{},loaded:false,loading:false,busy:false,feedback:'',error:false,dialog:null,pending:null,operation:null,settings:null,settingsRevision:null,settingsCapabilities:{},settingsStale:false,formFingerprint:null,method:'qr',phoneDraft:'',qr:null,pair:null,pairHidden:false};
@@ -60,7 +60,9 @@
     host.classList.add('os-devices');
     host.classList.toggle('os-devices-connection-only',bridge.connectionOnly===true);
     host.classList.toggle('os-devices-simple-connect',simple);
-    let qrFailures=0,waitingSince=null;
+    let qrFailures=0,waitingSince=null,guideConfirmed=false;
+    const guided=()=>!simple||guideConfirmed;
+    const invalidateRead=()=>{state.read++;state.loading=false;clearTimeout(pollTimer);pollTimer=null;};
     const elapsedWait=()=>waitingSince!==null&&Date.now()-waitingSince>=20000;
     const resetWait=()=>{waitingSince=null;qrFailures=0;};
     const noteWait=()=>{if(waitingSince===null)waitingSince=Date.now();};
@@ -95,7 +97,7 @@
       if(next.id===state.id&&old&&(old.revision!==next.revision||next.status==='connected'||next.status==='logged_out'||next.status==='pair_failed'))clearCredentials();
       if(index<0)state.items.push(next);else state.items[index]=next;
       if(next.id===state.id&&state.qr&&next.status!=='qr_ready'&&!(simple&&next.capabilities.qr&&next.status!=='pairing'))clearCredentials();
-      if(simple&&next.status==='connected')resetWait();
+      if(simple&&next.status==='connected'){resetWait();guideConfirmed=false;}
       if(next.id===state.id&&state.pair&&next.status!=='pairing')clearCredentials();
       adoptOperation(next);
       return next;
@@ -124,9 +126,10 @@
       if(!state.pending)return '';
       const retry=['create','action'].includes(state.pending.kind)&&!state.operation;
       if(simple){
-        if(!retry)return elapsedWait()?'<div class="os-notice os-devices-feedback"><p>A conexão ainda não foi confirmada pelo servidor.</p>'+button('Verificar conexão','reconcile','os-outline','refresh',state.busy||state.loading?'disabled':'')+'</div>':
-          '<div class="os-sd-simple-progress" role="status">'+loading('Preparando a conexão…')+'</div>';
-        return '<div class="os-notice os-devices-feedback"><p>Confirmando a solicitação. Se necessário, retome a mesma tentativa.</p><div class="os-actions">'+button('Tentar novamente','retry-pending')+'</div></div>';
+        noteWait();
+        if(retry&&!state.busy)return '<div class="os-notice os-devices-feedback"><p>A resposta da solicitação ainda não foi confirmada. Você pode retomar a mesma tentativa, sem criar outro dispositivo.</p><div class="os-sd-simple-actions">'+button('Retomar tentativa','retry-pending','os-outline','refresh')+'</div></div>';
+        if(elapsedWait()||state.error)return '<div class="os-sd-simple-wait-message" role="status"><strong>A conexão ainda não foi confirmada.</strong><p>Confira o estado antes de repetir a tentativa.</p><div class="os-sd-simple-actions">'+button('Verificar conexão','reconcile','os-outline','refresh',state.busy?'disabled':'')+'</div></div>';
+        return '<div class="os-sd-simple-wait-message" role="status">'+loading('Preparando a conexão…')+'</div>';
       }
       return '<section class="os-notice os-devices-feedback"><div><strong>Resultado ainda não confirmado</strong><p>Confira o estado antes de repetir a ação. Nenhum novo comando será enviado automaticamente.</p><div class="os-actions">'+button('Conferir estado','reconcile')+(retry?button('Retomar a mesma solicitação','retry-pending','os-ghost'):'')+'</div></div></section>';
     }
@@ -168,11 +171,13 @@
     }
     function renderList(){
       if(simple){
-        const body=!state.loaded?(state.error?'<section class="os-card os-sd-simple-card"><h2>Não foi possível carregar a conexão</h2><div class="os-sd-simple-actions">'+button('Tentar novamente','refresh','','refresh',state.busy||state.loading?'disabled':'')+'</div></section>':loading('Carregando a conexão…')):
+        const body=!state.loaded?(state.error?'<section class="os-card os-sd-simple-card"><h2>Não foi possível carregar a conexão</h2><div class="os-sd-simple-actions">'+button('Tentar novamente','refresh','','refresh',state.busy?'disabled':'')+'</div></section>':'<section class="os-card os-sd-simple-card">'+loading('Consultando a conexão…')+'</section>'):
           !canManage()?'<p>Seu acesso não permite conectar o WhatsApp.</p>':
-          '<section class="os-card os-sd-simple-card"><h2>Vincule seu WhatsApp</h2><p>Escolha como deseja conectar.</p>'+simpleMethods()+
-          '<div class="os-sd-simple-actions">'+button('Conectar WhatsApp','create','','link',canWrite()&&!state.loading?'':'disabled')+'</div></section>';
-        paint(feedbackHTML()+pendingHTML()+body);return;
+          !guideConfirmed?simpleGuide():
+          '<section class="os-card os-sd-simple-card">'+guidedHeading()+
+            (state.pending?pendingHTML():state.busy?'<div class="os-sd-simple-wait-message" role="status">'+loading('Preparando seu WhatsApp…')+'</div>':
+              '<p>Confirme a preparação do dispositivo para continuar.</p><div class="os-sd-simple-actions">'+button('Tentar novamente','confirm-guide','','refresh',canWrite()?'':'disabled')+'</div>')+'</section>';
+        paint('<div class="os-device-connection os-connect os-sd-simple">'+feedbackHTML()+body+'</div>');return;
       }
       const usage=state.usage,limit=usage?'<div class="os-devices-usage"><span class="os-badge os-neutral">'+count(usage.used)+' de '+count(usage.limit)+'</span><span>'+((usage.limit===1)?'dispositivo em uso':'dispositivos em uso')+'</span></div>':'';
       const create=canManage()?button('Criar dispositivo','create','','plus',!canWrite()?'disabled':''):'';
@@ -207,9 +212,50 @@
       return connectView.heading(codeVisible)+methods+'<section class="wizard-card">'+connectView.instructions(mode)+content+'</section>';
     }
     function simpleMethods(){
-      return '<div class="os-sd-simple-methods" role="group" aria-label="Forma de conexão">'+
-        ['qr','code'].map(method=>'<button type="button" data-sd-method="'+method+'" aria-pressed="'+(state.method===method)+'" '+(!canWrite()||state.loading?'disabled':'')+'>'+
-          (method==='qr'?'QR Code':'Código pelo número')+'</button>').join('')+'</div>';
+      // The same cards used by the existing Orion WhatsApp connector.
+      return '<div class="wizard-methods" role="group" aria-label="Escolha a forma de conexão">'+connectView.methods(state.method,'data-sd-method',state.busy||!canManage())+'</div>';
+    }
+    function simpleGuide(){
+      const code=state.method==='code';
+      const steps=[
+        ['Abra o WhatsApp','Abra o WhatsApp normal ou Business no celular.'],
+        ['Vá às configurações','No iPhone, abra Configurações. No Android, toque no menu de três pontos.'],
+        ['Entre em Aparelhos conectados','Acesse a lista de dispositivos vinculados.'],
+        ['Confira as conexões anteriores','Se houver uma sessão antiga do Orion, confira antes de adicionar outra.'],
+        ['Toque em Conectar um aparelho',code?'Na tela de vínculo, escolha Conectar com número de telefone.':'O WhatsApp abrirá a câmera para escanear o QR Code.'],
+        [code?'Deixe o celular pronto':'Prepare a câmera',code?'Mantenha aberta a tela que solicita o código de conexão.':'Mantenha aberta a câmera do WhatsApp.'],
+        [code?'Pronto para digitar o código':'Pronto para escanear',code?'Continue abaixo e informe o número do WhatsApp.':'Continue abaixo para mostrar o QR Code temporário.']
+      ];
+      const locked=state.busy||!canManage()||state.stale&&!state.pending;
+      return connectView.heading(true)+simpleMethods()+
+        '<section class="os-card wizard-card os-sd-guide"><header><h3>Prepare o WhatsApp no seu celular</h3><p>Siga as orientações e continue quando estiver pronto.</p></header>'+
+        '<ol class="os-sd-guide-steps">'+steps.map(([title,description],i)=>'<li><span class="os-sd-guide-number" aria-hidden="true">'+(i+1)+'</span><div><small>PASSO '+(i+1)+'</small><strong>'+esc(title)+'</strong><p>'+esc(description)+'</p></div></li>').join('')+'</ol>'+
+        '<div class="os-sd-simple-actions">'+button('Concluí os passos e estou pronto para prosseguir','confirm-guide','','',locked?'disabled':'')+'</div>'+
+        (state.stale&&!state.pending?'<div class="os-sd-simple-actions">'+button('Verificar conexão','refresh','os-outline','refresh',state.busy?'disabled':'')+'</div>':'')+'</section>';
+    }
+    function guidedHeading(){
+      return '<div class="os-sd-guided-heading"><div><h2>'+(state.method==='code'?'Conectar pelo número':'Conectar por QR Code')+'</h2><p>Finalize o vínculo no seu WhatsApp.</p></div>'+
+        (!state.pair&&device()?.status!=='pairing'&&!state.busy?button('Alterar método','change-method','os-ghost os-small','left'):'')+'</div>';
+    }
+    async function confirmGuide(){
+      if(!simple||!canManage()||state.busy||state.stale&&!state.pending)return;
+      guideConfirmed=true;resetWait();noteWait();feedback('');
+      // A passive read can finish late. Cancel its ownership of the UI before
+      // issuing a user-authorized command. This does not retry a server write.
+      invalidateRead();render();
+      host.querySelector('.os-sd-guided-heading')?.scrollIntoView({block:'start',behavior:'auto'});
+      if(state.pending||state.operation){schedule(0);return;}
+      const item=device();
+      if(!item){
+        if(state.canCreate&&state.usage?.used<state.usage?.limit&&canWrite())await createDevice('WhatsApp',crypto.randomUUID());
+        else await loadList();
+        return;
+      }
+      if(item.status==='connected'||reviewRequired(item)){render();return;}
+      if(needsRelink(item)){confirmAction('relink',item.id);return;}
+      if(!preparedStatus(item)&&canDevice('connect',item)){await performAction('connect',item.id,item.revision,crypto.randomUUID());return;}
+      if(state.method==='qr'&&qrAvailable(item)){await showQR();return;}
+      render();schedule(0);
     }
     const preparedStatus=item=>['starting','connecting','reconnecting','qr_ready','qr_delayed','qr_expired','pair_expired','pairing'].includes(item?.status);
     const reviewRequired=item=>hasRetainedMessages(item)||item?.connection_health?.ingress_storage_unavailable===true||['inspect_provider_restriction','inspect_client_compatibility','inspect_session_ownership','inspect_session_state','inspect_outbound_preparation','review_incoming_messages'].includes(item?.connection_health?.action);
@@ -232,15 +278,17 @@
         return '<section class="os-card os-sd-simple-card"><h2>'+esc(statuses[item.status])+'</h2>'+connectionHealth(item)+
           '<div class="os-sd-simple-actions">'+button('Tentar novamente','refresh','os-outline','refresh',state.busy?'disabled':'')+'</div></section>';
       }
-      if(needsRelink(item))return '<section class="os-card os-sd-simple-card"><h2>Conecte novamente</h2><p>O WhatsApp desvinculou este aparelho.</p>'+
-        simpleMethods()+'<div class="os-sd-simple-actions">'+(item.capabilities.relink?button('Vincular novamente','relink','','link',canWrite()?'':'disabled'):'')+'</div></section>';
-      const methods=simpleMethods();
-      if(preparedStatus(item)||state.pending){if(!state.qr&&!state.pair)noteWait();}
-      else resetWait();
-      if(!preparedStatus(item)&&!state.pending){
-        return '<section class="os-card os-sd-simple-card"><h2>Vincule seu WhatsApp</h2>'+methods+
-          '<div class="os-sd-simple-actions">'+(item.capabilities.connect?button('Conectar WhatsApp','connect','','link',canWrite()?'':'disabled'):
-            button('Tentar novamente','refresh','os-outline','refresh',state.busy?'disabled':''))+'</div>'+connectionHealth(item)+'</section>';
+      if(!guideConfirmed)return simpleGuide();
+      if(state.pending)return '<section class="os-card wizard-card os-sd-simple-card">'+guidedHeading()+pendingHTML()+'</section>';
+      if(needsRelink(item))return '<section class="os-card os-sd-simple-card">'+guidedHeading()+'<p>O WhatsApp desvinculou este aparelho.</p>'+
+        '<div class="os-sd-simple-actions">'+(item.capabilities.relink?button('Vincular novamente','relink','','link',canWrite()?'':'disabled'):'')+'</div></section>';
+      const methods=guidedHeading();
+      if(preparedStatus(item)){if(!state.qr&&!state.pair)noteWait();}
+      else if(!state.busy)resetWait();
+      if(!preparedStatus(item)){
+        return '<section class="os-card os-sd-simple-card">'+methods+
+          '<div class="os-sd-simple-actions">'+(item.capabilities.connect?button('Conectar WhatsApp','confirm-guide','','link',canWrite()?'':'disabled'):
+            button('Verificar conexão','refresh','os-outline','refresh',state.busy?'disabled':''))+'</div>'+connectionHealth(item)+'</section>';
       }
       let body;
       if(state.method==='qr'){
@@ -261,7 +309,7 @@
     }
     function renderConnection(){
       const item=device();if(!item){paint(feedbackHTML()+loading('Conferindo a conexão…'));return;}
-      if(simple){paint('<div class="os-device-connection os-sd-simple">'+feedbackHTML()+pendingHTML()+simpleConnectionBody(item)+'</div>');return;}
+      if(simple){paint('<div class="os-device-connection os-connect os-sd-simple">'+feedbackHTML()+simpleConnectionBody(item)+'</div>');return;}
       const header=button('Dispositivos','back','os-ghost os-device-back','left')+'<div class="os-device-connection-heading"><div><h1>'+esc(item.name)+'</h1><p><span class="os-badge '+(item.status==='connected'?'os-success':'os-neutral')+'" data-sd-status>'+esc(statuses[item.status])+'</span></p></div>'+button('Atualizar estado','refresh','os-outline','refresh',state.busy?'disabled':'')+'</div>';
       paint('<div class="os-device-connection os-connect">'+header+feedbackHTML()+pendingHTML()+connectionBody(item)+'</div>');
     }
@@ -318,6 +366,7 @@
       clearTimeout(pollTimer);pollTimer=null;
       if(!visible()||state.busy||state.loading||state.dialog||state.view==='settings')return;
       if(simple&&state.operation?.status==='uncertain')delay=Math.max(delay,4000);
+      if(simple&&!guideConfirmed&&!state.pending&&!state.operation)delay=Math.max(delay,8000);
       if(state.pending&&!state.operation&&state.pending.kind!=='pair'&&!simple)return;
       pollTimer=setTimeout(()=>{pollTimer=null;if(state.operation)void pollOperation();else if(state.view==='connect')void loadDetail();else void loadList(true);},delay);
     }
@@ -340,7 +389,9 @@
         if(!quiet&&!state.pending)feedback('');
       }catch(error){if(current(epoch,read)){state.stale=true;feedback(errorMessage(error),true);}}
       finally{if(current(epoch,read)){state.loading=false;render();schedule();}}
-      if(simple&&current(epoch,read)&&state.view==='connect'&&!state.operation)await loadDetail(true);
+      // The list endpoint already refreshes the device's runtime. Before the guide
+      // is confirmed, the next scheduled status read is enough.
+      if(simple&&guideConfirmed&&current(epoch,read)&&state.view==='connect'&&!state.operation)await loadDetail(true);
     }
     async function loadDetail(opening=false){
       if(!visible()||state.busy||state.loading||!state.id)return;
@@ -355,7 +406,7 @@
         if(previous!=='connected'&&item.status==='connected')feedback('');
       }catch(error){if(current(epoch,read)){state.stale=true;feedback(errorMessage(error),true);}}
       finally{if(current(epoch,read)){state.loading=false;render();schedule();}}
-      if(current(epoch,read)&&state.method==='qr'&&!state.qr&&(simple?qrAvailable(device()):(opening||previous!=='qr_ready')&&device()?.status==='qr_ready'))await showQR();
+      if(current(epoch,read)&&guided()&&state.method==='qr'&&!state.qr&&(simple?qrAvailable(device()):(opening||previous!=='qr_ready')&&device()?.status==='qr_ready'))await showQR();
     }
     function navigate(view,id=null){
       pause();state.epoch++;state.view=view;state.id=id;state.loading=false;state.stale=false;state.method='qr';state.phoneDraft='';state.settings=null;state.settingsRevision=null;state.settingsStale=false;state.formFingerprint=null;lastHTML='';closeDialog(true);feedback('');
@@ -486,15 +537,20 @@
     }
     async function createDevice(name,key){
       if(!canManage()||state.busy||state.pending&&!(state.pending.kind==='create'&&state.pending.key===key))return;
-      const epoch=state.epoch,operation={kind:'create',name,key};setBusy(true);clearTimeout(pollTimer);pollTimer=null;
+      const epoch=state.epoch,operation={kind:'create',name,key};if(simple)invalidateRead();setBusy(true);clearTimeout(pollTimer);pollTimer=null;if(simple)render();
       try{
         const result=await request(base,'POST',{name,idempotency_key:key});if(!current(epoch))return;
-        const item=deviceDTO(result?.device);state.pending=null;updateDevice(item);state.usage={used:1,limit:1};state.canCreate=false;setBusy(false);closeDialog(true);await openConnection(item.id);
+        const item=deviceDTO(result?.device);state.pending=null;updateDevice(item);state.usage={used:1,limit:1};state.canCreate=false;setBusy(false);closeDialog(true);
+        // The creation response already carries the scoped device DTO.
+        // Do not block the explicit connection on a redundant status read.
+        if(simple){state.view='connect';state.id=item.id;render();}
+        else await openConnection(item.id);
         // This POST sequence is authorized by the single explicit Connect click.
         // Never start a new connection simply because a screen was rendered.
         const next=device();
-        if(simple&&visible()&&next?.id===item.id&&!preparedStatus(next)&&!needsRelink(next)&&!reviewRequired(next)&&canDevice('connect',next))
+        if(simple&&guideConfirmed&&visible()&&next?.id===item.id&&!preparedStatus(next)&&!needsRelink(next)&&!reviewRequired(next)&&canDevice('connect',next))
           await performAction('connect',next.id,next.revision,crypto.randomUUID());
+        else if(simple&&guideConfirmed&&next?.id===item.id&&!state.operation)await loadDetail(true);
       }catch(error){
         if(current(epoch)){setBusy(false);if(uncertain(error)){state.pending=operation;closeDialog(true);feedback(simple?'Confirmando o cadastro do WhatsApp…':'Não foi possível confirmar a criação. Confira a lista antes de tentar novamente.',!simple);render();}else if(state.dialog){state.dialog.element.querySelector('.os-form-message').textContent=errorMessage(error);}else{feedback(errorMessage(error),true);if(simple&&Number(error.status)===409){state.pending=null;await loadList(true);}}}
       }finally{if(current(epoch)){setBusy(false);if(simple){render();schedule();}}}
@@ -526,7 +582,7 @@
       const retry=state.pending?.kind==='action'&&state.pending.key===key;
       const item=state.items.find(row=>row.id===id);
       if(state.busy||!canManage()||(!retry&&!canDevice(action,item)))return;
-      const epoch=state.epoch;state.pending={kind:'action',action,id,revision,key};if(simple){resetWait();noteWait();}setBusy(true);state.read++;clearCredentials();clearTimeout(pollTimer);pollTimer=null;
+      const epoch=state.epoch;state.pending={kind:'action',action,id,revision,key};if(simple){resetWait();noteWait();invalidateRead();}setBusy(true);state.read++;clearCredentials();clearTimeout(pollTimer);pollTimer=null;if(simple)render();
       try{
         const result=await request(path(id,'/actions'),'POST',{expected_revision:revision,idempotency_key:key,action});
         if(!current(epoch))return;
@@ -535,19 +591,19 @@
         if(action==='connect'||action==='relink'){state.view='connect';state.id=id;}
       }catch(error){if(current(epoch)){if(!uncertain(error))state.pending=null;state.stale=Number(error.status)===409;setBusy(false);closeDialog(true);feedback(errorMessage(error),true);}}
       finally{if(current(epoch)){setBusy(false);render();schedule(state.operation?2000:simple?2500:5000);}}
-      if(current(epoch)&&state.id===id&&['connect','relink',...(simple?['restart']:[])].includes(action)&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
+      if(current(epoch)&&guided()&&state.id===id&&['connect','relink',...(simple?['restart']:[])].includes(action)&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
     }
     async function pollOperation(){
       if(!visible()||state.busy||state.loading||!state.operation)return;
-      const epoch=state.epoch,op=state.operation;state.loading=true;let ready=false;
+      const epoch=state.epoch,op=state.operation,read=++state.read;state.loading=true;let ready=false;
       try{
         const result=await request(path(op.device_id,'/operations/'+encodeURIComponent(op.id)));
-        if(!current(epoch)||state.operation?.id!==op.id)return;
+        if(!current(epoch,read)||state.operation?.id!==op.id)return;
         await acceptOperation(result,op.device_id,op.action,op.id);
         ready=result.operation.status==='succeeded'&&['connect','relink',...(simple?['restart']:[])].includes(op.action);
-      }catch(error){if(current(epoch)){feedback(errorMessage(error),true);}}
-      finally{if(current(epoch)){state.loading=false;render();if(simple||state.operation?.status!=='uncertain')schedule(state.operation?.status==='uncertain'?4000:state.operation?2000:simple?2500:5000);}}
-      if(current(epoch)&&ready&&state.id===op.device_id&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
+      }catch(error){if(current(epoch,read)){feedback(errorMessage(error),true);}}
+      finally{if(current(epoch,read)){state.loading=false;render();if(simple||state.operation?.status!=='uncertain')schedule(state.operation?.status==='uncertain'?4000:state.operation?2000:simple?2500:5000);}}
+      if(current(epoch,read)&&guided()&&ready&&state.id===op.device_id&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
     }
     async function reconcile(){
       if(state.busy)return;
@@ -572,9 +628,10 @@
     }
     async function showQR(){
       const item=device();
-      if(state.view!=='connect'||state.method!=='qr'||state.qr||!canDevice('qr',item)||state.pair||item.status==='pairing')return;
+      if(state.view!=='connect'||!guided()||state.method!=='qr'||state.qr||!canDevice('qr',item)||state.pair||item.status==='pairing')return;
       if(simple)noteWait();
-      const epoch=state.epoch,id=item.id,revision=item.revision,read=++state.read;setBusy(true);clearCredentials();clearTimeout(pollTimer);pollTimer=null;
+      if(simple)invalidateRead();
+      const epoch=state.epoch,id=item.id,revision=item.revision,read=++state.read;setBusy(true);clearCredentials();clearTimeout(pollTimer);pollTimer=null;if(simple)render();
       try{
         const result=await request(path(id,'/qr'));
         if(!current(epoch,read)||device()?.id!==id||device()?.revision!==revision||!visible())return;
@@ -589,11 +646,12 @@
     }
     async function pair(form){
       const item=device();
-      if(!form.reportValidity()||state.method!=='code'||!canDevice('pair',item)||!pairReady(item)||state.pair)return;
+      if(!form.reportValidity()||!guided()||state.method!=='code'||!canDevice('pair',item)||!pairReady(item)||state.pair)return;
       let phone;try{phone=fields.phoneValue(form.querySelector('[data-sd-field="pair_phone"]').value,{required:true,allowInternational:true}).slice(1);}catch(error){feedback(error.message,true);return;}
       if(!/^[1-9]\d{7,14}$/.test(phone)){feedback('Informe um número completo com DDD.',true);return;}
+      if(simple)invalidateRead();
       const epoch=state.epoch,id=item.id,revision=item.revision,read=++state.read;
-      setBusy(true);clearCredentials();clearTimeout(pollTimer);pollTimer=null;
+      setBusy(true);clearCredentials();clearTimeout(pollTimer);pollTimer=null;if(simple)render();
       try{
         const result=await request(path(id,'/pair'),'POST',{expected_revision:revision,phone});
         if(!current(epoch,read)||!visible()||device()?.id!==id||device()?.revision!==revision)return;
@@ -637,7 +695,11 @@
       if(action==='close-dialog'){closeDialog();return;}
       if(state.busy)return;
       if(target.dataset.sdMethod){
-        if((state.view!=='connect'&&!(simple&&state.view==='list'))||!canWrite())return;
+        if(simple){
+          if(!canManage()||guideConfirmed||state.pair)return;
+          state.method=target.dataset.sdMethod==='code'?'code':'qr';clearCredentials();render();schedule();return;
+        }
+        if(state.view!=='connect'||!canWrite())return;
         if(simple&&state.pair)return;
         if(simple&&target.dataset.sdMethod!==state.method)clearCredentials();
         state.method=target.dataset.sdMethod==='code'?'code':'qr';render();schedule();
@@ -645,6 +707,8 @@
         else host.querySelector('#sd-pair-phone')?.focus({preventScroll:true});
         return;
       }
+      if(action==='confirm-guide'&&simple){await confirmGuide();return;}
+      if(action==='change-method'&&simple){if(state.pair||device()?.status==='pairing')return;guideConfirmed=false;clearCredentials();resetWait();feedback('');render();schedule();return;}
       if(action==='refresh'){if(state.pending)await reconcile();else if(state.view==='connect')await loadDetail();else await loadList();return;}
       if(action==='recover-qr'&&simple){
         // Re-read before requesting a non-destructive restart. Do not touch
@@ -679,7 +743,7 @@
       if(action==='create'){
         if(!canWrite())return;
         if(!state.canCreate||state.usage?.used>=state.usage?.limit){feedback('Sua empresa já utiliza o limite de '+state.usage.limit+' dispositivo. Gerencie o dispositivo existente.');return;}
-        if(simple){await createDevice('WhatsApp',crypto.randomUUID());return;}
+        if(simple){await confirmGuide();return;}
         openDialog('create','Criar dispositivo','<p>Escolha um nome para identificar o WhatsApp da sua empresa.</p>'+input('Nome do dispositivo','new_name','WhatsApp','text','required maxlength="100"'));
         return;
       }
@@ -758,7 +822,7 @@
     const controller={
       load:()=>state.view==='connect'?loadDetail():loadList(),
       unmount(){if(!state.mounted)return;pause();state.epoch++;state.busy=false;state.mounted=false;closeDialog(true);releaseFields();observer.disconnect();host.removeEventListener('click',click);host.removeEventListener('submit',submit);host.removeEventListener('change',change);host.removeEventListener('input',inputChanged);host.removeEventListener('error',imageError,true);document.removeEventListener('visibilitychange',visibility);host.replaceChildren();host.classList.remove('os-devices','os-devices-simple-connect');host.removeAttribute('aria-busy');state.settings=null;state.pending=null;state.operation=null;state.items=[];},
-      getState:()=>({view:state.view,deviceId:state.id,loaded:state.loaded,busy:state.busy,pending:state.pending?.kind||null,operationStatus:state.operation?.status||null,hasQR:!!state.qr,hasPair:!!state.pair,method:state.method})
+      getState:()=>({view:state.view,deviceId:state.id,loaded:state.loaded,busy:state.busy,pending:state.pending?.kind||null,operationStatus:state.operation?.status||null,hasQR:!!state.qr,hasPair:!!state.pair,method:state.method,guideConfirmed:guided()})
     };
     active=controller;render();void loadList();return controller;
   }

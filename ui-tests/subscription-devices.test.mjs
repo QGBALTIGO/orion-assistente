@@ -407,7 +407,7 @@ test('um botão antigo de reinício também é rejeitado quando a fila ficou blo
   assert.deepEqual(h.errors,[]);
 });
 
-test('Delivery starts with a single explicit click, creates once, and automatically shows a delayed and renewed QR',async t=>{
+test('Delivery confirms the guide before creating once and displaying a delayed and renewed QR',async t=>{
   let qrReads=0,polls=0;
   const h=await makeDevices({simple:true,data:listing([]),respond(path,method,payload,server){
     if(path===base&&method==='POST'){server.data=listing([device()]);return {device:device()};}
@@ -418,8 +418,14 @@ test('Delivery starts with a single explicit click, creates once, and automatica
   }});
   t.after(()=>h.close());
   assert.equal(h.calls.filter(c=>c.method==='POST').length,0);
-  assert.equal(h.document.querySelectorAll('[data-sd-action="create"]').length,1);
-  h.click('[data-sd-action="create"]');await flush();
+  assert.equal(h.document.querySelectorAll('.os-sd-guide-steps li').length,7);
+  assert.equal(h.calls.filter(c=>c.path.endsWith('/qr')).length,0);
+  h.click('[data-sd-method=code]');await flush();
+  assert.match(h.element('.os-sd-guide').textContent,/Conectar com número de telefone/);
+  h.click('[data-sd-method=qr]');await flush();
+  assert.match(h.element('.os-sd-guide').textContent,/câmera do WhatsApp/);
+  assert.equal(writes(h).length,0);
+  h.click(act('confirm-guide'));await flush();
   assert.equal(h.document.querySelector('dialog'),null);
   assert.deepEqual(h.calls.filter(c=>c.method==='POST').map(c=>c.path),[base,base+'/'+deviceId+'/actions']);
   await h.tick(2000);assert.equal(polls,1);assert.equal(qrReads,1);
@@ -442,7 +448,10 @@ test('Delivery code method survives creation, uses one pairing command, and clea
       server.data=listing([ready({status:'pairing'})]);return copy(contract.pair_response);}
   }});
   t.after(()=>h.close());
-  h.click('[data-sd-method=code]');h.click('[data-sd-action=create]');await flush();
+  h.click('[data-sd-method=code]');await flush();
+  assert.equal(writes(h).length,0);
+  assert.equal(h.document.querySelector('[data-sd-form=pair]'),null);
+  h.click(act('confirm-guide'));await flush();
   assert.equal(h.controller.getState().method,'code');
   assert.equal(h.calls.some(c=>c.path.endsWith('/qr')),false);
   h.fill('[data-sd-field=pair_phone]','(67) 99999-9901');h.submit('[data-sd-form=pair]');await flush();
@@ -454,7 +463,12 @@ test('Delivery code method survives creation, uses one pairing command, and clea
 });
 test('Delivery opens existing sessions directly without restarting; hides credentials on navigation',async t=>{
   const h=await makeDevices({simple:true,data:listing([ready()])});t.after(()=>h.close());
-  assert.equal(h.controller.getState().view,'connect');assert.ok(h.document.querySelector('[data-sd-qr] img'));
+  assert.equal(h.controller.getState().view,'connect');
+  assert.ok(h.document.querySelector('.os-sd-guide'));
+  assert.equal(h.calls.some(c=>c.path.endsWith('/qr')),false);
+  assert.equal(h.document.querySelector('[data-sd-qr]'),null);
+  h.click(act('confirm-guide'));await flush();
+  assert.ok(h.document.querySelector('[data-sd-qr] img'));
   assert.equal(h.calls.some(c=>c.method==='POST'),false);
   await h.visibility(true);assert.equal(h.document.querySelector('[data-sd-qr]'),null);
   const before=h.calls.length;await h.tick(60000);assert.equal(h.calls.length,before);
@@ -478,7 +492,8 @@ test('Delivery retries an empty QR during preparation and offers a bounded non-d
       return operation('restart',ready(),'succeeded');
     }
   }});
-  t.after(()=>h.close());await h.tick(25000);
+  t.after(()=>h.close());
+  h.click(act('confirm-guide'));await flush();await h.tick(25000);
   assert.ok(qrReads>=2);
   assert.match(h.document.querySelector('.os-sd-simple-qr-wait').textContent,/ainda não está disponível/);
   assert.equal(h.document.querySelector('[data-sd-action=recover-qr]').disabled,false);
@@ -494,7 +509,7 @@ test('Delivery recovers from an unavailable initial read instead of showing a pe
   }});
   t.after(()=>h.close());assert.match(h.document.querySelector('.os-sd-simple-card h2').textContent,/Não foi possível carregar/);
   h.click('[data-sd-action=refresh]');await flush();
-  assert.ok(h.document.querySelector('[data-sd-action=create]'));assert.equal(writes(h).length,0);
+  assert.ok(h.document.querySelector(act('confirm-guide')));assert.equal(writes(h).length,0);
 });
 test('Delivery releases a hanging status request and keeps the retry available',async t=>{
   const late=deferred();
@@ -502,4 +517,51 @@ test('Delivery releases a hanging status request and keeps the retry available',
   t.after(()=>h.close());await h.tick(22000);
   assert.match(h.document.querySelector('.os-sd-simple-card h2').textContent,/Não foi possível carregar/);
   assert.equal(h.document.querySelector('[data-sd-action=refresh]').disabled,false);assert.equal(writes(h).length,0);
+});
+
+test('Delivery confirmation discards a late passive status read without freezing polling',async t=>{
+  const late=deferred();let hold=false;
+  const h=await makeDevices({simple:true,data:listing([device()]),respond(path,method,payload,server){
+    if(path===base+'/'+deviceId&&hold){hold=false;return late.promise;}
+    if(path.endsWith('/actions')&&method==='POST'){
+      assert.equal(payload.action,'connect');server.data=listing([ready()]);return operation('connect',ready(),'succeeded');
+    }
+  }});
+  t.after(()=>h.close());
+  assert.ok(h.document.querySelector('.os-sd-guide'));
+  hold=true;const reading=h.controller.load();await flush();
+  h.click(act('confirm-guide'));await flush();
+  assert.equal(writes(h).length,1);
+  assert.ok(h.document.querySelector('[data-sd-qr] img'));
+  late.resolve({device:device()});await reading;await flush();
+  assert.ok(h.document.querySelector('[data-sd-qr] img'));
+  h.server.data=listing([ready({status:'connected',phone_verified:true,phone:'5567999999901'})]);
+  await h.tick(2500);
+  assert.equal(h.element('.os-device-connected h2').textContent,'WhatsApp conectado');
+  assert.equal(h.controller.getState().hasQR,false);
+  assert.equal(writes(h).length,1);
+  assert.deepEqual(h.errors,[]);
+});
+test('Delivery uncertain connect retains a single request and shows a bounded status',async t=>{
+  const pending=ready({status:'connecting',capabilities:{...ready().capabilities,qr:false,pair:false}});
+  const h=await makeDevices({simple:true,data:listing([device()]),respond(path,method,payload,server){
+    if(path.endsWith('/actions')&&method==='POST'){server.data=listing([pending]);return operation('connect',pending,'pending');}
+    if(path.endsWith('/operations/'+operationId))return operation('connect',pending,'uncertain');
+  }});
+  t.after(()=>h.close());h.click(act('confirm-guide'));await flush();await h.tick(25000);
+  assert.equal(writes(h).length,1);
+  assert.match(h.element('.os-sd-simple-wait-message').textContent,/ainda não foi confirmada/);
+  assert.ok(h.document.querySelector(act('reconcile')));
+  assert.equal(h.document.querySelector('.os-sd-simple-qr-wait'),null);
+  assert.equal(h.document.querySelector('[data-sd-qr]'),null);
+  assert.deepEqual(h.errors,[]);
+});
+test('Delivery already connected does not show a tutorial or read credentials',async t=>{
+  const h=await makeDevices({simple:true,data:listing([ready({status:'connected',phone_verified:true,phone:'5567999999901'})])});
+  t.after(()=>h.close());assert.equal(h.element('.os-device-connected h2').textContent,'WhatsApp conectado');
+  assert.equal(h.document.querySelector('.os-sd-guide'),null);
+  await h.tick(16000);
+  assert.equal(writes(h).length,0);
+  assert.equal(h.calls.some(c=>c.path.endsWith('/qr')),false);
+  assert.deepEqual(h.errors,[]);
 });

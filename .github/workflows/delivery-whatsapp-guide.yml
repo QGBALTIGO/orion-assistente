@@ -1,0 +1,86 @@
+name: Orion - WhatsApp Delivery guiado
+on:
+  pull_request:
+    branches: [codex/delivery-crm-20261128]
+    paths:
+      - 'app/static/orion-subscription-devices.js'
+      - 'app/static/orion-subscription-devices.css'
+      - 'ui-tests/subscription-devices.test.mjs'
+      - 'tests/e2e/browser_delivery_simple_whatsapp.py'
+      - '.github/workflows/delivery-whatsapp-guide.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualify:
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/delivery-whatsapp-guide-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:451f54ce44a8abb10402c5278d0e379acbaa55f9acf02122e1b3bf7bcfaf1d68
+      BEFORE: 68ebcb3b96a5dd5c50576fb4babf60062211cb70
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-whatsapp-guide-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preparar somente os arquivos revisados sobre a producao
+        run: |
+          set -euo pipefail
+          mkdir -p release-overlay/source/app/static
+          docker pull "$BASE"
+          cid="$(docker create "$BASE")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          for f in app/static/orion-subscription-devices.js app/static/orion-subscription-devices.css; do
+            cp "$f" "release-overlay/source/$f"
+            docker cp "$cid:/srv/app/$f" release-overlay/baseline
+            git show "$BEFORE:$f" > release-overlay/expected
+            cmp release-overlay/baseline release-overlay/expected
+          done
+          printf 'FROM %s\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision="%s"\n' "$BASE" "$GITHUB_SHA" > release-overlay/Dockerfile
+          docker build --platform linux/amd64 -t "$IMAGE" release-overlay
+          docker rm "$cid"
+          cid="$(docker create "$IMAGE")"
+          docker cp "$cid:/srv/app/app/static/." app/static/
+          for f in app/static/orion-subscription-devices.js app/static/orion-subscription-devices.css; do cmp "$f" "release-overlay/source/$f"; done
+      - name: Testar fluxo guiado, recuperacao, privacidade e regressao dos nichos
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-subscription-devices.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/subscription-devices.test.mjs ui-tests/delivery-*.test.mjs ui-tests/disclosure-design.test.mjs ui-tests/orion-focus-modality.test.mjs
+      - name: Validar o tutorial, QR e codigo em Chromium e WebKit
+        run: |
+          set -euo pipefail
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python tests/e2e/browser_delivery_simple_whatsapp.py
+      - name: Publicar imagem homologada
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee whatsapp-guide-image.txt
+          sha256sum app/static/orion-subscription-devices.js app/static/orion-subscription-devices.css
+          cat whatsapp-guide-image.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: whatsapp-guide-qualification
+          path: |
+            whatsapp-guide-image.txt
+            artifacts/delivery-whatsapp/*.png
