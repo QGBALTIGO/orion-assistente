@@ -4,6 +4,7 @@ The browser receives no channel credential. Every effect is derived from an
 authenticated event and current settings, and is reauthorized immediately before
 transport. This module does not enable the legacy assistant or its inbox.
 """
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -45,6 +46,8 @@ logger = logging.getLogger(__name__)
 # No logout, relink, send, remove or settings command is ever replayed here.
 DELIVERY_CONNECT_LIVE = {"connecting", "starting", "reconnecting", "qr_ready", "qr_delayed", "qr_expired", "pair_expired", "pairing", "connected"}
 DELIVERY_CONNECT_SETTLED = {"stopped", "disconnected", "disabled", "logged_out", "needs_attention", "error"}
+# Keep the combined proof read below the browser read deadline.
+DELIVERY_EVIDENCE_TIMEOUT = 10.0
 ERROR_MESSAGES = {
     "DEVICE_CONFLICT": "O dispositivo mudou. Atualize antes de continuar.",
     "DEVICE_NOT_FOUND": "Dispositivo não encontrado.",
@@ -252,6 +255,11 @@ async def device_dto(db, row):
     if status not in {"disabled", "removing", "removed"}:
         recent = row["runtime_at"] and row["runtime_at"] > datetime.now(timezone.utc)-timedelta(seconds=90)
         status = runtime["status"] if recent else "unavailable"
+        if (delivery and row["status"] == "connecting"
+                and (not row["runtime_at"] or row["updated_at"] > row["runtime_at"])
+                and status not in DELIVERY_CONNECT_LIVE):
+            # The command can be newer than the last passive status read.
+            status = "connecting"
     health = runtime.get("connection_health")
     if status == "unavailable":
         # Saved transport timestamps remain historical; never advertise a
@@ -291,6 +299,7 @@ async def _refresh(tenant_id, device_id, actor):
         data = await channels._bridge_control(transport, "device/status", "GET")
     except HTTPException:
         return  # A status GET is never an instruction to reconnect.
+    pending_connect = None
     async with _owner_transaction(tenant_id, actor) as db:
         row, _ = await _device(db, tenant_id, device_id, actor=actor)
         if row["revision"] != revision or row["generation"] != generation:
@@ -298,7 +307,16 @@ async def _refresh(tenant_id, device_id, actor):
         if (str(data.get("device_id")) != str(device_id)
                 or str(data.get("generation")) != str(generation)):
             return
+        if db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE:
+            if data.get("settings_revision") != revision:
+                return
+            pending_connect = await db.scalar(text("""SELECT id FROM subscription_device_operations
+                WHERE tenant_id=:t AND device_id=:d AND action='connect'
+                  AND status IN ('pending','running','uncertain')"""), {"t":tenant_id,"d":device_id})
         await _store_runtime(db, row, data)
+    # A fresh, fenced status can unblock QR even if the receipt endpoint fails.
+    if pending_connect is not None:
+        await _reconcile_delivery_connect(tenant_id, device_id, pending_connect, actor, data, None)
 
 
 async def _store_runtime(db, row, data):
@@ -595,8 +613,8 @@ async def _reconcile_delivery_connect(tenant_id, device_id, operation_id, actor,
             and str(receipt.get("generation")) == str(row["generation"])
             and receipt.get("settings_revision") == row["revision"] and receipt.get("action") == "connect")
         if (phase in DELIVERY_CONNECT_SETTLED and not lease_live
-                and operation["status"] == "uncertain"
-                and operation["created_at"] < now-timedelta(seconds=60)
+                and operation["status"] in LIVE_CONTROL
+                and (operation["started_at"] or operation["created_at"]) < now-timedelta(seconds=60)
                 and (no_attempt or uncertain_attempt)):
             await _finish_control(db, row, transport, operation, "failed", "connection_not_active")
             await _store_runtime(db, row, live)
@@ -655,17 +673,26 @@ async def get_operation(tenant_id: UUID, device_id: UUID, operation_id: UUID, re
             row, transport = await _device(db, tenant_id, device_id, actor=actor, removed=True)
             delivery_connect = (db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE
                                 and result["operation"]["action"] == "connect")
-        data = None
-        try:
-            data = await channels._bridge_control(transport, "device/operations/" + str(operation_id), "GET")
-            await _reconcile_control_result(tenant_id, device_id, operation_id, actor, data)
-        except HTTPException:
-            pass
-        result = await _operation_response(tenant_id, device_id, operation_id, actor)
-        if delivery_connect and result["operation"]["status"] in LIVE_CONTROL:
+        if delivery_connect:
+            async def read_evidence(command):
+                try:
+                    return await asyncio.wait_for(
+                        channels._bridge_control(transport, command, "GET"),
+                        timeout=DELIVERY_EVIDENCE_TIMEOUT)
+                except (HTTPException, asyncio.TimeoutError):
+                    return None
+
+            # Read both proofs concurrently; never redispatch a command.
+            receipt, live = await asyncio.gather(
+                read_evidence("device/operations/" + str(operation_id)),
+                read_evidence("device/status"))
+            await _reconcile_control_result(tenant_id, device_id, operation_id, actor, receipt)
+            await _reconcile_delivery_connect(tenant_id, device_id, operation_id, actor, live, receipt)
+            result = await _operation_response(tenant_id, device_id, operation_id, actor)
+        else:
             try:
-                live = await channels._bridge_control(transport, "device/status", "GET")
-                await _reconcile_delivery_connect(tenant_id, device_id, operation_id, actor, live, data)
+                data = await channels._bridge_control(transport, "device/operations/" + str(operation_id), "GET")
+                await _reconcile_control_result(tenant_id, device_id, operation_id, actor, data)
             except HTTPException:
                 pass
             result = await _operation_response(tenant_id, device_id, operation_id, actor)
@@ -687,13 +714,21 @@ async def get_qr(tenant_id: UUID, device_id: UUID, response: Response, actor: Ac
         current, _ = await _device(db, tenant_id, device_id, actor=actor, revision=row["revision"])
         if current["generation"] != row["generation"]:
             raise fail("DEVICE_CONFLICT")
+        if db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE and (
+                str(data.get("device_id")) != str(device_id)
+                or str(data.get("generation")) != str(row["generation"])
+                or data.get("settings_revision") != row["revision"]):
+            raise fail("DEVICE_CONFLICT")
     image = data.get("image")
     if image is not None and (not isinstance(image, str) or len(image) > 240000
             or not re.fullmatch(r"data:image/png;base64,[A-Za-z0-9+/=]+", image)):
         raise fail("DEVICE_BRIDGE_UNAVAILABLE", 503)
     expiry = data.get("expires_in_ms", 0)
+    expiry = max(0, min(45000, expiry)) if type(expiry) is int else 0
+    if not image or not expiry:
+        image, expiry = None, 0
     return {"device_id": str(device_id), "revision": row["revision"], "image": image,
-            "expires_in_ms": max(0, min(45000, expiry)) if type(expiry) is int else 0}
+            "expires_in_ms": expiry}
 
 
 @router.post(BASE + "/{device_id}/pair")

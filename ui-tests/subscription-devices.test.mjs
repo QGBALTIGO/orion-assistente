@@ -565,3 +565,26 @@ test('Delivery already connected does not show a tutorial or read credentials',a
   assert.equal(h.calls.some(c=>c.path.endsWith('/qr')),false);
   assert.deepEqual(h.errors,[]);
 });
+
+
+test('Delivery reads the authoritative device when operation status is unavailable',async t=>{
+  let connected=false;
+  const pending=ready({status:'connecting',capabilities:{...ready().capabilities,qr:false,pair:false}});
+  const h=await makeDevices({simple:true,data:listing([device()]),respond(path,method,payload,server){
+    if(path.endsWith('/actions')&&method==='POST'){server.data=listing([pending]);return operation('connect',pending,'pending');}
+    if(path.endsWith('/operations/'+operationId)){
+      server.data=listing([ready({pending_operation:null})]);throw failure(503);
+    }
+    if(path===base+'/'+deviceId&&connected)return {device:ready({pending_operation:null,status:'connected',phone_verified:true,phone:'5567999999901'})};
+  }});
+  t.after(()=>h.close());
+  h.click(act('confirm-guide'));await flush();await h.tick(2000);await flush();
+  assert.equal(h.controller.getState().operationStatus,null);
+  assert.equal(h.controller.getState().pending,null);
+  assert.ok(h.document.querySelector('[data-sd-qr] img'));
+  assert.equal(writes(h).length,1);
+  assert.equal(h.document.querySelector('#host')?.dataset.deliveryConnectionStatus||h.document.querySelector('.os-devices').dataset.deliveryConnectionStatus,'qr_ready');
+  connected=true;await h.tick(2500);
+  assert.ok(h.document.querySelector('.os-device-connected'));
+  assert.equal(writes(h).length,1);assert.deepEqual(h.errors,[]);
+});

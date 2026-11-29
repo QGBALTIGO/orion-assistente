@@ -1120,34 +1120,60 @@
       canAccess:()=>current(c)&&routePermitted(route)});
   }
   async function loadDeliveryAssistant(c){
-    const host=$('osDeliveryAssistant');
-    if(!host)return;
+    const host=$('osDeliveryAssistant'),connection=$('osSubscriptionDevices');
+    if(!host||!connection)return;
     const path=apiPath('/subscription-whatsapp/devices/delivery-assistant');
     const valid=()=>current(c)&&state.route===deliveryWhatsAppRoute&&host.isConnected;
-    let busy=false;
+    let busy=false,reading=false,readAgain=false,item=null,message='',lastHTML='';
+    const pauseIcon='<svg class="os-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H6v14h3zM18 5h-3v14h3z"/></svg>';
+    function paint(){
+      if(!valid()||!item)return;
+      const count=Math.max(0,Number(item.eligible_products)||0);
+      const status=connection.dataset.deliveryConnectionStatus||'loading';
+      const pending=connection.dataset.deliveryConnectionPending==='true';
+      const attention=connection.dataset.deliveryConnectionAttention==='true';
+      const linked=status==='connected'&&!pending;
+      const deviceLabel=!item.device_id?'Não cadastrado':linked?'Conectado':pending?'Conectando':status==='loading'?'Consultando':status==='unavailable'?'A conferir':'Não conectado';
+      const ready=item.enabled&&linked&&count>0&&!attention;
+      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':attention?'Precisa de atenção':!linked?'Aguardando conexão':'Sem produtos';
+      const fact=(symbol,name,value,detail)=>'<div class="od-assistant-fact"><span class="od-assistant-icon">'+icon(symbol)+'</span><div><small>'+esc(name)+'</small><strong>'+esc(value)+'</strong>'+(detail?'<span>'+esc(detail)+'</span>':'')+'</div></div>';
+      const help=host.querySelector('.od-assistant-help')?.open;
+      const html='<header class="od-assistant-header"><div><h2>Atendente virtual</h2><p>Pedidos de água pelo WhatsApp.</p></div>'+badge(ready?'completed':'pending',label)+'</header>'+
+        '<div class="od-assistant-facts">'+fact('phone','WhatsApp',deviceLabel,'')+fact('box','Catálogo',count+' '+(count===1?'produto':'produtos'),'Elegíveis')+fact('wallet','Pix','Manual','Conferência pelo responsável')+'</div>'+
+        (!count?'<p class="od-assistant-notice">Selecione produtos de água na Loja rápida. Não é necessário publicar a loja.</p>':'')+
+        (item.enabled&&attention?'<p class="od-assistant-notice">Confira a situação da conexão antes de retomar o atendimento.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
+        '<div class="od-assistant-actions">'+(item.device_id?'<button type="button" class="os-button '+(item.enabled?'os-outline':'')+'" data-delivery-assistant-toggle aria-label="'+(item.enabled?'Pausar atendente':'Ativar atendente')+'" '+(busy||pending||!item.enabled&&!count?'disabled':'')+'>'+(item.enabled?pauseIcon:icon('check'))+(item.enabled?'Pausar':'Ativar')+'</button>':'')+
+        routeButton('Catálogo',deliveryStoreRoute,'os-outline','deliveryStorefront')+routeButton('Pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div>'+
+        '<details class="od-assistant-help"><summary>'+icon('info')+'<span>Como funciona</span></summary><p>Para pedidos de água por texto, o atendente consulta catálogo, estoque e frete, confirma os dados e registra o pedido. Para falar com uma pessoa, o cliente pode escrever “atendente”.</p></details>'+
+        '<div class="od-assistant-feedback" data-delivery-assistant-feedback aria-live="polite">'+esc(message)+'</div>';
+      if(html===lastHTML)return;
+      const focused=host.contains(document.activeElement)?document.activeElement:null;
+      lastHTML=html;host.innerHTML=html;
+      if(help)host.querySelector('.od-assistant-help').open=true;
+      if(focused?.matches('[data-delivery-assistant-toggle]'))host.querySelector('[data-delivery-assistant-toggle]:not(:disabled)')?.focus({preventScroll:true});
+    }
     async function read(){
       if(!valid())return;
-      try{
-        const item=await request(path);
-        if(!valid())return;
-        host.innerHTML='<div class="os-card-header"><div><h2>Atendente virtual</h2><p>Pedidos de água pelo mesmo WhatsApp conectado.</p></div>'+badge(item.enabled?'completed':'pending',item.enabled?'Ativo':'Pausado')+'</div>'+
-          '<div class="os-delivery-connection-grid"><div class="os-delivery-connection-step"><span class="os-square-icon">'+icon('phone')+'</span><div><strong>Dispositivo</strong><p>'+ (item.device_id?'Cadastrado · confira a conexão abaixo':'Ainda não cadastrado')+'</p></div></div>'+
-          '<div class="os-delivery-connection-step"><span class="os-square-icon">'+icon('box')+'</span><div><strong>'+esc(String(item.eligible_products??0))+' produtos elegíveis</strong><p>Catálogo aprovado para atendimento</p></div></div>'+
-          '<div class="os-delivery-connection-step"><span class="os-square-icon">'+icon('wallet')+'</span><div><strong>Pix manual</strong><p>Conferência pelo proprietário</p></div></div></div>'+
-          (!item.eligible_products?'<div class="os-notice"><p>Selecione e revise produtos na Loja rápida antes de ativar o atendimento. Não é necessário publicar a loja.</p></div>':'')+
-          '<p class="os-help">Pedidos de água autorizados por texto. A atendente consulta o catálogo, estoque e frete, pede confirmação e registra o pedido no painel. Para atendimento humano, o cliente pode escrever “atendente”.</p>'+
-          '<div class="os-actions">'+(item.device_id?'<button type="button" class="os-button '+(item.enabled?'os-outline':'')+'" data-delivery-assistant-toggle '+(!item.enabled&&!item.eligible_products?'disabled':'')+'>'+ (item.enabled?'Pausar atendente':'Ativar atendente')+'</button>':'')+
-          routeButton('Configurar catálogo',deliveryStoreRoute,'os-outline','deliveryStorefront')+routeButton('Abrir pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div><div data-delivery-assistant-feedback aria-live="polite"></div>';
-        const toggle=host.querySelector('[data-delivery-assistant-toggle]');
-        if(toggle)toggle.addEventListener('click',async()=>{
-          if(busy||!valid())return;
-          busy=true;toggle.disabled=true;
-          try{await request(path,'PUT',{enabled:!item.enabled,expected_revision:item.revision});if(valid()){toast(item.enabled?'Atendente pausado.':'Atendente ativado.');await read();}}
-          catch(ex){if(valid()){host.querySelector('[data-delivery-assistant-feedback]').textContent=ex.message;toggle.disabled=false;}}
-          finally{busy=false;}
-        });
-      }catch(ex){if(valid())host.innerHTML='<div class="os-notice os-error" role="alert">'+esc(ex.message||'Não foi possível carregar o atendente.')+'</div><button type="button" class="os-button os-outline" data-assistant-retry>Tentar novamente</button>';host.querySelector('[data-assistant-retry]')?.addEventListener('click',()=>void read());}
+      if(reading||busy){readAgain=true;return;}
+      reading=true;
+      try{const next=await request(path);if(valid()){item=next;message='';paint();}}
+      catch(ex){if(valid()){if(item){message=ex.message||'Não foi possível atualizar o atendente.';paint();}else{lastHTML='';host.innerHTML='<div class="os-notice os-error" role="alert">'+esc(ex.message||'Não foi possível carregar o atendente.')+'</div><button type="button" class="os-button os-outline" data-assistant-retry>Tentar novamente</button>';}}}
+      finally{reading=false;if(readAgain&&valid()){readAgain=false;void read();}}
     }
+    connection.addEventListener('orion-delivery-connection-state',event=>{
+      paint();const snapshot=event.detail;
+      if(snapshot&&snapshot.status!=='loading'&&(!item||item.device_id!==snapshot.deviceId||item.revision!==snapshot.revision))void read();
+    });
+    host.addEventListener('click',async event=>{
+      if(!valid())return;
+      if(event.target.closest('[data-assistant-retry]')){await read();return;}
+      const toggle=event.target.closest('[data-delivery-assistant-toggle]');
+      if(!toggle||toggle.disabled||busy||!item)return;
+      const before=item;busy=true;message='';paint();
+      try{const saved=await request(path,'PUT',{enabled:!before.enabled,expected_revision:before.revision});if(valid()){item=saved;toast(before.enabled?'Atendente pausado.':'Atendente ativado.');}}
+      catch(ex){if(valid())message=ex.message||'Não foi possível alterar o atendente.';}
+      finally{busy=false;if(valid()){paint();if(readAgain){readAgain=false;void read();}}}
+    });
     await read();
   }
   function deliveryView(c,canWrite=writable){
