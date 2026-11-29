@@ -553,7 +553,7 @@
         else if(simple&&guideConfirmed&&next?.id===item.id&&!state.operation)await loadDetail(true);
       }catch(error){
         if(current(epoch)){setBusy(false);if(uncertain(error)){state.pending=operation;closeDialog(true);feedback(simple?'Confirmando o cadastro do WhatsApp…':'Não foi possível confirmar a criação. Confira a lista antes de tentar novamente.',!simple);render();}else if(state.dialog){state.dialog.element.querySelector('.os-form-message').textContent=errorMessage(error);}else{feedback(errorMessage(error),true);if(simple&&Number(error.status)===409){state.pending=null;await loadList(true);}}}
-      }finally{if(current(epoch)){setBusy(false);if(simple){render();schedule();}}}
+      }finally{if(current(epoch)){setBusy(false);if(simple){render();schedule(state.operation?2000:2500);}}}
     }
     function operationDTO(result,id,action){
       const op=result?.operation;
