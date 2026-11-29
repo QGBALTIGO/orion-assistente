@@ -137,6 +137,14 @@ async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):
     assert len({r.json()["id"] for r in replies}) == 1
     identity = replies[0].json()["id"]
     assert (await http.get(path + "/incoming/" + identity + "/xml")).content == raw
+    from pypdf import PdfReader
+
+    preview = await http.get(path + "/incoming/" + identity + "/conference.pdf")
+    assert preview.status_code == 200
+    doc = PdfReader(BytesIO(preview.content))
+    assert all("AUTORIZAÇÃO NÃO CONSULTADA" in page.extract_text() for page in doc.pages)
+    assert "ITEM SINTETICO" in doc.pages[0].extract_text()
+
     assert (
         await http.post(path + "/incoming", json={"xml": b64encode(raw + b"\n").decode()})
     ).status_code == 409

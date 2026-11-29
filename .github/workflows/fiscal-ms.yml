@@ -56,7 +56,7 @@ jobs:
           alembic upgrade head
           alembic -n fiscal upgrade head
       - name: PostgreSQL, assinatura, isolamento e regressão
-        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py
+        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -73,7 +73,7 @@ jobs:
           npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
           node --test ui-tests/delivery-*.test.mjs ui-tests/orion-suite.test.mjs ui-tests/orion-finance-mobile.test.mjs
           python -m playwright install --with-deps chromium webkit
-          python -m pytest -q -ra tests/e2e/test_fiscal_workspace.py tests/e2e/test_delivery_reports_responsive.py tests/e2e/test_delivery_finance_command_center.py
+          python -m pytest -q -ra tests/integration/test_fiscal_browser.py tests/e2e/test_fiscal_workspace.py tests/e2e/test_delivery_reports_responsive.py tests/e2e/test_delivery_finance_command_center.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

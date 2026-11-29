@@ -14,7 +14,7 @@ PAYLOAD = """    if(path.includes('/delivery/fiscal')){
       window.fiscalRequests.push({path,method,data});
       window.fiscalStore??={revision:0,legal_name:'Distribuidora de homologação com nome empresarial extenso Orion',cnpj:'',models:[],uf:'MS'};
       if(path.endsWith('/setup')){
-        if(method==='PUT')window.fiscalStore={...data,revision:1};
+        if(method==='PUT'){ if(!data.cnpj)throw Error('CNPJ obrigatório');window.fiscalStore={...data,revision:1};}
         return {settings:window.fiscalStore,configured:!!window.fiscalStore.revision,profiles:[],series:[],vault_ready:false};
       }
       return {draft_count:0,received_count:0,drafts:[],received:[],configured:!!window.fiscalStore.revision};

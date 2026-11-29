@@ -132,6 +132,33 @@ async def original(tenant_id: UUID, identity: UUID, actor: Actor = Depends(authe
     return await run(actor, tenant_id, download, write=True, publish=True)
 
 
+@router.get("/incoming/{identity}/conference.pdf")
+async def conference(tenant_id: UUID, identity: UUID, actor: Actor = Depends(authenticate)):
+    from app.fiscal.pdf import conference_preview
+
+    async def fetch_original(db, tenant, access):
+        _, raw = await store.archive(db, tenant, access, identity, "incoming.preview_requested")
+        return Response(raw, media_type="application/xml")
+
+    source = await run(actor, tenant_id, fetch_original, write=True, publish=True)
+    try:
+        pdf = await conference_preview(source.body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from None
+    return Response(
+        pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="conferencia-{identity}.pdf"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
 @router.get("/accounting/received.zip")
 async def export(tenant_id: UUID, start: date, end: date, actor: Actor = Depends(authenticate)):
     async def download(db, tenant, access):

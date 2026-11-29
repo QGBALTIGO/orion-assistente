@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
 from hashlib import sha256
+from hmac import compare_digest
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -131,6 +132,10 @@ def read_incoming(data: bytes, expected_recipient: str) -> Incoming:
         key[0:2] != ide.findtext(ns + "cUF")
         or key[22:25] != ide.findtext(ns + "serie").zfill(3)
         or key[25:34] != ide.findtext(ns + "nNF").zfill(9)
+        or key[34] != ide.findtext(ns + "tpEmis")
+        or key[35:43] != ide.findtext(ns + "cNF")
+        or key[43] != ide.findtext(ns + "cDV")
+        or key[2:6] != (ide.findtext(ns + "dhEmi")[2:4] + ide.findtext(ns + "dhEmi")[5:7])
     ):
         raise ValueError("Numeração ou UF divergente da chave de acesso.")
     issuer = cnpj(invoice.findtext(ns + "emit/" + ns + "CNPJ", ""))
@@ -141,6 +146,10 @@ def read_incoming(data: bytes, expected_recipient: str) -> Incoming:
     environment = ide.findtext(ns + "tpAmb")
     if proof.findtext(ns + "chNFe") != key or proof.findtext(ns + "tpAmb") != environment:
         raise ValueError("Protocolo, chave ou ambiente divergentes.")
+    declared_digest = proof.findtext(ns + "digVal")
+    signed_digest = invoice.getparent().findtext(".//{http://www.w3.org/2000/09/xmldsig#}DigestValue")
+    if declared_digest and not compare_digest(declared_digest, signed_digest):
+        raise ValueError("O digest do protocolo diverge do XML assinado.")
     items = []
     for item in invoice.findall(ns + "det"):
         prod = item.find(ns + "prod")
@@ -150,15 +159,26 @@ def read_incoming(data: bytes, expected_recipient: str) -> Incoming:
                 for name in ("cProd", "xProd", "NCM", "CFOP", "uCom", "qCom", "vUnCom", "vProd")
             }
         )
-    amount = Decimal(invoice.findtext(ns + "total/" + ns + "ICMSTot/" + ns + "vNF"))
+    legacy_total = invoice.findtext(ns + "total/" + ns + "ICMSTot/" + ns + "vNF")
+    rtc_total = invoice.findtext(ns + "total/" + ns + "vNFTot")
+    amount = Decimal(rtc_total if rtc_total is not None else legacy_total)
     details = {
         "supplier": invoice.findtext(ns + "emit/" + ns + "xNome"),
         "items": items,
+        "vNF": legacy_total,
+        "vNFTot": rtc_total,
+        "signed_digest": signed_digest,
         "total_cents": int(amount * 100),
         "issued_at": ide.findtext(ns + "dhEmi"),
         "reported_status": proof.findtext(ns + "cStat"),
         "verification": "unconfirmed",
     }
     return Incoming(
-        key, environment, issuer, recipient, proof.findtext(ns + "nProt"), sha256(data).hexdigest(), details
+        key,
+        environment,
+        issuer,
+        recipient,
+        proof.findtext(ns + "nProt"),
+        sha256(data).hexdigest(),
+        details,
     )

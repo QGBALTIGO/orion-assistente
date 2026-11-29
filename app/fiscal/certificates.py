@@ -91,7 +91,7 @@ def cipher(key, scope):
     return AESGCM(secret)
 
 
-def protect(data, password, tenant, establishment, expected_cnpj):
+def inspect_a1(data, password, expected_cnpj):
     if not 0 < len(data) <= 65536 or not 0 < len(password) <= 256:
         raise ValueError("Selecione um A1 de até 64 KiB e informe sua senha.")
     try:
@@ -115,12 +115,17 @@ def protect(data, password, tenant, establishment, expected_cnpj):
     )
     if not usage or not usage.digital_signature:
         raise ValueError("O certificado não permite assinatura digital.")
-    active, keys = keyring()
     ca_file = os.environ.get("ORION_FISCAL_CA_FILE")
     if not ca_file:
         raise RuntimeError("A cadeia de confiança ainda não foi configurada.")
     crl = os.environ.get("ORION_FISCAL_CRL_FILE")
     verify_chain(cert, chain, ca_file, crl)
+    return key, cert, chain or [], bool(crl)
+
+
+def protect(data, password, tenant, establishment, expected_cnpj):
+    key, cert, chain, crl = inspect_a1(data, password, expected_cnpj)
+    active, keys = keyring()
     fingerprint = cert.fingerprint(hashes.SHA256()).hex()
     plaintext = pkcs12.serialize_key_and_certificates(
         None, key, cert, chain or [], serialization.NoEncryption()

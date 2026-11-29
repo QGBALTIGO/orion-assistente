@@ -50,6 +50,7 @@ def main():
             "app/fiscal",
             "app/static/orion-fiscal.js",
             "scripts/fiscal_migrations.py",
+            "scripts/fiscal_homologacao.py",
         ):
             source = Path(name)
             target = tree / name
@@ -60,7 +61,7 @@ def main():
                 shutil.copy2(source, target)
         (root / "Dockerfile").write_text(f"""FROM {BASE}
 USER root
-RUN pip install --no-cache-dir --only-binary=:all: lxml==6.1.1 && python -m pip check
+RUN pip install --no-cache-dir --only-binary=:all: lxml==6.1.1 BrazilFiscalReport==1.4.0 fonttools==4.69.1 fpdf2==2.9.0 phonenumbers==9.0.44 python-barcode==0.16.1 && python -m pip check
 COPY source/ /srv/app/
 LABEL org.opencontainers.image.revision="{revision}"
 USER appuser

@@ -34,7 +34,6 @@
     const card = (heading,body)=>'<section class="os-card"><h2>'+esc(heading)+'</h2>'+body+'</section>';
     const formGrid = content=>'<div class="os-form-grid">'+content+'</div>';
     const activeModels = ()=>Object.entries(models).filter(([key])=>setup.settings.models.includes(key));
-    const formData = form=>Object.fromEntries(new FormData(form));
     function metric(label,value,symbol,tone){
       return '<article class="os-card os-delivery-dashboard-metric" data-density="compact" data-tone="'+tone+'"><div class="os-delivery-dashboard-metric-label"><span class="os-square-icon">'+
         icon(symbol)+'</span><span>'+esc(label)+'</span></div><strong>'+esc(value)+'</strong></article>';
@@ -103,17 +102,16 @@
         ['Telefone','phone',22],['E-mail','email',180]];
       const companyFields=field('CNPJ','cnpj','text',s.cnpj,'required maxlength="18" '+(setup.configured?'readonly':''))+
         personal.map(([label,key,max])=>field(label,key,key==='email'?'email':'text',s[key]??'','maxlength="'+max+'" '+(key==='legal_name'?'required':''))).join('')+
-        selectField('UF','uf',[['MS','Mato Grosso do Sul']],s.uf)+selectField('Regime tributário (CRT)','crt',
+        selectField('UF','uf',[['','Selecionar'],['MS','Mato Grosso do Sul']],s.uf==='MS'?'MS':'')+selectField('Regime tributário (CRT)','crt',
           [['','Selecionar'],['1','Simples Nacional'],['2','Simples Nacional com excesso de sublimite'],['3','Regime normal'],['4','MEI']],s.crt);
       const transport=checkField('Presta transporte para terceiros','third_party_transport',s.third_party_transport);
       const choices=Object.entries(models).map(([key,value])=>checkField(value,'model_'+key,s.models.includes(key))).join('');
-      openEditor(selection?'Documentos habilitados':'Estabelecimento fiscal',formGrid(selection?transport+choices:companyFields),async form=>{
-        const fields=formData(form);
+      openEditor(selection?'Documentos habilitados':'Estabelecimento fiscal',formGrid(selection?transport+choices:companyFields),async (form,fields)=>{
         const next={...s};
         if(selection){
           next.third_party_transport=form.elements.third_party_transport.checked;
           next.models=Object.keys(models).filter(key=>form.elements['model_'+key].checked);
-        }else Object.assign(next,fields);
+        }else {if(fields.uf!=='MS')throw Error('O piloto atende estabelecimentos em Mato Grosso do Sul. Confira a UF.');Object.assign(next,fields);}
         await api('/setup','PUT',next);
       },'Configuração fiscal salva.');
     }
@@ -128,7 +126,7 @@
         pair('Pedido',row.order_id)+pair('Origem',row.snapshot.sales_channel)+pair('Total',money(row.total_cents));
       openDetails(heading,formGrid(body)+'<ul class="os-delivery-order-items">'+items.map(i=>'<li>'+esc(incoming?
         i.qCom+' '+i.uCom+' · '+i.xProd:i.quantity+' × '+i.product_name)+' '+(!incoming&&!i.fiscal_profile?' · Perfil fiscal pendente':'')+'</li>').join('')+
-        '</ul>'+(incoming?'<a class="os-button os-outline" download href="'+esc(basePath+'/incoming/'+id+'/xml')+'">'+icon('download')+'Baixar XML original</a>':''));
+        '</ul>'+(incoming?'<a class="os-button os-outline" download href="'+esc(basePath+'/incoming/'+id+'/xml')+'">'+icon('download')+'Baixar XML original</a> <a class="os-button os-outline" target="_blank" rel="noopener noreferrer" href="'+esc(basePath+'/incoming/'+id+'/conference.pdf')+'">'+icon('fileCheck')+'Abrir conferência em PDF</a>':''));
     }
     function editCertificate(remove){
       const fields=field('Senha da conta Orion','password','password','','autocomplete="current-password" required')+
@@ -145,8 +143,8 @@
         selectField('Ambiente','environment',[['2','Homologação'],['1','Produção']],'2')+
         field('Série','series','number','','min="0" max="999" required')+
         field('Próximo número','next_number','number','','min="1" max="999999999" required'))+
-        info('Na migração de emissor, confira o próximo número com a contabilidade.'),async form=>{
-          const data=formData(form);data.series=Number(data.series);data.next_number=Number(data.next_number);
+        info('Na migração de emissor, confira o próximo número com a contabilidade.'),async (_form,fields)=>{
+          const data={...fields};data.series=Number(data.series);data.next_number=Number(data.next_number);
           await api('/series','POST',data);
         },'Série cadastrada.');
     }
@@ -154,8 +152,8 @@
       const fields=[['Perfil','name',100],['NCM','ncm',8],['CEST','cest',7],['GTIN','gtin',14],
         ['Código ANP','anp',9],['Origem da mercadoria (0 a 8)','origin',1],['Unidade comercial','unit',6],['Unidade tributável','tax_unit',6]];
       openEditor('Perfil de produto',formGrid(fields.map(([label,key,max])=>field(label,key,'text','','maxlength="'+max+'" '+
-        (['name','ncm','origin','unit','tax_unit'].includes(key)?'required':''))).join('')),async form=>{
-          await api('/profiles','POST',formData(form));
+        (['name','ncm','origin','unit','tax_unit'].includes(key)?'required':''))).join('')),async (_form,fields)=>{
+          await api('/profiles','POST',fields);
         },'Perfil fiscal cadastrado.');
     }
     async function handle(event){
@@ -177,8 +175,8 @@
           await api('/incoming','POST',{xml:await fileValue(form.elements.xmlfile,524288)});
         },'XML recebido para conferência.');
       if(op==='export')return openEditor('Exportar XMLs recebidos',formGrid(field('De','start','date',ui.dateKey(),'required')+
-        field('Até','end','date',ui.dateKey(),'required')),async form=>{
-          const f=formData(form), days=(Date.parse(f.end)-Date.parse(f.start))/86400000;
+        field('Até','end','date',ui.dateKey(),'required')),async (_form,f)=>{
+          const days=(Date.parse(f.end)-Date.parse(f.start))/86400000;
           if(!Number.isFinite(days)||days<0||days>30)throw Error('Selecione até 31 dias.');
           const url=basePath+'/accounting/received.zip?'+new URLSearchParams(f);
           const response=await fetch(url,{credentials:'same-origin'});
@@ -196,12 +194,12 @@
       if(variant){
         if(!setup.profiles.length){filters.tab='config';paint();return createProfile();}
         return openEditor('Dados fiscais do produto',selectField('Perfil tributário','profile_id',setup.profiles.map(p=>[p.id,p.name])),
-          async form=>{await api('/variants/'+encodeURIComponent(variant),'PUT',formData(form));},'Produto vinculado ao perfil fiscal.');
+          async (_form,fields)=>{await api('/variants/'+encodeURIComponent(variant),'PUT',fields);},'Produto vinculado ao perfil fiscal.');
       }
       const options=activeModels().filter(([key])=>['55','65'].includes(key));
       if(!options.length){filters.tab='config';paint();return configEditor(true);}
       openEditor('Preparar documento fiscal',selectField('Modelo para a operação','model',options)+info('O rascunho preserva os itens e os valores deste pedido.'),
-        async form=>{await api('/orders/'+encodeURIComponent(orderId)+'/draft','POST',formData(form));},'Rascunho fiscal preparado.',{label:'Preparar rascunho'});
+        async (_form,fields)=>{await api('/orders/'+encodeURIComponent(orderId)+'/draft','POST',fields);},'Rascunho fiscal preparado.',{label:'Preparar rascunho'});
     }
   }
   window.OrionFiscal=Object.freeze({mount});

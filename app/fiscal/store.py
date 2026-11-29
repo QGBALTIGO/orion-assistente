@@ -21,7 +21,9 @@ async def rows(db, sql, **params):
 
 async def establishment(db, tenant, *, required=True):
     data = await rows(
-        db, "SELECT id,cnpj,data,revision FROM fiscal_establishments WHERE tenant_id=:t AND main", t=tenant
+        db,
+        "SELECT id,cnpj,data,revision FROM fiscal_establishments WHERE tenant_id=:t AND main",
+        t=tenant,
     )
     if not data and required:
         raise HTTPException(409, "Salve o estabelecimento na configuração fiscal.")
@@ -72,7 +74,9 @@ async def setup(db, tenant):
         "models": [],
         "revision": 0,
     }
-    settings = {**saved["data"], "cnpj": saved["cnpj"], "revision": saved["revision"]} if saved else initial
+    settings = (
+        {**saved["data"], "cnpj": saved["cnpj"], "revision": saved["revision"]} if saved else initial
+    )
     series, profiles = [], []
     if saved:
         series = await rows(
@@ -235,7 +239,9 @@ async def prepare_order(db, tenant, actor, order_id, payload):
         e=est["id"],
         ids=[i["variant_id"] for i in sale["items"]],
     )
-    by_variant = {str(p["variant_id"]): {"id": str(p["id"]), "classification": p["data"]} for p in profiles}
+    by_variant = {
+        str(p["variant_id"]): {"id": str(p["id"]), "classification": p["data"]} for p in profiles
+    }
     snapshot["items"] = [
         {
             **{
@@ -407,7 +413,7 @@ async def detail(db, tenant, kind, identity):
     return result[0]
 
 
-async def archive(db, tenant, actor, identity):
+async def archive(db, tenant, actor, identity, action="incoming.downloaded"):
     est = await establishment(db, tenant)
     found = await rows(
         db,
@@ -423,7 +429,7 @@ async def archive(db, tenant, actor, identity):
     data = bytes(row["xml"])
     if sha256(data).hexdigest() != row["sha256"]:
         raise HTTPException(503, "Falha de integridade do XML arquivado.")
-    await audit(db, tenant, est["id"], actor, "incoming.download", identity)
+    await audit(db, tenant, est["id"], actor, action, identity)
     return row["access_key"] + ".xml", data
 
 
