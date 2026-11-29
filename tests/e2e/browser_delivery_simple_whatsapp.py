@@ -4,6 +4,7 @@ No real account, message, QR secret, or pairing request leaves this fixture.
 """
 from pathlib import Path
 import json
+import re
 from playwright.sync_api import sync_playwright, expect
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -21,9 +22,15 @@ def run(browser,width,method,theme):
     assert page.evaluate("isSecureContext && typeof crypto.randomUUID === 'function'")
     errors=[]
     page.on("pageerror",lambda error: errors.append(str(error)))
-    page.add_style_tag(path=STATIC/"orion-suite.css")
-    page.add_style_tag(path=STATIC/"orion-delivery-dashboard.css")
-    page.add_style_tag(path=STATIC/"orion-subscription-devices.css")
+    # Mirror the actual panel stylesheet order, including the shared channels
+    # rules that previously positioned the icons in a left-hand column.
+    panel=(STATIC/"panel.html").read_text(encoding="utf-8")
+    for match in re.finditer(r'<style(?:\s[^>]*)?>(.*?)</style>|<link[^>]+href="/panel-assets/([^"]+\.css)"[^>]*>',panel,re.S):
+        inline,asset=match.groups()
+        if asset:
+            page.add_style_tag(path=STATIC/asset)
+        else:
+            page.add_style_tag(content=inline)
     page.add_style_tag(content="body{margin:0;padding:12px;box-sizing:border-box} #page-suite{max-width:100%;padding:0}")
     for name in ("orion-fields.js","orion-connect.js","orion-subscription-devices.js"):
         page.add_script_tag(path=STATIC/name)
@@ -58,6 +65,19 @@ def run(browser,width,method,theme):
     assert methods.count()==2
     left,right=(methods.nth(i).bounding_box() for i in range(2))
     assert abs(left["y"]-right["y"])<=1 and abs(left["width"]-right["width"])<=1,(width,left,right)
+    assert abs(left["height"]-right["height"])<=1,(width,left,right)
+    assert 90<=left["height"]<=124,(width,left)
+    for method_card in (methods.nth(0),methods.nth(1)):
+        card=method_card.bounding_box()
+        parts=[method_card.locator(sel).bounding_box() for sel in (".wizard-method-icon","strong","span:last-child")]
+        for part in parts:
+            assert abs(part["x"]+part["width"]/2-(card["x"]+card["width"]/2))<=1.5,(width,card,part)
+            assert part["x"]>=card["x"]-1 and part["x"]+part["width"]<=card["x"]+card["width"]+1,(width,card,part)
+        for previous,next_part in zip(parts,parts[1:]):
+            assert previous["y"]+previous["height"]<=next_part["y"]+1,(width,parts)
+        assert method_card.evaluate("e=>e.scrollWidth<=e.clientWidth+1"),width
+    active=page.locator('.wizard-method[aria-pressed=true]')
+    assert active.evaluate("e=>parseFloat(getComputedStyle(e).borderTopWidth)===1 && getComputedStyle(e).boxShadow==='none'"),width
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     page.screenshot(path=ART/f"{browser.browser_type.name}-{width}-{method}-{theme}-guide.png",full_page=True)
     confirm.click()
