@@ -10,7 +10,9 @@
   const states={off:'Fora do expediente',available:'Disponível para pedidos',unavailable:'Indisponível para novos pedidos'};
   const labels={offered:'Aguardando seu aceite',reserved:'Separado · aguardando conferência',accepted:'Em rota',arrived:'No endereço'};
   let csrf='',personId='',model=null,busy=false,sequence=0,watch=null,lastUpload=0,lastShape='',sharing=0;
-  const actionKeys=new Map(), selected=new Set();
+  const actionKeys=new Map(), selected=new Set(), selectedVersions=new Map();
+  let orderFilter='all',orderSort='oldest',orderGroup=false,lastQueueAt=0,queueError=false,queueRefreshBusy=false;
+  const orderMarkupCache=new Map();
   let geoStarting=false,geoKey=null,geoTimer=null,lastFix=0,geoInFlight=false,geoRead=null,geoNative=false,nativeSince=0;
   let consent=false,permissionBlocked=false,pendingPause=null,pauseFlight=null,networkReady=navigator.onLine,latestFix=null,geoRetryAt=0,geoBackoff=2000,geoActive=false,lastSentStamp=0,lastAck=0,gpsMessage='';
   const nativeBridge=window.OrionNativeLocation||window.webkit?.messageHandlers?.OrionNativeLocation;
@@ -109,7 +111,7 @@
   function actionButton(text,action,secondary=false){
     return '<button type="button" data-action="'+action+'"'+(secondary?' class="secondary"':'')+'>'+text+'</button>';
   }
-  const icons={home:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',orders:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v4H9zM9 11h6M9 15h6"/>',route:'<circle cx="5" cy="18" r="3"/><circle cx="19" cy="6" r="3"/><path d="M8 18h6a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h4"/>',cash:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/>',more:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',pin:'<path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',check:'<path d="m5 12 4 4 10-10"/>',package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 5 9-5M12 12v9"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',moon:'<path d="M20.9 13.4a9 9 0 0 1-10.3-10.3 9 9 0 1 0 10.3 10.3Z"/>',truck:'<rect x="2" y="4" width="13" height="13" rx="2"/><path d="M15 8h3l4 4v5h-3M6 17H5a3 3 0 0 0 6 0h4"/><circle cx="18" cy="17" r="3"/>'};
+  const icons={clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',spark:'<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/>',warning:'<path d="M12 3 2 20h20L12 3Z M12 9v5m0 3v.1"/>',home:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',orders:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v4H9zM9 11h6M9 15h6"/>',route:'<circle cx="5" cy="18" r="3"/><circle cx="19" cy="6" r="3"/><path d="M8 18h6a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h4"/>',cash:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/>',more:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',pin:'<path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',check:'<path d="m5 12 4 4 10-10"/>',package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 5 9-5M12 12v9"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',moon:'<path d="M20.9 13.4a9 9 0 0 1-10.3-10.3 9 9 0 1 0 10.3 10.3Z"/>',truck:'<rect x="2" y="4" width="13" height="13" rx="2"/><path d="M15 8h3l4 4v5h-3M6 17H5a3 3 0 0 0 6 0h4"/><circle cx="18" cy="17" r="3"/>'};
   const icon=n=>'<svg class="icon os-icon" aria-hidden="true" viewBox="0 0 24 24">'+(icons[n]||icons.orders)+'</svg>';
   document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
   let viewName='home',focusId=null,historyData=null,historySequence=0,loadOrder=[],availableFilter='',lastQueueShape='',lastOfferShape='',lastFocusShape='';
@@ -160,9 +162,9 @@
       '<div class="focus-actions">'+(o.status==='arrived'?completion(o):actionButton('Cheguei ao endereço','arrive'))+'</div></article>';
   }
   function renderFocus(){const o=currentFocus(),shape=JSON.stringify(o);if(shape===lastFocusShape)return;focusId=o?.id||null;lastFocusShape=shape;el('focus-content').innerHTML=o?focusMarkup(o):empty('Rota concluída','Nenhuma entrega em andamento.',navButton('Voltar ao Dashboard','home'));}
-  function showView(name){if(!model)return;if(name==='focus'&&!active().length){name='route'}viewName=name;document.body.classList.toggle('focus-mode',name==='focus');document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='view-'+name);document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.view===name||name==='focus'&&b.dataset.view==='route')b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});if(name==='focus')renderFocus();if(name==='cash'||name==='more')void refreshHistory();window.scrollTo(0,0)}
+  function showView(name){if(!model)return;if(name==='focus'&&!active().length){name='route'}viewName=name;document.body.classList.toggle('focus-mode',name==='focus');document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='view-'+name);document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.view===name||name==='focus'&&b.dataset.view==='route')b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});if(name==='focus')renderFocus();if(name==='cash'||name==='more')void refreshHistory();if(name==='orders'){renderAvailable();if(!busy&&navigator.onLine)void reconnect();}window.scrollTo(0,0)}
   function fleetSelection(list){
-    const c=model?.vehicle_capacity;if(!c?.managed)return {allowed:true};
+    const c=model?.vehicle_capacity;if(!c?.managed)return {allowed:true,weight_g:null,space_percent:null};
     const v=c.active_vehicle;if(!v)return {allowed:false,reason:c.reason||'Selecione um veículo.'};
     const rules=new Map(v.rules.map(r=>[r.variant_id,r])),full={...c.full_quantities},empty={...c.return_quantities};
     for(const o of list)for(const i of o.items||[])full[i.variant_id]=(full[i.variant_id]||0)+i.quantity;
@@ -175,7 +177,7 @@
       if(qty>r.max_units)return {allowed:false,reason:'Limite por produto atingido.'};
     }
     if(weight>v.max_weight_g||space>1+1e-10||types>1&&!v.allow_mixed)return {allowed:false,reason:'A seleção excede a capacidade do veículo.'};
-    return {allowed:true};
+    return {allowed:true,weight_g:weight,space_percent:space*100};
   }
   // Home uses the exact shared Delivery metric and dashboard-panel selectors.
   // Memoize individual surfaces so history/polling do not steal button focus.
@@ -256,18 +258,193 @@
       if(b.dataset.action==='select-vehicle'&&!pendingPause)continue;b.disabled=disabled;
     }
   }
+  const queueFresh=()=>navigator.onLine&&networkReady&&!queueError&&lastQueueAt>0&&Date.now()-lastQueueAt<45000;
+  const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR').trim();
+  const neighborhood=o=>String(o.address?.neighborhood||'').trim();
+  const regionKey=o=>neighborhood(o)?normalize(area(o)):'';
+  const timeValue=o=>{const n=Date.parse(o.scheduled_at||o.created_at);return Number.isFinite(n)?n:Number.MAX_SAFE_INTEGER;};
+  const oldest=(a,b)=>timeValue(a)-timeValue(b);
+  const slotsRemaining=()=>Math.max(0,Number(model?.max_stops||0)-active().length-reserved().length);
+  const canFit=o=>o.capacity_eligible!==false&&fleetSelection([o]).allowed;
+  const availableNow=()=>model?.state==='available'&&!pendingPause;
+  const managedCapacity=()=>!!model?.vehicle_capacity?.managed;
+  const selectedOrders=()=>available().filter(o=>selected.has(o.id));
+  function orderWeight(o){
+    const rules=model?.vehicle_capacity?.active_vehicle?.rules;
+    if(!Array.isArray(rules)||!o.items?.length)return null;
+    const weights=new Map(rules.map(r=>[String(r.variant_id),Number(r.unit_weight_g)]));let total=0;
+    for(const i of o.items){const w=weights.get(String(i.variant_id)),q=Number(i.quantity);if(!Number.isFinite(w)||w<=0||!Number.isFinite(q)||q<=0)return null;total+=w*q;}
+    return total;
+  }
+  const distanceText=band=>({1:'Até 1 km',3:'1–3 km',5:'3–5 km',10:'5–10 km',20:'10–20 km',21:'Mais de 20 km'})[band]||'';
+  const scheduledLabel=o=>{const d=Date.parse(o.scheduled_at);return Number.isFinite(d)?'Agendado · '+new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';};
+  function waitLabel(o){
+    const t=Date.parse(o.created_at);if(!Number.isFinite(t))return '';
+    const m=Math.max(0,Math.floor((Date.now()-t)/60000));
+    return m<1?'Agora':m<60?'Há '+m+' min':'Há '+Math.floor(m/60)+'h'+(m%60?' '+m%60+'min':'');
+  }
+  function compatibleGroups(rows){
+    const groups=new Map(),result=new Set();
+    if(slotsRemaining()<2)return result;
+    for(const o of rows){const k=regionKey(o);if(k&&canFit(o)){if(!groups.has(k))groups.set(k,[]);groups.get(k).push(o);}}
+    for(const group of groups.values())for(let i=0;i<group.length;i++)for(let j=i+1;j<group.length;j++){
+      if(result.has(group[i].id)&&result.has(group[j].id))continue;
+      if(fleetSelection([group[i],group[j]]).allowed){result.add(group[i].id);result.add(group[j].id);}
+    }
+    return result;
+  }
+  function visibleOrders(rows=available(),groupable=compatibleGroups(rows)){
+    const q=normalize(availableFilter);
+    return rows.filter(o=>{
+      if(q&&!normalize(area(o)+' '+itemsText(o)+' '+code(o)).includes(q))return false;
+      if(orderFilter==='fit'&&(!managedCapacity()||!canFit(o)))return false;
+      if(orderFilter==='scheduled'&&!o.scheduled_at)return false;
+      if(orderFilter==='groupable'&&!groupable.has(o.id))return false;
+      return true;
+    }).sort((a,b)=>{
+      if(orderGroup||orderSort==='area'){const x=area(a).localeCompare(area(b),'pt-BR');if(x)return x;}
+      if(orderSort==='distance'){const x=(Number(a.distance_band)||99)-(Number(b.distance_band)||99);if(x)return x;}
+      if(orderSort==='value'){const x=Number(b.total_cents)-Number(a.total_cents);if(x)return x;}
+      if(orderSort==='weight'){const x=(orderWeight(a)??Infinity)-(orderWeight(b)??Infinity);if(x)return x;}
+      return oldest(a,b);
+    });
+  }
+  function clearOrderSelection(){selected.clear();selectedVersions.clear();}
+  function selectOrder(o,on=true){
+    if(!on){selected.delete(o.id);selectedVersions.delete(o.id);return;}
+    if(!canFit(o)||!availableNow()||!slotsRemaining())return;
+    selected.add(o.id);selectedVersions.set(o.id,o.revision);
+  }
+  function reconcileSelection(){
+    const rows=available();let changed=false;
+    for(const id of selected){const o=rows.find(r=>r.id===id);
+      if(!o||!canFit(o)||selectedVersions.get(id)!==o.revision||!availableNow()){selected.delete(id);selectedVersions.delete(id);changed=true;}}
+    if(changed)notice('A fila mudou. Confira os pedidos selecionados.');
+  }
+  function orderHTML(id,markup){
+    const n=el(id);if(!n)return;
+    const previous=orderMarkupCache.get(id);
+    if(previous?.node===n&&previous.markup===markup)return;
+    if(id==='claim-rows'){
+      const focus=document.activeElement,card=focus?.closest?.('[data-available-id]'),focusId=card?.dataset.availableId,focusType=focus?.matches('input')?'input':focus?.matches('summary')?'summary':focus?.matches('[data-action=claim-one]')?'button[data-action=claim-one]':null;
+      const open=new Set([...n.querySelectorAll('[data-available-id] details[open]')].map(d=>d.closest('[data-available-id]').dataset.availableId));
+      n.innerHTML=markup;
+      for(const c of n.querySelectorAll('[data-available-id]')){if(open.has(c.dataset.availableId)&&c.querySelector('details'))c.querySelector('details').open=true;if(c.dataset.availableId===focusId&&focusType)c.querySelector(focusType)?.focus({preventScroll:true});}
+    }else n.innerHTML=markup;
+    orderMarkupCache.set(id,{node:n,markup});
+  }
+  function updateOrdersSync(){
+    const n=el('orders-sync');if(!n)return;
+    const fresh=queueFresh(),label=!navigator.onLine?'Sem conexão':fresh?'Atualizado':queueError?'Reconectando':'Conectando';
+    if(n.textContent!==label)n.textContent=label;n.dataset.fresh=String(fresh);
+  }
+  function orderMetric(label,value,symbol,filter,tone){
+    return '<button type="button" class="os-card os-delivery-dashboard-metric" data-density="compact" data-tone="'+tone+'" data-order-filter="'+filter+'" aria-pressed="'+String(orderFilter===filter)+'"'+(filter==='fit'&&!managedCapacity()?' disabled':'')+'><span class="os-delivery-dashboard-metric-label">'+homeIcon(symbol)+'<span>'+esc(label)+'</span></span><strong>'+esc(value)+'</strong></button>';
+  }
+  function orderCapacity(){
+    const c=model.vehicle_capacity,v=c?.active_vehicle,slots=slotsRemaining();
+    const remaining=c?.managed&&v&&c.remaining_g!=null?kg(c.remaining_g):null;
+    const slotText=slots+' '+(slots===1?'vaga':'vagas')+' na carga';
+    return '<div class="driver-order-capacity"><span class="os-square-icon">'+icon('truck')+'</span><div><strong>'+esc(v?.label||'Capacidade de entregas')+'</strong><small>'+esc(remaining?remaining+' livres · '+slotText:c?.managed&&!v?'Selecione o veículo':slotText+(c?.managed?'':' · Peso não configurado'))+'</small></div>'+(c?.managed&&!v?'<button type="button" class="os-button secondary" data-action="select-vehicle">Selecionar</button>':'')+'</div>';
+  }
+  function orderCard(o,groupable){
+    const eligible=canFit(o),weight=orderWeight(o),grouped=groupable.has(o.id);
+    const distance=distanceText(o.distance_band),wait=waitLabel(o),scheduled=scheduledLabel(o),payment=o.pix_state==='confirmed'?'Pix conferido':o.pix_state==='pending'?'Pix a conferir':methods[o.payment_preference]||'A combinar';
+    const tags=[scheduled?'<span class="driver-order-tag">'+icon('clock')+esc(scheduled)+'</span>':'',
+      distance?'<span class="driver-order-tag" title="Distância aproximada em linha reta">'+icon('pin')+esc(distance)+' aprox.</span>':'',
+      grouped?'<span class="driver-order-tag">'+icon('route')+'Mesmo bairro</span>':'',
+      Number(o.return_units)>0?'<span class="driver-order-tag">'+icon('package')+'Recolher '+esc(o.return_units)+'</span>':''].join('');
+    const items=o.items||[],itemRows=items.slice(0,3).map(i=>'<li><strong>'+esc(i.quantity)+'×</strong><span>'+esc([i.name,i.variant].filter(Boolean).join(' · '))+'</span></li>').join('');
+    const extra=items.slice(3);
+    return '<article class="card os-card driver-available-card" data-available-id="'+esc(o.id)+'" data-eligible="'+String(eligible)+'">'+
+      '<div class="driver-order-card-top"><span class="code">#'+esc(code(o))+'</span>'+(wait?'<small>'+esc(wait)+'</small>':'')+
+      '<span class="driver-order-fit" data-tone="'+(eligible&&managedCapacity()?'good':eligible?'neutral':'warn')+'">'+icon(eligible?'check':'warning')+esc(eligible?(managedCapacity()?'Compatível':'Disponível'):'Não cabe')+'</span></div>'+
+      '<div class="driver-order-destination"><div><h3>'+esc(neighborhood(o)||'Bairro não informado')+'</h3><small>'+esc([o.address?.city,o.address?.state].filter(Boolean).join(' · '))+'</small></div><div class="driver-order-amount"><small>Valor do pedido</small><strong class="driver-order-value">'+money(Number(o.total_cents)||0)+'</strong></div></div>'+
+      '<ul class="driver-order-items">'+(itemRows||'<li>Produtos a conferir</li>')+'</ul>'+
+      (extra.length?'<details class="driver-order-details"><summary>Mais '+extra.length+' produto(s)</summary><ul class="driver-order-items">'+extra.map(i=>'<li><strong>'+esc(i.quantity)+'×</strong><span>'+esc([i.name,i.variant].filter(Boolean).join(' · '))+'</span></li>').join('')+'</ul></details>':'')+
+      '<div class="driver-order-info"><span>'+icon('cash')+esc(payment)+'</span>'+(weight!=null?'<span>'+icon('truck')+esc(kg(weight))+'</span>':'')+(o.payment_preference==='cash'&&Number(o.change_for_cents)>Number(o.total_cents)?'<span>'+esc('Troco '+money(Number(o.change_for_cents)-Number(o.total_cents)))+'</span>':'')+'</div>'+
+      (tags?'<div class="driver-order-tags">'+tags+'</div>':'')+
+      (!eligible?'<p class="driver-order-reason">'+esc(o.capacity_reason||fleetSelection([o]).reason||'Capacidade insuficiente.')+'</p>':'')+
+      '<div class="driver-order-actions"><label class="driver-order-pick"><input type="checkbox" name="pick" value="'+esc(o.id)+'" aria-label="Selecionar pedido '+esc(code(o))+'"'+(!eligible?' disabled':'')+'>Selecionar</label>'+
+      '<button type="button" data-action="claim-one" class="os-button secondary"'+(!eligible?' disabled':'')+'>Assumir</button></div></article>';
+  }
   function renderAvailable(){
-    const list=available(),open=active().length+reserved().length,allowance=Math.max(0,model.max_stops-open);
-    for(const id of selected)if(!list.some(o=>o.id===id&&o.capacity_eligible!==false))selected.delete(id);
-    const query=availableFilter.toLocaleLowerCase('pt-BR'),visible=list.filter(o=>(area(o)+' '+itemsText(o)+' '+code(o)).toLocaleLowerCase('pt-BR').includes(query));
-    const rows=visible.map(o=>'<label class="claim-row"><input type="checkbox" name="pick" value="'+esc(o.id)+'" '+(selected.has(o.id)?'checked ':'')+(allowance&&o.capacity_eligible!==false?'':'disabled ')+'><span><strong>'+esc(area(o)||'Localização a conferir')+'</strong><small>'+esc(code(o)+' · '+itemsText(o))+'</small>'+(o.capacity_eligible===false?'<small class="load-bad">'+esc(o.capacity_reason||'Sem capacidade')+'</small>':'')+'</span><strong>'+money(o.total_cents)+'</strong></label>').join('');
-    el('available-orders').innerHTML=list.length?'<div class="card"><div class="row"><span class="pill">'+list.length+' disponíveis</span>'+actionButton('Sugerir pedidos','suggest',true)+'</div><label>Buscar por bairro ou produto<input id="available-filter" value="'+esc(availableFilter)+'" placeholder="Buscar pedidos"></label><small>Limite de '+allowance+' novo(s) pedido(s). Endereços completos após a reserva.</small><form id="claim-form"><div id="claim-rows">'+(rows||'<p>Nenhum resultado.</p>')+'</div><div class="selection-bar"><p id="selection-summary" role="status"></p><button type="submit" id="claim-button" disabled>Assumir selecionados</button></div></form></div>':empty('Nenhum pedido disponível',model.state==='available'?'Novos pedidos aparecerão aqui.':'Fique disponível para assumir pedidos.');
+    if(!model)return;updateOrdersSync();if(!model.route_v2)return;
+    const host=el('available-orders'),list=available();
+    if(!el('order-metrics')){
+      orderMarkupCache.clear();
+      host.innerHTML='<div id="order-metrics" class="os-delivery-dashboard-metrics" aria-label="Indicadores dos pedidos"></div>'+
+        '<div id="order-capacity"></div><section id="order-controls" class="card os-card driver-order-controls" hidden>'+
+        '<div class="driver-orders-toolbar"><h2>Pedidos disponíveis</h2><button type="button" class="os-button secondary" data-action="suggest">'+icon('spark')+'Sugerir pedidos</button></div>'+
+        '<label class="driver-order-search">'+icon('search')+'<input id="available-filter" type="search" autocomplete="off" maxlength="120" aria-label="Buscar por bairro, produto ou pedido" placeholder="Buscar bairro ou produto"></label>'+
+        '<div class="driver-order-filters" role="group" aria-label="Filtrar pedidos">'+[['all','Todos'],['fit','Cabem'],['scheduled','Agendados'],['groupable','Agrupáveis']].map(([k,t])=>'<button type="button" class="secondary" data-order-filter="'+k+'">'+t+'</button>').join('')+'</div>'+
+        '<div class="driver-order-sort"><label><span>Ordenar</span><select id="order-sort"><option value="oldest">Mais antigos</option><option value="distance">Mais próximos</option><option value="value">Maior valor</option><option value="weight">Menor carga</option><option value="area">Por bairro</option></select></label><button type="button" class="secondary" data-action="orders-group" aria-pressed="false">'+icon('route')+'Agrupar</button></div></section>'+
+        '<form id="claim-form"><div id="order-result-count" class="driver-order-count" hidden></div><div id="claim-rows"></div><div id="order-selection" class="selection-bar driver-order-selection" hidden><div class="driver-selection-top"><p id="selection-summary" role="status"></p><button type="button" data-action="clear-selection" class="secondary">Limpar</button></div><p id="selection-projection" hidden></p><p id="selection-warning" class="driver-order-reason" role="status" hidden></p><button type="submit" class="os-button" id="claim-button" disabled>Assumir selecionados</button></div></form>';
+      el('available-filter').value=availableFilter;el('order-sort').value=orderSort;
+    }
+    reconcileSelection();
+    if(orderFilter==='fit'&&!managedCapacity())orderFilter='all';
+    const groupable=compatibleGroups(list),fit=list.filter(canFit).length;
+    orderHTML('order-metrics',orderMetric('Disponíveis',list.length,'orders','all','primary')+orderMetric('Compatíveis',managedCapacity()?fit:'—','check','fit','success')+orderMetric('Agendados',list.filter(o=>o.scheduled_at).length,'clock','scheduled','warning')+orderMetric('Agrupáveis',groupable.size,'route','groupable','violet'));
+    orderHTML('order-capacity',availableNow()?orderCapacity():'');
+    el('order-controls').hidden=!list.length;
+    for(const b of host.querySelectorAll('[data-order-filter]')){b.setAttribute('aria-pressed',String(b.dataset.orderFilter===orderFilter));if(b.dataset.orderFilter==='fit')b.disabled=!managedCapacity();}
+    const group=host.querySelector('[data-action=orders-group]');group.setAttribute('aria-pressed',String(orderGroup));
+    const visible=visibleOrders(list,groupable),count=el('order-result-count');count.hidden=!list.length;
+    count.textContent=visible.length+' '+(visible.length===1?'pedido':'pedidos')+(visible.length!==list.length?' de '+list.length:'');
+    let markup='',previous=null;
+    for(const o of visible){if(orderGroup){const name=area(o)||'Bairro não informado';if(name!==previous){markup+='<h3 class="driver-order-group">'+esc(name)+'</h3>';previous=name;}}markup+=orderCard(o,groupable);}
+    if(!markup){const title=list.length?'Nenhum resultado':availableNow()?'Nenhum pedido disponível':'Pedidos pausados',desc=list.length?'Experimente outros filtros.':availableNow()?'Novos pedidos aparecerão automaticamente.':'Fique disponível para receber novas entregas.';
+      const action=list.length?'<button type="button" class="os-button secondary" data-action="orders-reset">Limpar filtros</button>':availableNow()?'':navButton('Voltar ao Dashboard','home');
+      markup='<div class="card os-card os-delivery-dashboard-panel driver-orders-empty"><div class="os-delivery-dashboard-empty">'+homeIcon('orders')+'<h3>'+title+'</h3><p>'+desc+'</p>'+action+'</div></div>';
+    }
+    orderHTML('claim-rows',markup);
     updateSelection();
   }
-  function updateSelection(){const f=el('claim-form');if(!f)return;const list=available().filter(o=>selected.has(o.id));const units=list.reduce((n,o)=>n+(o.items||[]).reduce((s,i)=>s+i.quantity,0),0),fit=fleetSelection(list);el('selection-summary').textContent=list.length+' selecionado(s) · '+units+' unidade(s) · '+money(list.reduce((n,o)=>n+Number(o.total_cents),0))+(list.length&&!fit.allowed?' · '+fit.reason:'');el('claim-button').disabled=!list.length||list.some(o=>o.capacity_eligible===false)||!fit.allowed||active().length+reserved().length+list.length>model.max_stops||!navigator.onLine||busy;}
+  function updateSelection(){
+    updateOrdersSync();const form=el('claim-form');if(!form||!model)return;
+    const list=selectedOrders(),units=list.reduce((n,o)=>n+(o.items||[]).reduce((s,i)=>s+Number(i.quantity||0),0),0),fit=fleetSelection(list),slots=slotsRemaining();
+    const online=queueFresh()&&availableNow()&&!busy&&!pendingPause,blocked=!online||!slots;
+    const warning=!list.length?'':list.length>slots?'Limite de '+slots+' novas paradas.':!fit.allowed?fit.reason:!online?'Aguarde a atualização da fila para confirmar.':'';
+    const summary=el('selection-summary'),projection=el('selection-projection'),message=el('selection-warning'),selection=el('order-selection');
+    selection.hidden=!list.length;
+    summary.textContent=list.length+' selecionado(s) · '+units+' unidade(s) · '+money(list.reduce((n,o)=>n+Number(o.total_cents||0),0));
+    projection.hidden=!list.length||fit.weight_g==null||!fit.allowed;projection.textContent=projection.hidden?'':'Carga após separar: '+kg(fit.weight_g)+' · '+pct(fit.space_percent)+' do espaço';
+    message.hidden=!warning;message.textContent=warning;
+    el('claim-button').disabled=!list.length||!!warning||list.some(o=>!canFit(o)||selectedVersions.get(o.id)!==o.revision);
+    const suggestButton=el('order-controls')?.querySelector('[data-action=suggest]');if(suggestButton)suggestButton.disabled=blocked||!visibleOrders().some(canFit);
+    const byId=new Map(available().map(o=>[o.id,o]));
+    for(const card of form.querySelectorAll('[data-available-id]')){
+      const o=byId.get(card.dataset.availableId),checked=!!o&&selected.has(o.id),eligible=!!o&&canFit(o);
+      card.dataset.selected=String(checked);const pick=card.querySelector('input[name=pick]'),one=card.querySelector('[data-action=claim-one]');
+      if(pick){pick.checked=checked;pick.disabled=!eligible||blocked;}
+      if(one)one.disabled=!eligible||blocked||(list.length>0&&!checked)||list.length>1;
+    }
+  }
   function suggest(){
-    const list=available().filter(o=>o.capacity_eligible!==false),n=Math.max(0,model.max_stops-active().length-reserved().length);if(!list.length||!n)return;
-    const first=list[0],same=o=>area(o)===area(first);selected.clear();const suggested=[];for(const o of [...list.filter(same),...list.filter(o=>!same(o))]){if(suggested.length<n&&fleetSelection([...suggested,o]).allowed){suggested.push(o);selected.add(o.id);}}renderAvailable();notice('Sugestão por bairro e tempo de espera. Confirme a seleção.');
+    if(!queueFresh()||busy||!availableNow())return;
+    const n=slotsRemaining(),list=visibleOrders().filter(canFit);if(!list.length||!n)return;
+    const groups=new Map();for(const o of list){const k=regionKey(o)||'unknown:'+o.id;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(o);}
+    let best=[];
+    const score=rows=>[rows.length,-Math.min(...rows.map(timeValue)),-rows.reduce((s,o)=>s+(Number(o.distance_band)||99),0)];
+    const better=(a,b)=>{if(!b.length)return !!a.length;const x=score(a),y=score(b);return x.some((v,i)=>v!==y[i]&&x.slice(0,i).every((z,j)=>z===y[j])&&v>y[i]);};
+    for(const group of groups.values()){
+      const sorted=group.slice().sort(oldest);
+      for(const seed of sorted.slice(0,12)){
+        const candidate=[];
+        for(const o of [seed,...sorted.filter(r=>r.id!==seed.id)]){if(candidate.length<n&&fleetSelection([...candidate,o]).allowed)candidate.push(o);}
+        if(better(candidate,best))best=candidate;
+      }
+    }
+    clearOrderSelection();for(const o of best)selectOrder(o);updateSelection();
+    if(best.length)notice(best.length>1?'Sugestão por bairro, tempo de espera e capacidade. Confira a seleção.':'Pedido sugerido. Confira a seleção.');
+  }
+  async function claimOrders(rows){
+    if(!queueFresh()||busy||!availableNow()||!rows.length||rows.length>slotsRemaining()||rows.some(o=>!canFit(o))||!fleetSelection(rows).allowed)return;
+    const ids=rows.map(o=>o.id);let committed=false;
+    await perform(async()=>{await batchRequest('/reservations',{orders:rows.map(ref)});committed=true;clearOrderSelection();});
+    if(committed&&model&&ids.every(id=>reserved().some(o=>o.id===id)))showView('route');
+    else if(committed&&model)notice('Pedido separado. Atualize a fila antes de iniciar a carga.');
   }
   function groupedReserved(){const map=new Map();for(const o of reserved())for(const i of o.items||[]){const prev=map.get(i.variant_id);map.set(i.variant_id,{name:[i.name,i.variant].filter(Boolean).join(' · '),quantity:(prev?.quantity||0)+i.quantity})}return map}
   function orderedReserved(){const rows=reserved();loadOrder=loadOrder.filter(id=>rows.some(o=>o.id===id));for(const o of rows)if(!loadOrder.includes(o.id))loadOrder.push(o.id);return loadOrder.map(id=>rows.find(o=>o.id===id))}
@@ -298,9 +475,9 @@
   async function refresh(){
     const attempt=++sequence;
     if(pendingPause){await flushPause();if(pendingPause)return;}
-    const data=await request(api+'/queue','GET',undefined,12000);
+    let data;try{data=await request(api+'/queue','GET',undefined,12000);}catch(error){if(attempt===sequence){queueError=true;updateSelection();}throw error;}
     if(attempt!==sequence||pendingPause)return;
-    networkReady=navigator.onLine;
+    networkReady=navigator.onLine;lastQueueAt=Date.now();queueError=false;
     model=data;el('driver-auth').hidden=true;document.body.classList.remove('auth-mode');el('login').hidden=true;el('activation').hidden=true;el('recovery').hidden=true;el('auth-feedback').textContent='';el('workspace').hidden=false;el('logout').hidden=false;el('retry').hidden=true;
     el('person').textContent='Olá, '+data.name.split(' ')[0]+'!';el('shift-state').textContent=states[data.state];
     renderShiftActions();syncTracking();
@@ -308,7 +485,7 @@
     if(shape!==lastShape){
       renderOrders();renderBatch();renderVehicle();renderHome();lastShape=shape;
     }
-    syncHomeActions();if(viewName==='focus')renderFocus();
+    updateSelection();syncHomeActions();if(viewName==='focus')renderFocus();
   }
   function showAuth(view='login'){
     el('driver-auth').hidden=false;document.body.classList.add('auth-mode');
@@ -319,7 +496,7 @@
   }
   function fault(error,{quiet=false,sessionProbe=false}={}){
     if([401,403].includes(error.status)){
-      stopWatch({forget:true});networkReady=false;model=null;historySequence++;historyData=null;focusId=null;lastShape='';lastQueueShape='';lastOfferShape='';lastFocusShape='';lastLoadShape='';lastVehicleShape='';lastVehicleId=null;homeMarkup.clear();selected.clear();loadOrder=[];actionKeys.clear();
+      stopWatch({forget:true});networkReady=false;lastQueueAt=0;queueError=true;model=null;historySequence++;historyData=null;focusId=null;lastShape='';lastQueueShape='';lastOfferShape='';lastFocusShape='';lastLoadShape='';lastVehicleShape='';lastVehicleId=null;homeMarkup.clear();clearOrderSelection();orderMarkupCache.clear();availableFilter='';orderFilter='all';orderSort='oldest';orderGroup=false;loadOrder=[];actionKeys.clear();
       for(const id of ['queue','available-orders','route-load','offers','focus-content','history-content','cash-content','stats','next-delivery','home-shortcuts','driver-vehicle','home-shift-actions'])el(id).replaceChildren();
       viewName='home';document.body.classList.remove('focus-mode');csrf='';showAuth('login');el('logout').hidden=true;
       if(!(quiet&&sessionProbe&&error.status===401))notice(error.message||'Não foi possível acessar suas entregas.','error');
@@ -335,7 +512,7 @@
     }catch(error){fault(error,{quiet,sessionProbe});}
   }
   async function perform(task){
-    if(busy)return;busy=true;sequence++;syncHomeActions();
+    if(busy)return;busy=true;sequence++;syncHomeActions();updateSelection();
     try{await task();await refresh();notice('');}
     catch(error){fault(error);if(error.status===409&&model)try{await refresh()}catch(reloadError){fault(reloadError)}}finally{busy=false;updateSelection();checkLoad();syncHomeActions();}
   }
@@ -444,6 +621,7 @@
   el('workspace').addEventListener('click',event=>{
     const b=event.target.closest('button');if(!b||!model)return;
     if(b.dataset.view){showView(b.dataset.view);return}
+    if(b.dataset.orderFilter){orderFilter=b.dataset.orderFilter;renderAvailable();return;}
     if(b.dataset.themeChoice){theme=b.dataset.themeChoice;storeAppearance();return}
     if(b.id==='contrast'){contrast=!contrast;storeAppearance();return}
     if(b.dataset.move){const i=loadOrder.indexOf(b.dataset.move),j=i+Number(b.dataset.direction);if(i>=0&&j>=0&&j<loadOrder.length){[loadOrder[i],loadOrder[j]]=[loadOrder[j],loadOrder[i]];drawLoadOrder()}return}
@@ -452,6 +630,10 @@
     if(action==='history'){void refreshHistory();return}
     if(action==='select-vehicle'){chooseVehicleOnHome();return;}
     if(action==='suggest'){suggest();return}
+    if(action==='orders-reset'){availableFilter='';orderFilter='all';orderSort='oldest';orderGroup=false;el('available-filter').value='';el('order-sort').value='oldest';renderAvailable();return;}
+    if(action==='orders-group'){orderGroup=!orderGroup;renderAvailable();return;}
+    if(action==='clear-selection'){clearOrderSelection();updateSelection();return;}
+    if(action==='claim-one'){const o=available().find(r=>r.id===b.closest('[data-available-id]')?.dataset.availableId);if(o&&!b.disabled)void claimOrders([o]);return;}
     if(action==='suggest-load'){loadOrder=orderedReserved().slice().sort((a,b)=>area(a).localeCompare(area(b),'pt-BR')).map(o=>o.id);drawLoadOrder();notice('Paradas agrupadas por bairro. Confira a sequência.');return}
     if(!article&&['unavailable','off'].includes(action)){if(!pendingPause){localPause(action);if(navigator.onLine)void refresh().catch(fault);}return;}
     if(!navigator.onLine||pendingPause){notice('Sem conexão. Reconecte antes de confirmar operações.');return}
@@ -467,19 +649,20 @@
   });
   el('workspace').addEventListener('input',event=>{
     const t=event.target;
-    if(t.id==='available-filter'){availableFilter=t.value;const pos=t.selectionStart;renderAvailable();const n=el('available-filter');if(n){n.focus();n.setSelectionRange(pos,pos)}}
+    if(t.id==='available-filter'){availableFilter=t.value;renderAvailable();}
     if(t.name==='load'||t.name==='checked')checkLoad();
     if(t.name==='amount1'){const form=t.form,o=model?.orders.find(x=>x.id===form.closest('article')?.dataset.id);if(o){const a=Math.round(Number(t.value)*100);form.querySelector('[data-split-total]').textContent='Segunda forma: '+money(Math.max(0,o.total_cents-a))}}
   });
   el('workspace').addEventListener('change',event=>{
-    const t=event.target;if(t.name==='pick'){if(t.checked)selected.add(t.value);else selected.delete(t.value);updateSelection()}
+    const t=event.target;if(t.id==='order-sort'){orderSort=t.value;renderAvailable();return;}
+    if(t.name==='pick'){const o=available().find(r=>r.id===t.value);if(o)selectOrder(o,t.checked);updateSelection();}
     if(t.name==='checked')checkLoad();
     if(t.name==='payment'){const box=t.form.querySelector('[data-split]');if(box){const split=t.value==='split';box.hidden=!split;box.querySelectorAll('input,select').forEach(i=>i.required=split)}}
   });
   el('workspace').addEventListener('submit',event=>{
     event.preventDefault();const f=event.target;if(!model||!navigator.onLine){notice('Reconecte para continuar.');return}
     if(f.id==='vehicle-form'){const vehicle_id=f.elements.vehicle_id.value;if(vehicle_id)void perform(()=>request(api+'/vehicle','PUT',{vehicle_id}));return;}
-    if(f.id==='claim-form'){const orders=available().filter(o=>selected.has(o.id)).map(ref);if(!orders.length||el('claim-button').disabled)return;void perform(async()=>{await batchRequest('/reservations',{orders});selected.clear();});return}
+    if(f.id==='claim-form'){updateSelection();if(!el('claim-button').disabled)void claimOrders(selectedOrders());return;}
     if(f.id==='load-form'){if(el('start-route').disabled)return;const orders=orderedReserved().map(ref),load=[...f.querySelectorAll('[data-variant]')].map(i=>({variant_id:i.dataset.variant,quantity:Number(i.value)}));void perform(async()=>{await batchRequest('/routes/start',{orders,load,checked:!!f.elements.checked.checked})}).then(()=>{if(active().length&&!reserved().length){focusId=null;showView('focus')}});return}
     const article=f.closest('article'),o=model.orders.find(r=>r.id===article?.dataset.id);if(!o)return;
     if(f.hasAttribute('data-absent')){void perform(()=>orderAction(article,'absent',{returned_to_stock:true}));return}
@@ -570,8 +753,9 @@
   }
   async function reconnect(){
     if(!csrf){if(!authBusy)await start({quiet:true});return;}
-    if(busy&&!pendingPause)return;
-    try{await refresh();if(!pendingPause&&trackingAllowed()){syncTracking();geoRead?.();void sendLatest(sharing);}}catch(error){fault(error);}
+    if((busy&&!pendingPause)||queueRefreshBusy)return;
+    queueRefreshBusy=true;
+    try{await refresh();if(!pendingPause&&trackingAllowed()){syncTracking();geoRead?.();void sendLatest(sharing);}}catch(error){fault(error);}finally{queueRefreshBusy=false;}
   }
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&navigator.onLine)void reconnect();});
   window.addEventListener('online',()=>{networkReady=false;syncHomeActions();void reconnect();});
@@ -579,7 +763,7 @@
   window.addEventListener('storage',event=>{if(!personId||event.key!==pausePreference()||!['off','unavailable'].includes(event.newValue))return;pendingPause=event.newValue;localPause(event.newValue);if(navigator.onLine)void refresh().catch(fault);});
   window.addEventListener('pagehide',()=>{if(!geoNative)stopWatch();});
   window.addEventListener('pageshow',()=>{if(csrf&&navigator.onLine)void reconnect();});
-  window.setInterval(()=>{if(!document.hidden&&navigator.onLine&&!busy){if(model||pendingPause)void reconnect();else if(!authBusy&&el('auth-retry').hidden===false)void start({quiet:true});}},15000);
+  window.setInterval(()=>{updateSelection();if(!document.hidden&&navigator.onLine&&!busy){if(model||pendingPause){if(viewName==='orders'||Date.now()-lastQueueAt>=15000)void reconnect();}else if(!authBusy&&el('auth-retry').hidden===false)void start({quiet:true});}},5000);
   window.setInterval(()=>{if(trackingAllowed()&&!document.hidden&&!geoActive&&Date.now()>=geoRetryAt)syncTracking();},3000);
   void start({quiet:true});
 })();
