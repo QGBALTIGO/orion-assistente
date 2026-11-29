@@ -21,8 +21,8 @@
     const nameAttr=(kind,id)=>'data-os-logistics-'+kind+'="'+esc(id)+'"';
     const number=(value,min,max)=>window.OrionFields.parseDecimal(value,{required:true,scale:0,min,max});
     let policy,couriers,version=0,monitorTimer,monitorRead=0,courierSearchTimer;
-    let fleetLive=null,fleetTimer=null,fleetGuard=null,fleetGeneration=0,lastSnapshot=null,lastReceived=0,fleetMode='connecting',fleetMap=null;
-    const stopFleet=()=>{fleetGeneration++;fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);clearInterval(fleetGuard);fleetTimer=null;fleetGuard=null;lastSnapshot=null;lastReceived=0;fleetMap?.destroy();fleetMap=null;};
+    let fleetLive=null,fleetTimer=null,fleetGuard=null,fleetGeneration=0,lastSnapshot=null,lastReceived=0,fleetMode='connecting',fleetMap=null,fleetPaint=null;
+    const stopFleet=()=>{fleetGeneration++;fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);clearInterval(fleetGuard);fleetTimer=null;fleetGuard=null;lastSnapshot=null;lastReceived=0;fleetMap?.destroy();fleetMap=null;fleetPaint=null;};
     const stopMonitor=()=>{clearTimeout(monitorTimer);monitorRead++;};
     filters.search ??= '';
     filters.offset ??= 0;
@@ -103,6 +103,9 @@
           command('Próxima','logistics-courier-next','chevron',couriers.has_more?'':'disabled')+'</div></div>':'')+'</section>';
     }
 
+    const gpsIcon='<svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 5.5-8 11-8 11S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>';
+    const fitIcon='<svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><circle cx="12" cy="12" r="3"/></svg>';
+    const zoomIcon=plus=>'<svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 12h12'+(plus?'M12 6v12':'')+'"/></svg>';
     function courierOverview(){
       const sum=couriers.summary;
       if(!sum)return '';
@@ -150,7 +153,7 @@
             (c.email?'<small>'+esc(c.email)+'</small>':'')+(c.active&&c.email&&!c.linked?'<small>Aguardando primeiro acesso</small>':'')+
             '</div><div class="od-courier-orders"><span class="od-courier-label">'+icon('deliveryReceipt')+'Pedidos em aberto</span><strong>'+esc(String(c.open_orders??0))+'</strong></div></div>':'')+
           ((c.vehicles||[]).length?'<div class="od-fleet-summary">'+c.vehicles.map(v=>'<span><img src="'+vehicleImage(v.kind)+'" alt="">'+esc(v.label||vehicleLabels[v.kind])+(v.plate?' · '+esc(v.plate):'')+(String(v.id)===String(c.active_vehicle_id)?' · Em uso':'')+'</span>').join('')+'</div>':'')+
-          (authorized?'<div class="od-live-driver" data-live-status><span>'+icon('pin')+'<span>GPS aguardando atualização</span></span></div>':'')+
+          (authorized?'<div class="od-live-driver" data-live-status><span class="od-live-driver-status">'+gpsIcon+'<span>GPS · Consultando</span></span></div>':'')+
           (actions?'<div class="os-actions od-courier-actions">'+actions+'</div>':'')+'</article>';
       });
       const filtered=!!(filters.search||filters.active_only);
@@ -172,7 +175,7 @@
 
     async function read() {
       const ticket=++version;
-      stopMonitor();stopFleet();
+      stopMonitor();if(!couriersOnly)stopFleet();
       const previousResults=couriersOnly?output.querySelector('[data-courier-results]'):null;
       if(previousResults)previousResults.setAttribute('aria-busy','true');
       else output.innerHTML=loading(couriersOnly?'Carregando entregadores…':'Carregando logística…');
@@ -187,7 +190,7 @@
           const results=output.querySelector('[data-courier-results]');
           results.innerHTML=courierResults();
           results.removeAttribute('aria-busy');
-          if(canManagePolicy())startFleet();
+          if(canManagePolicy()){if(fleetPaint&&previousResults)fleetPaint();else{stopFleet();startFleet();}}else stopFleet();
           return;
         }
         const responses=await Promise.all([call('/logistics?include_offering=true'),call('/logistics/couriers?'+query(filters))]);
@@ -217,19 +220,19 @@
     }
 
     function fleetSection(){
-      return '<section class="os-card os-section-gap od-live-fleet" aria-labelledby="odLiveFleetHeading">'+
-        '<header class="od-live-head"><div><h2 id="odLiveFleetHeading">'+icon('pin')+' Rastreamento em tempo real</h2><p>Localização dos entregadores durante a disponibilidade.</p></div><span class="od-live-connection" data-live-connection role="status">Conectando…</span></header>'+
-        '<div class="od-live-metrics" data-live-metrics><div><small>Com GPS</small><strong>—</strong></div><div><small>Sem sinal</small><strong>—</strong></div><div><small>Em rota</small><strong>—</strong></div></div>'+
-        '<div class="od-live-map" data-live-map aria-label="Mapa de ruas dos entregadores"></div>'+
-        '<div class="od-live-map-tools"><button type="button" class="os-button os-outline os-small" data-live-fit>'+icon('users')+' Ver todos</button><button type="button" class="os-button os-outline os-small" data-live-zoom="-1" aria-label="Diminuir zoom">−</button><button type="button" class="os-button os-outline os-small" data-live-zoom="1" aria-label="Aumentar zoom">+</button></div>'+
-        '<div class="od-live-selected" data-live-selected>Selecione um entregador para acompanhar.</div>'+
-        '<div class="od-live-list" data-live-list></div><p class="os-help od-live-hint">GPS autorizado · posição expira após 30 s sem atualização. O mapa de ruas usa dados de <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a> (<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">corrigir mapa</a>).</p></section>';
+      return '<section class="os-card od-live-fleet" aria-labelledby="odLiveFleetHeading">'+
+        '<header class="od-live-head"><div class="od-live-title"><span class="os-square-icon">'+gpsIcon+'</span><h2 id="odLiveFleetHeading">Mapa de entregadores</h2></div><span class="od-live-connection" data-live-connection role="status">Conectando</span></header>'+
+        '<div class="od-live-metrics" data-live-metrics><div><small>Com GPS</small><strong>—</strong></div><div><small>Sem GPS</small><strong>—</strong></div><div><small>Em rota</small><strong>—</strong></div></div>'+
+        '<div class="od-live-map-frame" data-live-frame data-has-points="false"><div class="od-live-map" data-live-map aria-label="Mapa de ruas dos entregadores"></div>'+
+        '<div class="od-live-map-tools"><button type="button" class="os-button os-outline os-small" data-live-fit aria-label="Enquadrar todos os entregadores" title="Ver todos">'+fitIcon+'</button><button type="button" class="os-button os-outline os-small" data-live-zoom="1" aria-label="Aumentar zoom">'+zoomIcon(true)+'</button><button type="button" class="os-button os-outline os-small" data-live-zoom="-1" aria-label="Diminuir zoom">'+zoomIcon(false)+'</button></div>'+
+        '<div class="od-live-credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a></div></div>'+
+        '<div class="od-live-selected" data-live-selected hidden></div><div class="od-live-list" data-live-list hidden></div></section>';
     }
     function buildFleetMap(section){
-      const box=section.querySelector('[data-live-map]'),selected=section.querySelector('[data-live-selected]');
+      const box=section.querySelector('[data-live-map]'),frame=section.querySelector('[data-live-frame]'),selected=section.querySelector('[data-live-selected]');
       let tileLayer=document.createElement('div'),markers=document.createElement('div'),placeholder=document.createElement('div');
       tileLayer.className='od-live-tiles';markers.className='od-live-markers';placeholder.className='od-live-empty';
-      placeholder.textContent='Aguardando a primeira posição GPS de um entregador.';
+      placeholder.innerHTML='<span class="od-live-empty-icon">'+gpsIcon+'</span><span>Nenhum GPS ativo</span>';
       box.replaceChildren(tileLayer,markers,placeholder);
       let points=[],focus=null,zoom=15,manualZoom=false,center=null,tiles=new Map(),tileError=false;
       const clamp=(n,a,b)=>Math.min(b,Math.max(a,n));
@@ -241,8 +244,8 @@
       function draw(){
         const visible=points.filter(validPoint),one=visible.find(r=>String(r.courier_id)===focus);
         if(focus&&!one)focus=null;
-        placeholder.hidden=visible.length>0;
-        if(!visible.length){tileLayer.replaceChildren();markers.replaceChildren();tiles.clear();center=null;selected.textContent='Nenhuma posição recente disponível.';return;}
+        placeholder.hidden=visible.length>0;frame.dataset.hasPoints=String(visible.length>0);
+        if(!visible.length){tileLayer.replaceChildren();markers.replaceChildren();tiles.clear();center=null;selected.hidden=true;selected.textContent='';return;}
         const width=box.clientWidth||340,height=box.clientHeight||280;
         const targets=one?[one]:visible;
         if(!manualZoom){
@@ -263,7 +266,6 @@
         }
         for(const [key,img] of tiles)if(!keys.has(key)){img.remove();tiles.delete(key);}
         markers.replaceChildren();
-        const names=visible.map(r=>r.name);
         visible.forEach((r,i)=>{
           const [x,y]=world(r.latitude,r.longitude,zoom),left=x-x0,top=y-y0;
           if(left<0||left>width||top<0||top>height)return;
@@ -271,8 +273,8 @@
           marker.textContent=String(i+1);marker.title=r.name;marker.setAttribute('aria-label','Localizar '+r.name);marker.style.left=left+'px';marker.style.top=top+'px';
           marker.onclick=()=>setFocus(String(r.courier_id));markers.append(marker);
         });
-        selected.textContent=one?one.name+' · '+(one.on_route||0)+' em rota · acompanhamento ativo':visible.length+' entregador(es) no mapa · selecione um marcador ou nome.';
-        if(tileError)selected.textContent+=' Algumas ruas podem não carregar; os pontos continuam disponíveis.';
+        selected.hidden=!one&&!tileError;
+        selected.textContent=(one?one.name+' · '+(one.on_route||0)+' em rota':'')+(tileError?(one?' · ':'')+'Mapa de ruas indisponível':'');
       }
       function setFocus(id){focus=id;manualZoom=false;center=null;draw();}
       section.querySelector('[data-live-fit]').onclick=()=>setFocus(null);
@@ -282,7 +284,8 @@
       box.addEventListener('pointerdown',e=>{if(!center||e.target.closest('button'))return;drag={x:e.clientX,y:e.clientY,c:[...center]};box.setPointerCapture?.(e.pointerId);});
       box.addEventListener('pointermove',e=>{if(!drag)return;focus=null;manualZoom=true;center=[drag.c[0]-(e.clientX-drag.x),drag.c[1]-(e.clientY-drag.y)];draw();});
       box.addEventListener('pointerup',()=>drag=null);box.addEventListener('pointercancel',()=>drag=null);
-      return {update(rows){points=rows;draw();},focus:setFocus,destroy(){observer?.disconnect();tiles.clear();box.replaceChildren();}};
+      let lastShape='';
+      return {update(rows){const shape=JSON.stringify(rows.map(r=>[r.courier_id,r.name,r.latitude,r.longitude,r.on_route]));points=rows;if(shape!==lastShape){lastShape=shape;draw();}},focus:setFocus,destroy(){observer?.disconnect();tiles.clear();box.replaceChildren();}};
     }
     function startFleet(){
       const section=output.querySelector('.od-live-fleet');if(!section||!current()||!canManagePolicy())return;
@@ -296,36 +299,52 @@
         const server=Date.parse(snapshot?.summary?.observed_at);
         const rows=(snapshot?.items||[]).map(r=>({...r,stale:r.stale||!Number.isFinite(server)||!Number.isFinite(Date.parse(r.location_at))||server-Date.parse(r.location_at)+receivedAge>=30000}));
         const fresh=rows.filter(recent),available=rows.filter(r=>r.available);
-        const connection=section.querySelector('[data-live-connection]');connection.textContent=snapshot?(fleetMode==='sse'?'Ao vivo':'Atualização automática'):(lastReceived?'Reconectando…':'Conectando…');
+        const connection=section.querySelector('[data-live-connection]');connection.textContent=snapshot?(fleetMode==='sse'?'Ao vivo':'Atualizado'):(lastReceived?'Reconectando':'Conectando');
         connection.dataset.connected=String(!!snapshot);
-        section.querySelector('[data-live-metrics]').innerHTML=[['Com GPS',fresh.length],['Sem sinal',available.length-fresh.length],['Em rota',snapshot?.summary?.on_route??0]].map(([label,n])=>'<div><small>'+esc(label)+'</small><strong>'+esc(snapshot?String(n):'—')+'</strong></div>').join('');
-        const list=section.querySelector('[data-live-list]');list.replaceChildren();
+        section.querySelector('[data-live-metrics]').innerHTML=[['Com GPS',fresh.length],['Sem GPS',available.length-fresh.length],['Em rota',snapshot?.summary?.on_route??0]].map(([label,n])=>'<div><small>'+esc(label)+'</small><strong>'+esc(snapshot?String(n):'—')+'</strong></div>').join('');
+        const list=section.querySelector('[data-live-list]');list.hidden=fresh.length===0;
+        const listShape=JSON.stringify(fresh.map(r=>[r.courier_id,r.name]));
+        if(list.dataset.shape!==listShape){list.dataset.shape=listShape;list.replaceChildren();
         for(const [i,r] of fresh.entries()){
-          const btn=document.createElement('button');btn.type='button';btn.className='os-button os-outline os-small';btn.textContent=(i+1)+' · '+r.name;btn.onclick=()=>fleetMap?.focus(String(r.courier_id));list.append(btn);
-        }
+          const btn=document.createElement('button');btn.type='button';btn.className='os-button os-outline os-small od-live-person';btn.textContent=(i+1)+' · '+r.name;btn.onclick=()=>fleetMap?.focus(String(r.courier_id));list.append(btn);
+        }}
         fleetMap?.update(fresh);
         const byId=new Map(rows.map(r=>[String(r.courier_id),r]));
         output.querySelectorAll('[data-live-courier]').forEach(card=>{
           const id=card.dataset.liveCourier,r=byId.get(id),status=card.querySelector('[data-live-status]'),freshPoint=r&&recent(r);if(!status)return;
-          const label=!snapshot?'GPS reconectando':!r?'Fora do expediente':!r.available?'GPS pausado':freshPoint?'GPS ao vivo':'Disponível · sem GPS recente';
-          const text=label+(freshPoint?' · '+new Date(r.location_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'');
-          status.innerHTML='<span class="od-live-driver-status" data-fresh="'+String(!!freshPoint)+'">'+icon('pin')+'<span>'+esc(text)+'</span></span>'+(freshPoint?'<button type="button" class="os-button os-outline os-small" data-live-focus>Localizar</button>':'');
-          const b=status.querySelector('[data-live-focus]');if(b)b.onclick=()=>{fleetMap?.focus(id);section.scrollIntoView({block:'nearest',behavior:'smooth'});};
+          const label=!snapshot?'GPS · Consultando':!r?'Fora do expediente':!r.available?'GPS pausado':freshPoint?'GPS ativo':'Sem GPS';
+          const detail=freshPoint?new Date(r.location_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'';
+          const statusShape=JSON.stringify([label,detail,!!freshPoint]);
+          if(status.dataset.shape===statusShape)return;status.dataset.shape=statusShape;
+          status.innerHTML='<span class="od-live-driver-status" data-fresh="'+String(!!freshPoint)+'">'+gpsIcon+'<span>'+esc(label)+'</span>'+(detail?'<time datetime="'+esc(r.location_at)+'">'+esc(detail)+'</time>':'')+'</span>'+(freshPoint?'<button type="button" class="os-button os-outline os-small" data-live-focus>'+fitIcon+'Localizar</button>':'');
+          const b=status.querySelector('[data-live-focus]');if(b)b.onclick=()=>{fleetMap?.focus(id);section.scrollIntoView?.({block:'nearest',behavior:'smooth'});};
         });
       }
-      function accept(data,mode){if(!valid()||!Array.isArray(data?.items))return;lastSnapshot=data;lastReceived=Date.now();fleetMode=mode;paint();}
-      async function poll(){
-        if(!valid()||fleetLive)return;
-        if(document.visibilityState!=='hidden')try{accept(await call('/logistics/positions'),'poll');}catch{paint();}
-        if(valid()&&!fleetLive)fleetTimer=setTimeout(poll,5000);
+      fleetPaint=paint;
+      let snapshots=0,pollBusy=false,streamReceived=0,streamStarted=0,retryAt=0;
+      function accept(data,mode){if(!valid()||!Array.isArray(data?.items)||!data.summary)return;snapshots++;lastSnapshot=data;lastReceived=Date.now();fleetMode=mode;paint();}
+      async function snapshot(){
+        if(!valid()||pollBusy||document.visibilityState==='hidden')return;
+        pollBusy=true;const before=snapshots;
+        try{const data=await call('/logistics/positions');if(valid()&&snapshots===before)accept(data,'poll');}catch{paint();}finally{pollBusy=false;}
       }
-      function fallback(){fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);void poll();}
+      async function poll(){if(!valid()||fleetLive)return;await snapshot();if(valid()&&!fleetLive)fleetTimer=setTimeout(poll,5000);}
+      function fallback(stream){if(!valid()||(stream&&stream!==fleetLive))return;fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);retryAt=Date.now()+30000;void poll();}
       const tenantMatch=String(couriers?.portal_path||'').match(/^\/entregador\/([0-9a-f-]{36})\/?$/i);
       const streamPath=livePath||(tenantMatch?'/api/v1/tenants/'+encodeURIComponent(tenantMatch[1])+'/delivery/logistics/positions/stream':null);
-      if(streamPath&&typeof EventSource==='function'){
-        try{fleetLive=new EventSource(streamPath);fleetLive.addEventListener('positions',event=>{try{accept(JSON.parse(event.data),'sse')}catch{fallback();}});fleetLive.addEventListener('access-ended',()=>{stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';section.querySelector('[data-live-list]').replaceChildren();section.querySelector('[data-live-metrics]').replaceChildren();output.querySelectorAll('[data-live-status]').forEach(n=>n.textContent='GPS indisponível');});fleetLive.onerror=()=>{if(valid())fallback();};fleetTimer=setTimeout(()=>{if(valid()&&!lastReceived)fallback();},6000);}catch{fallback();}
-      }else void poll();
-      fleetGuard=setInterval(()=>{if(!valid()){stopFleet();return;}if(fleetLive&&lastReceived&&Date.now()-lastReceived>15000)fallback();paint();},5000);
+      function connectStream(){
+        if(!valid()||fleetLive||!streamPath||typeof EventSource!=='function')return false;
+        clearTimeout(fleetTimer);streamReceived=0;streamStarted=Date.now();
+        try{
+          const source=new EventSource(streamPath);fleetLive=source;
+          source.addEventListener('positions',event=>{if(!valid()||fleetLive!==source)return;try{const data=JSON.parse(event.data);if(!Array.isArray(data?.items))throw Error();streamReceived=Date.now();accept(data,'sse');}catch{fallback(source);}});
+          source.addEventListener('access-ended',()=>{if(!valid()||fleetLive!==source)return;stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';section.querySelector('[data-live-connection]').dataset.connected='false';section.querySelector('[data-live-list]').replaceChildren();section.querySelector('[data-live-metrics]').replaceChildren();section.querySelector('[data-live-frame]').dataset.hasPoints='false';section.querySelector('[data-live-selected]').hidden=true;output.querySelectorAll('[data-live-status]').forEach(n=>n.textContent='GPS indisponível');});
+          source.onerror=()=>fallback(source);
+          fleetTimer=setTimeout(()=>{if(valid()&&fleetLive===source&&!streamReceived)fallback(source);},6000);return true;
+        }catch{fallback();return true;}
+      }
+      if(connectStream())void snapshot();else void poll();
+      fleetGuard=setInterval(()=>{if(!valid()){stopFleet();return;}if(fleetLive&&Date.now()-(streamReceived||streamStarted)>15000)fallback(fleetLive);else if(!fleetLive&&retryAt&&Date.now()>=retryAt){retryAt=0;connectStream();}paint();},5000);
     }
 
     function livePositionsPlot(rows){
