@@ -77,6 +77,21 @@ jobs:
           name: orion-rotas-ficticias
           path: artifacts/driver-route-workspace
           retention-days: 14
+      - name: Verificar inicializacao real da imagem e healthcheck
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --network host -e PORT=18785 -e APP_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL -e SUPPORT_API_TOKEN=synthetic-route-test-token -e PANEL_EMAIL_ENABLED=0 -e PANEL_EMAIL_LIVE_SEND=0 "$ROUTE_IMAGE" python -m scripts.start_api)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          for attempt in $(seq 1 35); do
+            if body=$(curl -fsS --max-time 2 http://127.0.0.1:18785/health 2>/dev/null); then
+              python -c 'import json,sys; assert json.loads(sys.argv[1])["status"]=="ok"' "$body"
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true || break
+            sleep 1
+          done
+          docker logs --tail 40 "$cid"
+          exit 1
       - name: Publicar somente imagem aprovada
         run: |
           set -euo pipefail

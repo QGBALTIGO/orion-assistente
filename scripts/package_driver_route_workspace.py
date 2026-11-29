@@ -1,7 +1,7 @@
 """Overlay route workspace on the immutable production image."""
 from pathlib import Path
 import os,subprocess,tempfile
-BASE="ghcr.io/qgbaltigo/orion-assistente-api@sha256:f712eed59e36860e033e960ff19d86684d0bbed7133782e35d7381d46c9de205"
+BASE="ghcr.io/qgbaltigo/orion-assistente-api@sha256:6f1f2ac935a075e762f6d9612fde71cf151b2d7a0c55fcfadac9ef1098472525"
 PREDECESSOR="69d72653f12d348baa8d799641ca5d54e7cf71a7"
 FILES=["app/delivery_driver.py","app/static/orion-delivery-driver.js","app/static/orion-delivery-driver.html","app/static/orion-delivery-driver.css"]
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)
@@ -30,10 +30,16 @@ def main():
                     if addition and actual.count(addition)==1 and actual.replace(addition,b"",1)==originals[name]:
                         continue
             raise RuntimeError(f"Unexpected source divergence: {name}")
+        verified={name:(source/name).read_bytes() for name in FILES}
         (root/"Dockerfile").write_text(f'FROM {BASE}\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision="{revision}"\n')
         run("docker","build","--platform","linux/amd64","-t",image,str(root))
     cid=subprocess.check_output(["docker","create",image],text=True).strip()
     try:
-        for name in FILES:run("docker","cp",f"{cid}:/srv/app/{name}",name)
+        # Run targeted tests against the same application Python modules and portal
+        # assets that the built image will serve, including concurrent catalog edits.
+        run("docker","cp",f"{cid}:/srv/app/app/.","app/")
+        for name in FILES:
+            assert Path(name).read_bytes()==verified[name], f"Candidate differs: {name}"
+
     finally:run("docker","rm",cid)
 if __name__=="__main__":main()
