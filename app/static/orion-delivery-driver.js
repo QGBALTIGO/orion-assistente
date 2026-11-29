@@ -339,12 +339,12 @@
     if(n.textContent!==label)n.textContent=label;n.dataset.fresh=String(fresh);
   }
   function orderMetric(label,value,symbol,filter,tone){
-    return '<button type="button" class="os-card os-delivery-dashboard-metric" data-density="compact" data-tone="'+tone+'" data-order-filter="'+filter+'" aria-pressed="'+String(orderFilter===filter)+'"'+(filter==='fit'&&!managedCapacity()?' disabled':'')+'><span class="os-delivery-dashboard-metric-label">'+homeIcon(symbol)+'<span>'+esc(label)+'</span></span><strong>'+esc(value)+'</strong></button>';
+    return '<button type="button" class="os-card os-delivery-dashboard-metric" data-density="compact" data-tone="'+tone+'" data-order-filter="'+filter+'" title="Filtrar: '+esc(label)+'" aria-pressed="'+String(orderFilter===filter)+'"'+(filter==='fit'&&!managedCapacity()?' disabled':'')+'><span class="os-delivery-dashboard-metric-label">'+homeIcon(symbol)+'<span>'+esc(label)+'</span></span><strong>'+esc(value)+'</strong></button>';
   }
   function orderCapacity(){
     const c=model.vehicle_capacity,v=c?.active_vehicle,slots=slotsRemaining();
     const remaining=c?.managed&&v&&c.remaining_g!=null?kg(c.remaining_g):null;
-    const slotText=slots+' '+(slots===1?'vaga':'vagas')+' na carga';
+    const slotText=slots+' '+(slots===1?'parada livre':'paradas livres');
     return '<div class="driver-order-capacity"><span class="os-square-icon">'+icon('truck')+'</span><div><strong>'+esc(v?.label||'Capacidade de entregas')+'</strong><small>'+esc(remaining?remaining+' livres · '+slotText:c?.managed&&!v?'Selecione o veículo':slotText+(c?.managed?'':' · Peso não configurado'))+'</small></div>'+(c?.managed&&!v?'<button type="button" class="os-button secondary" data-action="select-vehicle">Selecionar</button>':'')+'</div>';
   }
   function orderCard(o,groupable){
@@ -377,7 +377,7 @@
         '<div id="order-capacity"></div><section id="order-controls" class="card os-card driver-order-controls" hidden>'+
         '<div class="driver-orders-toolbar"><h2>Pedidos disponíveis</h2><button type="button" class="os-button secondary" data-action="suggest">'+icon('spark')+'Sugerir pedidos</button></div>'+
         '<label class="driver-order-search">'+icon('search')+'<input id="available-filter" type="search" autocomplete="off" maxlength="120" aria-label="Buscar por bairro, produto ou pedido" placeholder="Buscar bairro ou produto"></label>'+
-        '<div class="driver-order-filters" role="group" aria-label="Filtrar pedidos">'+[['all','Todos'],['fit','Cabem'],['scheduled','Agendados'],['groupable','Agrupáveis']].map(([k,t])=>'<button type="button" class="secondary" data-order-filter="'+k+'">'+t+'</button>').join('')+'</div>'+
+
         '<div class="driver-order-sort"><label><span>Ordenar</span><select id="order-sort"><option value="oldest">Mais antigos</option><option value="distance">Mais próximos</option><option value="value">Maior valor</option><option value="weight">Menor carga</option><option value="area">Por bairro</option></select></label><button type="button" class="secondary" data-action="orders-group" aria-pressed="false">'+icon('route')+'Agrupar</button></div></section>'+
         '<form id="claim-form"><div id="order-result-count" class="driver-order-count" hidden></div><div id="claim-rows"></div><div id="order-selection" class="selection-bar driver-order-selection" hidden><div class="driver-selection-top"><p id="selection-summary" role="status"></p><button type="button" data-action="clear-selection" class="secondary">Limpar</button></div><p id="selection-projection" hidden></p><p id="selection-warning" class="driver-order-reason" role="status" hidden></p><button type="submit" class="os-button" id="claim-button" disabled>Assumir selecionados</button></div></form>';
       el('available-filter').value=availableFilter;el('order-sort').value=orderSort;
@@ -394,7 +394,7 @@
     count.textContent=visible.length+' '+(visible.length===1?'pedido':'pedidos')+(visible.length!==list.length?' de '+list.length:'');
     let markup='',previous=null;
     for(const o of visible){if(orderGroup){const name=area(o)||'Bairro não informado';if(name!==previous){markup+='<h3 class="driver-order-group">'+esc(name)+'</h3>';previous=name;}}markup+=orderCard(o,groupable);}
-    if(!markup){const title=list.length?'Nenhum resultado':availableNow()?'Nenhum pedido disponível':'Pedidos pausados',desc=list.length?'Experimente outros filtros.':availableNow()?'Novos pedidos aparecerão automaticamente.':'Fique disponível para receber novas entregas.';
+    if(!markup){const title=list.length?'Nenhum resultado':!queueFresh()?'Fila indisponível':availableNow()?'Nenhum pedido disponível':'Pedidos pausados',desc=list.length?'Experimente outros filtros.':!queueFresh()?'Aguardando conexão para consultar os pedidos.':availableNow()?'Novos pedidos aparecerão automaticamente.':'Fique disponível para receber novas entregas.';
       const action=list.length?'<button type="button" class="os-button secondary" data-action="orders-reset">Limpar filtros</button>':availableNow()?'':navButton('Voltar ao Dashboard','home');
       markup='<div class="card os-card os-delivery-dashboard-panel driver-orders-empty"><div class="os-delivery-dashboard-empty">'+homeIcon('orders')+'<h3>'+title+'</h3><p>'+desc+'</p>'+action+'</div></div>';
     }
@@ -408,7 +408,7 @@
     const warning=!list.length?'':list.length>slots?'Limite de '+slots+' novas paradas.':!fit.allowed?fit.reason:!online?'Aguarde a atualização da fila para confirmar.':'';
     const summary=el('selection-summary'),projection=el('selection-projection'),message=el('selection-warning'),selection=el('order-selection');
     selection.hidden=!list.length;
-    summary.textContent=list.length+' selecionado(s) · '+units+' unidade(s) · '+money(list.reduce((n,o)=>n+Number(o.total_cents||0),0));
+    summary.textContent=list.length+' selecionado(s) · '+units+' unidade(s) · '+money(list.reduce((n,o)=>n+Number(o.total_cents||0),0))+' em pedidos';
     projection.hidden=!list.length||fit.weight_g==null||!fit.allowed;projection.textContent=projection.hidden?'':'Carga após separar: '+kg(fit.weight_g)+' · '+pct(fit.space_percent)+' do espaço';
     message.hidden=!warning;message.textContent=warning;
     el('claim-button').disabled=!list.length||!!warning||list.some(o=>!canFit(o)||selectedVersions.get(o.id)!==o.revision);
@@ -475,7 +475,7 @@
   async function refresh(){
     const attempt=++sequence;
     if(pendingPause){await flushPause();if(pendingPause)return;}
-    let data;try{data=await request(api+'/queue','GET',undefined,12000);}catch(error){if(attempt===sequence){queueError=true;updateSelection();}throw error;}
+    let data;try{data=await request(api+'/queue','GET',undefined,12000);}catch(error){if(attempt===sequence){queueError=true;if(model)renderAvailable();else updateSelection();}throw error;}
     if(attempt!==sequence||pendingPause)return;
     networkReady=navigator.onLine;lastQueueAt=Date.now();queueError=false;
     model=data;el('driver-auth').hidden=true;document.body.classList.remove('auth-mode');el('login').hidden=true;el('activation').hidden=true;el('recovery').hidden=true;el('auth-feedback').textContent='';el('workspace').hidden=false;el('logout').hidden=false;el('retry').hidden=true;
@@ -485,7 +485,7 @@
     if(shape!==lastShape){
       renderOrders();renderBatch();renderVehicle();renderHome();lastShape=shape;
     }
-    updateSelection();syncHomeActions();if(viewName==='focus')renderFocus();
+    if(viewName==='orders')renderAvailable();else updateSelection();syncHomeActions();if(viewName==='focus')renderFocus();
   }
   function showAuth(view='login'){
     el('driver-auth').hidden=false;document.body.classList.add('auth-mode');
@@ -759,7 +759,7 @@
   }
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&navigator.onLine)void reconnect();});
   window.addEventListener('online',()=>{networkReady=false;syncHomeActions();void reconnect();});
-  window.addEventListener('offline',()=>{networkReady=false;if(model?.state==='available')geoStatus('Sem internet');else if(pendingPause)geoStatus('Pausa aguardando conexão');notice('Sem conexão.');updateSelection();checkLoad();syncHomeActions();});
+  window.addEventListener('offline',()=>{networkReady=false;if(model?.state==='available')geoStatus('Sem internet');else if(pendingPause)geoStatus('Pausa aguardando conexão');notice('Sem conexão.');if(model)renderAvailable();else updateSelection();checkLoad();syncHomeActions();});
   window.addEventListener('storage',event=>{if(!personId||event.key!==pausePreference()||!['off','unavailable'].includes(event.newValue))return;pendingPause=event.newValue;localPause(event.newValue);if(navigator.onLine)void refresh().catch(fault);});
   window.addEventListener('pagehide',()=>{if(!geoNative)stopWatch();});
   window.addEventListener('pageshow',()=>{if(csrf&&navigator.onLine)void reconnect();});

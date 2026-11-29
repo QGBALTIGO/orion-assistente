@@ -1,7 +1,8 @@
 """Pilot route reservations and loading use real PostgreSQL, never live customers."""
 import asyncio
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
+from sqlalchemy import text
 
 from fastapi import FastAPI
 import httpx
@@ -75,6 +76,25 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
         monkeypatch.setenv("ORION_DELIVERY_ROUTE_V2_TENANTS",str(tenant))
         avail=(await d1.get(root+"/queue")).json()["available_orders"]
         assert len(avail)==2 and "street" not in avail[0]["address"] and "customer_name" not in avail[0]
+        assert all(o["distance_band"] is None for o in avail)
+        async with ctx.migration.begin() as db:
+            await db.execute(text("""UPDATE delivery_order_details
+                SET logistics_snapshot=coalesce(logistics_snapshot,'{}'::jsonb) || '{"tracking_destination":{"latitude":-20.451,"longitude":-54.60}}'::jsonb
+                WHERE tenant_id=:t AND order_id=:o"""),{"t":tenant,"o":UUID(created[0]["id"])})
+        newkey=(await d1.post(root+"/location")).json()["sharing_key"]
+        point={**gps1,"sharing_key":newkey,"observed_at":datetime.now(timezone.utc).isoformat()}
+        assert (await d1.put(root+"/location",json=point)).status_code==200
+        avail=(await d1.get(root+"/queue")).json()["available_orders"]
+        keyed={o["id"]:o for o in avail}
+        assert keyed[created[0]["id"]]["distance_band"]==1
+        assert keyed[created[1]["id"]]["distance_band"] is None
+        assert all("private_destination" not in o and "tracking_destination" not in o and "latitude" not in o["address"]
+                   and "street" not in o["address"] and "customer_name" not in o and "phone" not in o for o in avail)
+        assert all(o["return_units"]==0 for o in avail)
+        async with ctx.migration.begin() as db:
+            await db.execute(text("""UPDATE delivery_driver_access SET location_at=now()-interval '31 seconds'
+                WHERE tenant_id=:t AND email=:e"""),{"t":tenant,"e":c1["email"]})
+        assert all(o["distance_band"] is None for o in (await d1.get(root+"/queue")).json()["available_orders"])
         body1=request([ref(o) for o in created])
         body2=request([ref(created[0])])
         first,second=await asyncio.gather(d1.post(root+"/reservations",json=body1),d2.post(root+"/reservations",json=body2))

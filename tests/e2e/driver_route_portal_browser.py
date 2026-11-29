@@ -91,9 +91,8 @@ def scenario(browser,width,height,dark):
     page.get_by_role("button",name="Sugerir pedidos").click()
     expect(page.get_by_text("2 selecionado(s)",exact=False)).to_be_visible()
     page.get_by_role("button",name="Assumir selecionados").click()
-    expect(page.get_by_text("Nenhum pedido disponível",exact=True)).to_be_visible()
-    page.get_by_role("navigation").get_by_role("button",name="Em rota").click()
     expect(page.get_by_role("heading",name="Conferir carga")).to_be_visible()
+    assert page.get_by_role("navigation").get_by_role("button",name="Em rota").get_attribute("aria-current")=="page"
     qty=page.get_by_label("Quantidade carregada de Água 20 L")
     qty.fill("1")
     page.get_by_text("Conferi a carga e a capacidade do veículo.").click()
