@@ -591,14 +591,14 @@
   function renderSettings(){
     if(!model)return;
     const name=String(profileData?.name||model.name||accountInfo?.name||'Entregador');
-    setText('settings-name',name);setText('settings-avatar',name.trim().split(/\\s+/).filter(Boolean).slice(0,2).map(n=>Array.from(n)[0]||'').join('').toLocaleUpperCase('pt-BR'));
+    setText('settings-name',name);setText('settings-avatar',name.trim().split(/\s+/).filter(Boolean).slice(0,2).map(n=>Array.from(n)[0]||'').join('').toLocaleUpperCase('pt-BR'));
     setText('settings-email',accountInfo?.email||'');el('settings-email').hidden=!accountInfo?.email;
     setText('settings-company',profileData?.company_name||'');el('settings-company').hidden=!profileData?.company_name;el('settings-verified').hidden=accountInfo?.email_verified!==true;
     const status=pendingPause?'Pedidos pausados':states[model.state]||'Indisponível';setText('settings-shift',status);el('settings-shift-dot').dataset.active=String(!pendingPause&&model.state==='available');
     const v=model.vehicle_capacity?.active_vehicle;setText('settings-vehicle-label',v?v.label+(v.plate?' · '+v.plate:''):model.vehicle_capacity?.managed?'Selecione seu veículo':'Veículo não cadastrado');
     const done=historyData?(historyData.has_more?'100+':String(historyData.items?.length??0)):null;
     setText('settings-history-label',done===null?'Últimos 7 dias':done+' concluída(s) · 7 dias');
-    const phone=profileData?.company_phone,valid=typeof phone==='string'&&/^\\+?[0-9]{10,15}$/.test(phone);
+    const phone=profileData?.company_phone,valid=typeof phone==='string'&&/^\+?[0-9]{10,15}$/.test(phone);
     el('settings-contact').hidden=!valid;if(valid){el('settings-contact').href='tel:'+phone;setText('settings-company-phone',phone);}else{el('settings-contact').removeAttribute('href');setText('settings-company-phone','');}el('settings-contact-empty').hidden=!!valid||!profileData;
     const nav=el('settings-navigation');if(nav.value!==navPreference)nav.value=navPreference;
     const standalone=!!navigator.standalone||matchMedia('(display-mode: standalone)').matches;
@@ -612,7 +612,7 @@
     syncPasswordForm();
   }
   async function refreshProfile(){
-    if(!model||!csrf||!navigator.onLine||profileBusy)return;const seq=++profileSeq;profileBusy=true;
+    if(!model||!csrf||!navigator.onLine||profileBusy||passwordBusy)return;const seq=++profileSeq;profileBusy=true;
     try{const data=await request(api+'/profile','GET',undefined,12000);if(seq===profileSeq&&model){profileData=data;renderSettings();}}catch(error){if(seq===profileSeq&&[401,403].includes(error.status))fault(error);}finally{if(seq===profileSeq)profileBusy=false;}
   }
   window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;if(model)renderSettings();});
@@ -620,7 +620,7 @@
   el('settings-install-button').onclick=async()=>{const p=installPrompt;if(!p)return;installPrompt=null;try{await p.prompt();await p.userChoice;}catch{}if(model)renderSettings();};
   el('settings-password').addEventListener('toggle',()=>{if(!el('settings-password').open&&!passwordBusy)clearSettingsSecrets();else if(model)syncPasswordForm();});
   async function changePassword(f){
-    if(passwordBusy||busy||passwordBlock()){if(model)syncPasswordForm();return;}
+    if(passwordBusy||busy||queueRefreshBusy||passwordBlock()){if(model)syncPasswordForm();return;}
     const current=f.elements.current_password.value,next=f.elements.new_password.value,confirm=f.elements.confirm_password.value;
     const feedback=el('password-feedback'),say=(message)=>{feedback.textContent=message;feedback.hidden=false;};
     if(next!==confirm){say('As novas senhas não coincidem.');return;}
@@ -635,7 +635,7 @@
     finally{if(seq===passwordSeq){passwordBusy=false;f.removeAttribute('aria-busy');for(const n of f.querySelectorAll('input,button'))n.disabled=false;if(model)syncPasswordForm();}}
   }
   async function refreshHistory(){
-    if(!model||!csrf||historyBusy)return;
+    if(!model||!csrf||historyBusy||passwordBusy)return;
     const seq=++historySequence;historyBusy=true;historyRetryAt=Date.now()+3000;
     try{const data=await request(api+'/history','GET',undefined,12000);if(seq!==historySequence||!model)return;historyData=data;renderHistory();renderHome();}
     catch(error){if(seq!==historySequence)return;if([401,403].includes(error.status)){fault(error);return;}el('history-content').textContent='Não foi possível consultar o histórico.';}
@@ -751,7 +751,7 @@
   }
   function fault(error,{quiet=false,sessionProbe=false}={}){
     if([401,403].includes(error.status)){
-      passwordSeq++;passwordBusy=false;profileSeq++;profileBusy=false;profileData=null;accountInfo=null;clearSettingsSecrets();closePasswordForm();const pf=el('settings-password-form');pf.removeAttribute('aria-busy');for(const n of pf.querySelectorAll('input,button'))n.disabled=false;pf.hidden=true;setText('settings-email','');setText('settings-company','');setText('settings-company-phone','');el('settings-contact').removeAttribute('href');el('settings-contact').hidden=true;el('password-account-email').value='';
+      passwordSeq++;passwordBusy=false;profileSeq++;profileBusy=false;profileData=null;accountInfo=null;clearSettingsSecrets();closePasswordForm();const pf=el('settings-password-form');pf.removeAttribute('aria-busy');for(const n of pf.querySelectorAll('input,button'))n.disabled=false;pf.hidden=true;setText('settings-name','Entregador');setText('settings-avatar','');el('settings-verified').hidden=true;setText('settings-email','');setText('settings-company','');setText('settings-company-phone','');el('settings-contact').removeAttribute('href');el('settings-contact').hidden=true;el('password-account-email').value='';
       stopWatch({forget:true});networkReady=false;lastQueueAt=0;queueError=true;model=null;historySequence++;historyData=null;historyBusy=false;historyRetryAt=0;cashSeq++;cashData=null;cashBusy=false;cashFailed=false;cashAt=0;cashMarkup='';cashPeriod='today';cashMethod='all';cashOffset=0;focusId=null;lastShape='';lastQueueShape='';lastOfferShape='';lastFocusShape='';lastLoadShape='';lastLoadFingerprint='';lastRouteSummary='';lastReturnsShape='';routeSuggestion='';lastVehicleShape='';lastVehicleId=null;homeMarkup.clear();clearOrderSelection();orderMarkupCache.clear();availableFilter='';orderFilter='all';orderSort='oldest';orderGroup=false;loadOrder=[];actionKeys.clear();
       for(const id of ['queue','route-metrics','route-returns','available-orders','route-load','offers','focus-content','history-content','cash-content','stats','next-delivery','home-shortcuts','driver-vehicle','home-shift-actions'])el(id).replaceChildren();
       viewName='home';document.body.classList.remove('focus-mode');csrf='';showAuth('login');el('logout').hidden=true;
@@ -1018,7 +1018,7 @@
   }
   async function reconnect(){
     if(!csrf){if(!authBusy)await start({quiet:true});return;}
-    if((busy&&!pendingPause)||queueRefreshBusy)return;
+    if(passwordBusy||(busy&&!pendingPause)||queueRefreshBusy)return;
     queueRefreshBusy=true;
     try{await refresh();if(!pendingPause&&trackingAllowed()){syncTracking();geoRead?.();void sendLatest(sharing);}}catch(error){fault(error);}finally{queueRefreshBusy=false;}
   }
@@ -1028,7 +1028,7 @@
   window.addEventListener('storage',event=>{if(!personId||event.key!==pausePreference()||!['off','unavailable'].includes(event.newValue))return;pendingPause=event.newValue;localPause(event.newValue);if(navigator.onLine)void refresh().catch(fault);});
   window.addEventListener('pagehide',()=>{if(!geoNative)stopWatch();});
   window.addEventListener('pageshow',()=>{if(csrf&&navigator.onLine)void reconnect();});
-  window.setInterval(()=>{if(viewName==='more'&&model)renderSettings();if(viewName==='cash'){cashSync();if(!document.hidden&&navigator.onLine&&!cashBusy&&Date.now()-cashAt>=30000)void refreshCash();}updateSelection();checkLoad();syncRouteActions();if(!document.hidden&&navigator.onLine&&!busy){if(model||pendingPause){if(['orders','route','focus'].includes(viewName)||Date.now()-lastQueueAt>=15000)void reconnect();}else if(!authBusy&&el('auth-retry').hidden===false)void start({quiet:true});}},5000);
+  window.setInterval(()=>{if(viewName==='more'&&model&&!passwordBusy)renderSettings();if(viewName==='cash'){cashSync();if(!document.hidden&&navigator.onLine&&!cashBusy&&Date.now()-cashAt>=30000)void refreshCash();}updateSelection();checkLoad();syncRouteActions();if(!document.hidden&&navigator.onLine&&!busy){if(model||pendingPause){if(['orders','route','focus'].includes(viewName)||Date.now()-lastQueueAt>=15000)void reconnect();}else if(!authBusy&&el('auth-retry').hidden===false)void start({quiet:true});}},5000);
   window.setInterval(()=>{if(model&&csrf&&navigator.onLine&&!document.hidden&&!historyData&&!historyBusy&&Date.now()>=historyRetryAt)void refreshHistory();},2500);
   window.setInterval(()=>{if(trackingAllowed()&&!document.hidden&&!geoActive&&Date.now()>=geoRetryAt)syncTracking();},3000);
   void start({quiet:true});
