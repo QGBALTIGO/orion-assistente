@@ -4113,3 +4113,92 @@ html:has(.os-professional-history[open]){overflow:hidden}
   #osDialog.os-home-booking .os-home-booking-scroll{padding:14px 16px}
   #osDialog.os-home-booking .os-form-actions{padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
 }
+
+
+/* Financeiro Delivery: same Orion tokens, contained desktop/mobile layout. */
+.os-fin-delivery-heading{display:grid;gap:14px;margin:0 0 14px;min-width:0}
+.os-fin-delivery-title{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+.os-fin-delivery-title h1{font:600 clamp(23px,3vw,30px)/1.2 var(--os-display);color:var(--os-text);margin:0}
+.os-fin-delivery-title p,.os-fin-chart-top p,.os-fin-credit-shortcut p,.os-fin-section-caption{color:var(--os-muted);font:400 13px/1.45 var(--os-font);margin:5px 0 0}
+.os-fin-delivery-title .os-fin-delivery-add{white-space:nowrap;flex-shrink:0;min-height:42px}
+.os-fin-delivery-period{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;min-width:0}
+.os-fin-period-choices,.os-fin-ledger-choices,.os-fin-chart-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px;background:var(--os-soft);border-radius:12px;min-width:0}
+.os-fin-chart-groups{grid-template-columns:repeat(3,minmax(0,1fr))}
+.os-fin-period-choice.os-button{font:600 12px/1.3 var(--os-font);border:1px solid transparent;background:transparent;box-shadow:none;color:var(--os-muted);border-radius:8px;padding:8px 10px;min-height:36px;justify-content:center;white-space:nowrap;min-width:0}
+.os-fin-period-choice.os-button.is-active{background:var(--os-card);border-color:var(--os-border);color:var(--os-text);box-shadow:var(--os-shadow)}
+.os-fin-delivery-dates{display:flex;align-items:center;gap:8px;justify-content:flex-end;min-width:0;flex-wrap:wrap}
+.os-fin-delivery-dates .os-month-picker{min-width:0}
+.os-fin-date-label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--os-muted);white-space:normal}
+.os-fin-date-label .os-icon{width:16px;height:16px;flex:none}
+.os-main[data-os-current-route=financeiro] .os-finance-metrics.os-fin-delivery-metrics{grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:0 0 10px}
+.os-fin-delivery-metrics>.os-metric{padding:15px;border-radius:15px;min-height:0;height:auto;box-shadow:none;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px}
+.os-fin-delivery-metrics>.os-fin-result{grid-column:span 2;background:var(--os-card);border-color:var(--os-border)}
+.os-fin-delivery-metrics .os-fin-result>strong{font:650 clamp(25px,3vw,34px)/1.15 var(--os-display);letter-spacing:-.03em;margin:3px 0}
+.os-fin-delivery-metrics .os-metric>strong{font-size:clamp(17px,2vw,24px);line-height:1.25;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.os-fin-delivery-metrics .os-metric-head{margin:0;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:13px;font-weight:600;color:var(--os-muted)}
+.os-fin-delivery-metrics .os-metric-head .os-icon{width:18px;height:18px;flex:none;color:var(--os-primary)}
+.os-fin-delivery-metrics small,.os-fin-pending-impact small{display:block;color:var(--os-muted);font:400 11px/1.45 var(--os-font);overflow-wrap:anywhere}
+.os-fin-delivery-metrics .os-fin-comparison{font-size:11px;margin-top:3px}
+.os-fin-result-facts{display:grid;grid-template-columns:1fr 1fr;gap:8px;border-top:1px solid var(--os-border);padding-top:9px;margin-top:4px}
+.os-fin-result-facts>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.os-fin-result-facts span{font-size:11px;color:var(--os-muted)}
+.os-fin-result-facts b{font-size:15px;color:var(--os-text);overflow-wrap:anywhere}
+.os-fin-pending-impact,.os-fin-credit-shortcut{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 15px;border-radius:14px;min-width:0;box-shadow:none}
+.os-fin-pending-impact>div,.os-fin-credit-shortcut>div{display:flex;align-items:center;gap:10px;min-width:0}
+.os-fin-pending-impact>div>.os-icon,.os-fin-credit-shortcut>div>.os-icon{color:var(--os-primary);width:21px;height:21px;flex:none}
+.os-fin-pending-impact strong{font-size:13px;color:var(--os-text)}
+.os-fin-pending-impact b{font:600 18px/1.3 var(--os-display);text-align:right;overflow-wrap:anywhere;min-width:0}
+.os-main[data-os-current-route=financeiro] .os-fin-delivery-layout{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.os-main[data-os-current-route=financeiro] .os-fin-delivery-layout>.os-card{min-width:0;padding:16px;grid-column:auto;box-shadow:none}
+.os-main[data-os-current-route=financeiro] .os-fin-delivery-layout>.os-fin-cash-card,.os-main[data-os-current-route=financeiro] .os-fin-delivery-layout>.os-fin-credit-shortcut,.os-main[data-os-current-route=financeiro] .os-fin-delivery-layout>.os-finance-transactions{grid-column:1/-1}
+.os-fin-chart-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;min-width:0}
+.os-fin-chart-top h2,.os-fin-credit-shortcut h2,.os-fin-category h2{margin:0}
+.os-fin-cash-legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--os-muted);margin:14px 0 8px}
+.os-fin-cash-legend>span{display:flex;align-items:center;gap:6px}
+.os-fin-cash-legend i{width:9px;height:9px;border-radius:3px}
+.os-fin-in{background:var(--os-success)}
+.os-fin-out{background:var(--os-danger)}
+.os-fin-cash-detail{min-height:34px;padding:7px 9px;border-radius:8px;background:var(--os-bg);color:var(--os-muted);font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.os-fin-cash-scroll{width:100%;max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;padding-top:12px}
+.os-fin-cash-bars{display:grid;grid-template-columns:repeat(var(--fin-buckets),minmax(34px,1fr));min-width:calc(var(--fin-buckets)*34px);gap:4px;align-items:end}
+.os-fin-cash-point{border:0;background:none;padding:0 2px 4px;min-width:0;cursor:pointer;color:var(--os-muted);font:400 11px/1.2 var(--os-font);border-radius:6px;display:flex;flex-direction:column;gap:7px;align-items:stretch}
+.os-fin-cash-point[aria-pressed=true],.os-fin-cash-point:hover{background:var(--os-tint)}
+.os-fin-cash-point:focus-visible,.os-fin-period-choice:focus-visible{outline:2px solid var(--os-primary);outline-offset:1px}
+.os-fin-cash-pair{height:140px;display:flex;justify-content:center;align-items:flex-end;gap:3px;background:repeating-linear-gradient(to top,var(--os-border) 0px,var(--os-border) 1px,transparent 1px,transparent 35px);border-bottom:1px solid var(--os-border)}
+.os-fin-cash-pair i{width:40%;max-width:30px;border-radius:4px 4px 0 0}
+.os-fin-cash-label{white-space:nowrap;text-align:center}
+.os-fin-chart-empty{display:grid;justify-items:center;gap:7px;padding:24px 8px;text-align:center;color:var(--os-muted);font-size:12px}
+.os-fin-chart-empty>.os-icon{width:28px;height:28px;color:var(--os-primary)}
+.os-fin-chart-empty strong{font-size:14px;color:var(--os-text)}
+.os-fin-credit-shortcut>.os-button{flex:none;white-space:nowrap}
+.os-fin-ledger-choices{max-width:470px;margin:8px 0 12px}
+.os-fin-delivery-layout .os-finance-transactions .os-empty{padding:24px 10px;min-height:0}
+.os-fin-category .os-finance-empty{padding:18px 4px;text-align:left}
+@media(max-width:1100px){
+ .os-main[data-os-current-route=financeiro] .os-finance-metrics.os-fin-delivery-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .os-fin-delivery-metrics>.os-fin-result{grid-column:1/-1}
+}
+@media(max-width:767px){
+ .os-fin-delivery-heading{gap:10px;margin-bottom:10px}
+ .os-fin-delivery-title{align-items:flex-start;gap:8px}
+ .os-fin-delivery-title p{font-size:12px;max-width:230px}
+ .os-fin-delivery-title .os-fin-delivery-add{font-size:11px;padding:8px 9px;gap:5px;min-height:40px}
+ .os-fin-delivery-title .os-fin-delivery-add .os-icon{width:15px;height:15px}
+ .os-fin-delivery-period{display:grid;gap:8px}
+ .os-fin-period-choices{width:100%}
+ .os-fin-delivery-dates{justify-content:space-between}
+ .os-fin-delivery-dates>.os-button{font-size:11px;padding-inline:8px}
+ .os-fin-delivery-dates .os-month-label{min-width:0}
+ .os-main[data-os-current-route=financeiro] .os-finance-metrics.os-fin-delivery-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .os-fin-delivery-metrics>.os-metric{min-height:0;padding:12px}
+ .os-fin-delivery-metrics>.os-fin-result{grid-column:1/-1}
+ .os-fin-pending-impact,.os-fin-credit-shortcut{align-items:flex-start;flex-wrap:wrap;gap:8px;padding:12px}
+ .os-fin-pending-impact b{margin-left:31px;text-align:left}
+ .os-main[data-os-current-route=financeiro] .os-fin-delivery-layout{grid-template-columns:minmax(0,1fr);gap:10px}
+ .os-main[data-os-current-route=financeiro] .os-fin-delivery-layout>.os-card{padding:12px}
+ .os-fin-cash-pair{height:120px;background-size:auto}
+ .os-fin-credit-shortcut>.os-button{margin-left:31px}
+ .os-fin-ledger-choices{max-width:none}
+ .os-fin-period-choice.os-button{padding-inline:4px}
+}
+@media(max-width:360px){.os-fin-delivery-title{flex-wrap:wrap}.os-fin-delivery-title .os-fin-delivery-add{width:100%}.os-fin-delivery-dates{gap:4px}.os-fin-delivery-dates .os-month-picker{flex:1}.os-fin-delivery-dates .os-month-label{font-size:11px}.os-fin-delivery-metrics .os-metric-head{font-size:12px}}

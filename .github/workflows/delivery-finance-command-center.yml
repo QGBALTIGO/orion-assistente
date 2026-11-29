@@ -1,0 +1,54 @@
+name: Orion - Financeiro Delivery responsivo
+on:
+  pull_request:
+    branches: [codex/delivery-assistant-recovery-20261129]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/delivery-finance-command-center-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:4784c8aa49d3d4539b44bf78b5ff1b6f5102643685a336c4b7f2747ed209fe79
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-finance-${{ github.event.pull_request.head.sha }}
+      RELEASE_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Overlay da imagem ativa, preservando módulos não relacionados
+        run: python scripts/package_delivery_finance_command_center.py
+      - name: Sintaxe e regressão DOM contra os arquivos reais da imagem candidata
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-suite.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-finance-command-center.test.mjs ui-tests/orion-finance-mobile.test.mjs ui-tests/delivery-catalog.test.mjs ui-tests/orion-suite.test.mjs
+      - name: Chromium e WebKit - financeiro existente e novo
+        run: |
+          set -euo pipefail
+          python -m pip install -r tests/e2e/requirements.txt pytest
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q -ra tests/e2e/test_finance_responsive.py tests/e2e/test_delivery_finance_command_center.py
+      - name: Publicar imagem somente após aprovação
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
