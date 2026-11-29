@@ -121,8 +121,9 @@ async def catalogue_ready(tenant):
 def catalog_text(value):
     value = re.sub(r"\baguas\b", "agua", clean(value))
     value = re.sub(r"\bgarrafoes\b", "garrafao", value)
-    return re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg)\b",
-                  lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l") else "kg"),
+    return re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg|gramas?|g)\b",
+                  lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l")
+                                     else "g" if m[2].startswith("g") else "kg"),
                   value)
 
 
@@ -145,9 +146,17 @@ def selected_catalog(items):
             for size in sizes:
                 aliases.update(["agua " + size, "agua de " + size, "garrafao de " + size, "garrafao " + size])
                 aliases.update("agua " + modifier + " " + size for modifier in modifiers)
-        for term in ("gelo", "mangueira", "regulador", "registro", "refrigerante", "suco"):
-            if any(re.match(r"^" + term + r"\b", name) for name in names):
-                aliases.add(term)
+        # Use the tenant's own product names for short requests as well. Generic
+        # packaging ("kit", "pacote de") cannot identify the merchandise.
+        head = re.match(r"^[a-z]{3,}\b", catalog_text(row["name"]))
+        packaging = {"kit", "combo", "pacote", "fardo", "caixa", "unidade", "saco", "pote", "garrafa", "lata", "produto"}
+        if head and head[0] not in packaging:
+            terms = {head[0]}
+            if head[0].endswith(("as", "os")):
+                terms.add(head[0][:-1])
+            sizes = {m[0] for name in names for m in re.finditer(r"\b\d+(?:[.,]\d+)?(?:ml|l|kg|g)\b", name)}
+            aliases.update(terms)
+            aliases.update(f"{term}{join}{size}" for term in terms for join in (" ", " de ") for size in sizes)
         for alias in aliases:
             owners.setdefault(alias, []).append(identity)
     products = {identity: {"id": identity, "name": "", "synonyms": [], "variants": [variant]}
@@ -179,6 +188,20 @@ def interpret_items(body, items, previous=None):
                   if str(row["variant_id"]) in selected]
         if not any(all(re.search(r"\b" + re.escape(term) + r"\b", label) for term in wanted) for label in labels):
             return replace(plan, ambiguous_products=[*plan.ambiguous_products, match[0]])
+    # When the customer specifies packaging, a generic name match alone
+    # cannot authorize substituting a different size of juice, ice, etc.
+    for clause in re.split(r"\s+(?:e|mais)\s+|[,;](?!\d)", value):
+        sizes = re.findall(r"\b\d+(?:[.,]\d+)?(?:ml|l|kg|g)\b", clause)
+        if not sizes:
+            continue
+        local = plan if clause == value else interpret(clause, catalog, previous=previous)
+        if local.items:
+            ids = {line["variant_id"] for line in local.items}
+            labels = " ".join(catalog_text(row["name"] + " " + row["label"]) for row in items
+                              if str(row["variant_id"]) in ids)
+            missing = [size for size in sizes if not re.search(r"\b" + re.escape(size) + r"\b", labels)]
+            if missing:
+                return replace(plan, ambiguous_products=[*plan.ambiguous_products, *missing])
     return plan
 
 
@@ -613,6 +636,12 @@ def partial_question(lines, indexed):
 
 def partial_offer(message, plan, items, state, now):
     pending = {k: v for k, v in state.items() if k != "partial_items"}
+    if plan.ambiguous_products and not plan.invalid_quantity and not pending.get("stage") and not pending.get("items"):
+        groups = variant_choices(plan, items)
+        if groups:
+            indexed = {str(row["variant_id"]): row for row in items}
+            choices = {"groups": groups, "selected": plan.items, "intent": plan.intent, "partial": True}
+            return message + "\n\n" + choice_prompt(groups[0], indexed, now), {**pending, "choices": choices}
     if not plan.items or plan.invalid_quantity or plan.ambiguous_products:
         return message + "\n\n" + list_products(items, now), pending
     indexed = {str(row["variant_id"]): row for row in items}
@@ -860,6 +889,8 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
                     return choice_prompt(remaining[0], indexed, now), state
                 state.pop("choices")
                 plan = CommercePlan(intent=pending["intent"], items=selected)
+                if pending.get("partial"):
+                    return partial_offer("Separei a parte disponível pelo WhatsApp.", plan, items, state, now)
         if plan.invalid_quantity:
             return "Quantas unidades de cada produto você gostaria de pedir?", {}
         clauses = re.split(r"\s+(?:e|mais)\s+(?=(?:\d+|um|uma|duas|dois|três|tres)\b)", body, flags=re.IGNORECASE)

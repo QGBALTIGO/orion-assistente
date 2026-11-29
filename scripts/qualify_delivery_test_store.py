@@ -131,7 +131,7 @@ async def exercise(db, tenant):
             "uma unidade de 20 L para retirada")
     for phrase, sku, quantity in (("Quero dois gelos", "GELO5", 2), ("Quero um suco", "SUCO1", 1),
                                  ("Quero um refrigerante", "REFRI2", 1),
-                                 ("Quero copos descartáveis 200 ml", "COPOS", 1)):
+                                 ("Quero um copo", "COPOS", 1)):
         _, chosen = await say(phrase)
         require(chosen.get("items") == [{"variant_id": str(by_sku["ORION-QA-" + sku]["variant_id"]),
                                           "quantity": quantity}], "pedido " + sku)
@@ -143,7 +143,15 @@ async def exercise(db, tenant):
     require(reduced.get("items", [{}])[0].get("quantity") == 2, "ajuste para duas unidades")
     _, mixed = await say("Quero dois gelos e um suco para retirar")
     require(len(mixed.get("items", [])) == 2 and mixed.get("mode") == "pickup", "carrinho misto")
-    report("CONVERSAS", {"pedidos_de_agua_do_print": 3, "outras_categorias": 4,
+    reply, parts = await say("Queria pedir um gás e um água")
+    require("botijões" in reply and "choices" in parts, "pedido com GLP e tamanhos de água")
+    reply, partial = await say("20 litros", parts)
+    require("continuar só" in reply and partial.get("partial_items") == water.items, "consentimento para a parte disponível")
+    _, accepted = await say("sim", partial)
+    require(accepted.get("items") == water.items, "água após aceitação do pedido parcial")
+    reply, absent = await say("Quero suco de 5 litros")
+    require("Não encontrei essa variação" in reply and not absent.get("items"), "volume fora do catálogo")
+    report("CONVERSAS", {"pedido_misto_com_glp": True, "volume_inexistente": True, "pedidos_de_agua_do_print": 3, "outras_categorias": 4,
                           "quantidade_ajustada": True, "esgotado": True, "carrinho_misto": True})
 
     # Exercise the actual signed proposal, checkout, reservation and replay.
