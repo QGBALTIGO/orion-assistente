@@ -172,8 +172,7 @@ async def set_grant(db,tenant,access,courier,payload):
                               {"t":tenant,"c":courier})).mappings().first()
     if prior and prior["revision"] == payload.expected_revision and prior["email"] == payload.email:
         return await grant_state(db,tenant,courier)
-    if await fleet.config(db,tenant,courier):
-        await fleet.ensure_idle(db,tenant,courier)
+    # Security revocation is never blocked by cargo; physical load stays recorded.
     await route_batches.release_reservations(db,tenant,courier)
     args={"t":tenant,"c":courier,"email":payload.email,"actor":access.account_id,"rev":payload.expected_revision}
     if payload.expected_revision==0:
