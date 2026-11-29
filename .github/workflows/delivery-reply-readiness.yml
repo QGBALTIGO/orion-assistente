@@ -10,14 +10,14 @@ env:
   BEFORE: 27db7dcbc84fd45101bb89f4d8423df5d6c81afd
 jobs:
   package:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
           - service: api
             package: orion-assistente-api
-            digest: sha256:9716fc0461b56bfe37f9f911c495be22e96392761eea67bfd71fd113ecacc135
+            digest: sha256:af613dfcb18c6336dbaf3fd886d99eb8f4b2dd3bab4c5db2c2063e592d3de2a5
           - service: bridge
             package: orion-assistente-qr-bridge
             digest: sha256:2529d80c7f7f386dc86d99bbe1b8263ea6a0d66a1320871c33200a556a783d21

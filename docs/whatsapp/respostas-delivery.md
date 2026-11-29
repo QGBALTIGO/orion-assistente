@@ -17,3 +17,7 @@ A integração contínua constrói a API e a ponte a partir dos digests de produ
 Para conferir a publicação, compare os digests da API e da ponte no Railway com os pacotes validados. No primeiro vínculo restaurado a ponte registra o evento `recipient_routing_ready` com a revisão e o formato dos identificadores. `preparation_degraded` registra apenas uma categoria de diagnóstico, além dos identificadores técnicos do canal. `preparation_recovered` sinaliza uma nova resposta aceita pela ponte. A confirmação de entrega exige o recibo correspondente. Nenhum desses registros contém o telefone ou o conteúdo da conversa.
 
 O rollback consiste em reaplicar a cada serviço afetado o seu digest anterior à publicação. As estruturas do PostgreSQL e os dados do WhatsApp são compatíveis entre as duas versões.
+
+## Evidências internas
+
+Os testes locais de 29/11/2026 passaram em 1.423 casos da ponte, 37 casos da interface de dispositivos, 18 casos da API de saúde e cinco cenários de integração com PostgreSQL e Redis. O teste de navegador executou 44 cenários no Chromium e no WebKit, incluindo sete larguras entre 320 e 1.440 px nos dois temas. Os dados e destinatários desses testes eram sintéticos. O primeiro build do painel encontrou incompatibilidade entre a versão fixada do Playwright e o novo runner Ubuntu 26.04. O workflow passou a usar Ubuntu 24.04.
