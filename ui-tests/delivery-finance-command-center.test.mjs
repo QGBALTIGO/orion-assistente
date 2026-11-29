@@ -46,7 +46,9 @@ test('four period shortcuts update the backend, chart changes are local and quic
    assert.equal(doc.querySelector('[data-finance-range='+range+']').getAttribute('aria-pressed'),'true');
  }
  h.click('[data-finance-range=month]');await flush();
- assert.ok(doc.querySelector('#osFinanceMonth'));
+ assert.equal(doc.querySelector('#osFinanceMonth,.os-month-picker'),null);
+ assert.equal(params().get('start_date').slice(-2),'01');
+ assert.equal(doc.querySelector('[data-finance-range=month]').getAttribute('aria-pressed'),'true');
  const before=requests().length;
  h.click('[data-finance-group=day]');await flush();
  assert.equal(requests().length,before);
@@ -85,4 +87,34 @@ test('Financeiro uses the shared Delivery header, KPI cards, segmented filters a
  assert.ok(doc.querySelector('[data-delivery-section=cash].os-delivery-dashboard-panel .odd-plot svg[data-finance-plot]'));
  assert.ok(doc.querySelector('.os-finance-tabs.os-pill-tabs.od-tab-strip'));
  assert.equal(doc.querySelector('[class*="os-fin-delivery-"],[class*="os-fin-cash-"],[class*="os-fin-period-"]'),null);
+});
+
+test('Delivery has a single custom date selector and the current month shortcut still works',async t=>{
+ const h=await fixture(t),doc=h.document;
+ const reads=()=>h.calls.filter(c=>c.path.includes('/management/finance?'));
+ const params=()=>new URL(reads().at(-1).path,'https://orion.test').searchParams;
+ const absent=()=>assert.equal(doc.querySelector('#osFinanceMonth,.os-month-picker,[data-os-action=finance-prev],[data-os-action=finance-next]'),null);
+ absent();
+ const period=doc.querySelector('[data-delivery-section=period]');
+ assert.equal(period.querySelectorAll('[data-os-action=custom-period]').length,1);
+ for(const key of ['today','week','30','month']){
+   h.click('[data-finance-range='+key+']');await flush();absent();
+ }
+ const monthStart=params().get('start_date'),monthEnd=params().get('end_date');
+ assert.match(monthStart,/^\d{4}-\d{2}-01$/);
+ assert.equal(monthStart.slice(0,7),monthEnd.slice(0,7));
+ h.click('[data-delivery-section=period] [data-os-action=custom-period]');await flush();
+ assert.ok(doc.querySelector('#osDialog[open] #osPeriodForm'));
+ h.fill('#osPeriodStart','2026-10-03');h.fill('#osPeriodEnd','2026-10-18');
+ h.submit('#osPeriodForm');await flush();
+ assert.equal(params().get('start_date'),'2026-10-03');
+ assert.equal(params().get('end_date'),'2026-10-18');
+ assert.equal(doc.querySelector('[data-os-action=custom-period]').getAttribute('aria-pressed'),'true');
+ absent();
+ h.click('[data-finance-range=month]');await flush();
+ assert.equal(params().get('start_date'),monthStart);
+ assert.equal(params().get('end_date'),monthEnd);
+ absent();
+ assert.equal(h.calls.filter(c=>c.method!=='GET').length,0);
+ assert.deepEqual(h.errors,[]);
 });

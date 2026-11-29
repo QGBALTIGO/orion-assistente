@@ -49,6 +49,7 @@ def test_delivery_finance_layout(engine,width,theme):
             page.evaluate(mock,{"effectivePlan":plan})
             page.locator("[data-finance-metrics]").wait_for()
             assert page.locator('[aria-label="Período financeiro"] button').count()==4
+            assert page.locator("#osFinanceMonth,.os-month-picker,[data-os-action=finance-prev],[data-os-action=finance-next]").count()==0
             assert page.locator("[data-finance-metrics]>.os-delivery-dashboard-metric").count()==6
             assert page.locator("[data-delivery-section=cash]").is_visible()
             plot=page.locator("[data-finance-plot]")
@@ -82,6 +83,17 @@ def test_delivery_finance_layout(engine,width,theme):
             assert page.locator(".os-delivery-title.od-crm-heading").evaluate(title_style)==finance_title
             page.evaluate("() => window.OrionSuite.open('financeiro')")
             page.locator("[data-finance-metrics]").wait_for()
+            page.locator("[data-finance-range=month]").click()
+            page.locator("[data-finance-range=month][aria-pressed=true]").wait_for()
+            assert page.locator("#osFinanceMonth,.os-month-picker").count()==0
+            page.locator('[data-delivery-section=period] [data-os-action=custom-period]').click()
+            page.locator("#osPeriodStart").fill("2026-10-03")
+            page.locator("#osPeriodEnd").fill("2026-10-18")
+            page.locator("#osPeriodForm button[type=submit]").click()
+            page.locator('[data-delivery-section=period] [data-os-action=custom-period][aria-pressed=true]').wait_for()
+            assert "03/10" in page.locator('[data-delivery-section=period] header p').inner_text()
+            assert "18/10" in page.locator('[data-delivery-section=period] header p').inner_text()
+            assert page.locator("#osFinanceMonth,.os-month-picker").count()==0
             page.locator("[data-finance-range=today]").click()
             page.locator("[data-finance-range=today][aria-pressed=true]").wait_for()
             page.locator("[data-finance-filter=pending]").click()
