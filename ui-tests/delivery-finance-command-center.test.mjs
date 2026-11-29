@@ -118,3 +118,34 @@ test('Delivery has a single custom date selector and the current month shortcut 
  assert.equal(h.calls.filter(c=>c.method!=='GET').length,0);
  assert.deepEqual(h.errors,[]);
 });
+
+test('custom period uses the shared modal form, aligned date group and a single footer',async t=>{
+ const h=await fixture(t),doc=h.document;
+ const read=()=>new URL(h.calls.filter(c=>c.path.includes('/management/finance?')).at(-1).path,'https://orion.test').searchParams;
+ h.click('[data-finance-range=30]');await flush();
+ const start=read().get('start_date'),end=read().get('end_date');
+ h.click('[data-delivery-section=period] [data-os-action=custom-period]');await flush();
+ const dialog=doc.querySelector('#osDialog.os-period-dialog[open]');
+ assert.ok(dialog);
+ const form=dialog.querySelector('#osPeriodForm.os-form');
+ assert.ok(form);
+ assert.deepEqual([...form.querySelectorAll('.os-period-dates label')].map(el=>el.textContent),['De','Até']);
+ assert.deepEqual([...form.querySelectorAll('.os-period-dates input')].map(el=>el.type),['date','date']);
+ assert.deepEqual([...form.querySelectorAll('.os-form-actions button')].map(el=>el.textContent),['Este mês','Aplicar']);
+ assert.equal(dialog.querySelectorAll('[data-os-action=close-dialog]').length,1);
+ h.fill('#osPeriodStart','2026-10-03');h.fill('#osPeriodEnd','2026-10-18');
+ h.click('#osDialog [data-os-action=close-dialog]');await flush();
+ assert.equal(read().get('start_date'),start);assert.equal(read().get('end_date'),end);
+ h.click('[data-delivery-section=period] [data-os-action=custom-period]');await flush();
+ h.fill('#osPeriodStart','2026-10-18');h.fill('#osPeriodEnd','2026-10-03');
+ const before=h.calls.filter(c=>c.path.includes('/management/finance?')).length;
+ h.submit('#osPeriodForm');await flush();
+ assert.equal(h.calls.filter(c=>c.path.includes('/management/finance?')).length,before);
+ assert.ok(doc.querySelector('#osDialog[open] #osPeriodForm'));
+ h.click('#osPeriodForm [data-os-action=period-month]');await flush();
+ assert.equal(doc.querySelector('#osDialog[open]'),null);
+ assert.equal(doc.querySelector('[data-finance-range=month]').getAttribute('aria-pressed'),'true');
+ assert.equal(read().get('start_date').slice(-2),'01');
+ assert.equal(doc.querySelector('#osFinanceMonth,.os-month-picker'),null);
+ assert.deepEqual(h.errors,[]);
+});
