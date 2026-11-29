@@ -1018,3 +1018,43 @@ test('remembered managed device keeps same authorized intent and slow retries af
   assert.deepEqual(store.list(),[]);assert.equal(m.size,0);
   await advance(300000);assert.equal(f.made.length,10);
 });
+
+for(const stuck of ['handshake','constructor'])test('paired managed device self-heals a stalled '+stuck+' without QR or operator intervention',async t=>{
+  const f=fixture(t),a=f.add(),device={id:randomUUID(),generation:randomUUID(),settings_revision:1,settings:{},capabilities:{}};
+  Object.assign(f.rows.get(a.id),{device,assistant_enabled:false,allowed_senders:[]});
+  const store=createChannelResumeStore({root:f.root,secret:'self-heal-test-'.repeat(4)});
+  const starts=[];let lateResolve;
+  const m=f.manager({resumeStore:store,random:()=>.5,createSession:async ctx=>{
+    const index=starts.length,s={ctx,closed:false,status:()=>index===1?'connecting':'connected',close(){this.closed=true;}};
+    starts.push(s);
+    if(index===1&&stuck==='constructor')return new Promise(resolve=>{lateResolve=()=>resolve(s);});
+    return s;
+  }});
+  const advance=async ms=>{while(ms>0){const n=Math.min(ms,1000);await f.advance(n);ms-=n;}};
+  await m.start(a.id,a.key);starts[0].ctx.onConnected();
+  assert.equal(store.list().length,1);assert.equal(starts[0].ctx.resumeOnly,false);
+  starts[0].ctx.onDisconnected({code:408,reason:'sync_stalled',retry:true});
+  await advance(1000);assert.equal(starts.length,2);assert.equal(starts[1].ctx.resumeOnly,true);
+  await advance(89999);assert.equal(starts.length,2);assert.equal(starts[1].ctx.isCurrent(),true);
+  await advance(1);assert.equal(starts[1].ctx.isCurrent(),false);
+  await advance(2000);assert.equal(starts.length,3);assert.equal(starts[2].ctx.resumeOnly,true);
+  if(lateResolve){lateResolve();await flush();}
+  assert.equal(starts[1].closed,true);assert.equal(starts[2].closed,false);
+  assert.equal(store.list().length,1);
+  starts[2].ctx.onConnected();
+  await advance(90000);assert.equal(starts.length,3);
+});
+test('a temporary broker failure retires the stale socket but automatically restores the encrypted authorized intent',async t=>{
+  const f=fixture(t),a=f.add(),device={id:randomUUID(),generation:randomUUID(),settings_revision:1,settings:{},capabilities:{}};
+  Object.assign(f.rows.get(a.id),{device,assistant_enabled:false,allowed_senders:[]});
+  const store=createChannelResumeStore({root:f.root,secret:'self-heal-test-'.repeat(4)});
+  const m=f.manager({resumeStore:store,random:()=>.5});await m.start(a.id,a.key);
+  f.made[0].ctx.onConnected();const lease=f.broker.lease;let unavailable=true;
+  f.broker.lease=async(...args)=>{if(unavailable&&['renew','claim'].includes(args[2]))throw Object.assign(Error('temporary broker outage'),{status:503});return lease(...args);};
+  await f.advance(8000);assert.equal(f.made[0].closed,true);assert.equal(m.size,0);
+  assert.equal(store.list().length,1);assert.equal((await m.resume()).resumed,0);
+  unavailable=false;f.setTime(31000);
+  assert.equal((await m.resume()).resumed,1);assert.equal(f.made[1].ctx.resumeOnly,true);
+  assert.equal(f.made[0].ctx.isCurrent(),false);assert.equal(f.made[1].ctx.isCurrent(),true);
+  assert.equal(store.list().length,1);assert.equal(f.forwards.length,0);
+});
