@@ -27,10 +27,10 @@ test('real cash summary, pending values, correct terminology, payment and catego
  assert.match(doc.querySelector('[data-finance-kpi=balance_cents]').textContent,/120,00/);
  assert.match(doc.querySelector('[data-finance-kpi=pending_income_cents]').textContent,/50,00/);
  assert.match(doc.querySelector('[data-finance-kpi=pending_expense_cents]').textContent,/30,00/);
- assert.match(doc.querySelector('.os-fin-pending-impact').textContent,/140,00/);
- assert.match(doc.querySelector('.os-fin-result').textContent,/Não é o saldo bancário/);
- assert.doesNotMatch(doc.querySelector('.os-fin-delivery-metrics').textContent,/Ticket médio|9\.999,99/);
- assert.match(doc.querySelector('.os-fin-category').textContent,/Pix/i);
+ assert.match(doc.querySelector('[data-finance-pending-impact]').textContent,/140,00/);
+ assert.match(doc.querySelector('[data-finance-kpi=balance_cents]').textContent,/Não é o saldo bancário/);
+ assert.doesNotMatch(doc.querySelector('[data-finance-metrics]').textContent,/Ticket médio|9\.999,99/);
+ assert.match(doc.querySelector('[data-delivery-section=payment]').textContent,/Pix/i);
  assert.ok(doc.querySelector('[data-os-route=vendas-prazo-delivery]'));
  assert.equal(h.calls.filter(c=>c.method!=='GET').length,0);
  assert.deepEqual(h.errors,[]);
@@ -39,7 +39,7 @@ test('four period shortcuts update the backend, chart changes are local and quic
  const h=await fixture(t),doc=h.document;
  const requests=()=>h.calls.filter(c=>c.path.includes('/management/finance?'));
  const params=()=>new URL(requests().at(-1).path,'https://orion.test').searchParams;
- assert.equal(doc.querySelectorAll('.os-fin-period-choices button').length,4);
+ assert.equal(doc.querySelectorAll('[aria-label="Período financeiro"] button').length,4);
  for(const [range,days] of [['today',1],['week',7],['30',30]]){
    h.click('[data-finance-range='+range+']');await flush();
    const q=params();assert.equal((Date.parse(q.get('end_date'))-Date.parse(q.get('start_date')))/86400000+1,days);
@@ -50,9 +50,15 @@ test('four period shortcuts update the backend, chart changes are local and quic
  const before=requests().length;
  h.click('[data-finance-group=day]');await flush();
  assert.equal(requests().length,before);
- h.click('.os-fin-cash-point');await flush();
+ const plot=doc.querySelector('[data-finance-plot]');
+ assert.ok(plot);
+ plot.getBoundingClientRect=()=>({left:0,width:600});
+ plot.dispatchEvent(new h.window.MouseEvent('pointermove',{bubbles:true,clientX:12}));
  assert.match(doc.getElementById('osFinanceChartDetail').textContent,/Entradas:.*Saídas:/);
- assert.equal(doc.querySelector('.os-fin-cash-point').getAttribute('aria-pressed'),'true');
+ assert.equal(plot.dataset.financeIndex,'0');
+ plot.dispatchEvent(new h.window.KeyboardEvent('keydown',{bubbles:true,key:'End'}));
+ assert.equal(Number(plot.dataset.financeIndex),Number(new URL(requests().at(-1).path,'https://orion.test').searchParams.get('end_date').slice(-2))-1);
+ assert.equal(requests().length,before);
  h.click('[data-finance-filter=pending]');await flush();assert.equal(params().get('status'),'pending');
  h.click('[data-finance-filter=income]');await flush();assert.equal(params().get('kind'),'income');assert.notEqual(params().get('status'),'pending');
  h.click('[data-os-action=new-expense]');await flush();assert.ok(doc.querySelector('#osDialog [data-os-form=finance]'));
@@ -60,9 +66,23 @@ test('four period shortcuts update the backend, chart changes are local and quic
 });
 test('empty cash does not invent trends and viewer cannot launch mutations',async t=>{
  const h=await fixture(t,{empty:true,role:'viewer'});
- assert.match(h.document.querySelector('.os-fin-chart-empty').textContent,/Nenhuma movimentação liquidada/);
- assert.equal(h.document.querySelectorAll('.os-fin-cash-point').length,0);
+ assert.match(h.document.querySelector('[data-delivery-section=cash] .os-empty').textContent,/Nenhuma movimentação liquidada/);
+ assert.equal(h.document.querySelectorAll('[data-finance-plot]').length,0);
  assert.equal(h.document.querySelector('[data-os-action=new-expense]').disabled,true);
  assert.equal(h.calls.filter(c=>c.method!=='GET').length,0);
  assert.deepEqual(h.errors,[]);
+});
+
+test('Financeiro uses the shared Delivery header, KPI cards, segmented filters and SVG plot instead of its old isolated UI',async t=>{
+ const h=await fixture(t),doc=h.document;
+ assert.ok(doc.querySelector('.os-title-row.os-delivery-title .os-delivery-kicker svg'));
+ const cards=[...doc.querySelectorAll('[data-finance-metrics]>.os-delivery-dashboard-metric.os-card')];
+ assert.equal(cards.length,6);
+ assert.ok(cards.every(card=>card.querySelector('.os-delivery-dashboard-metric-label .os-square-icon svg')));
+ assert.equal(cards[0].dataset.tone,'revenue');
+ assert.ok(doc.querySelector('[data-finance-workspace].os-delivery-dashboard [aria-label="Período financeiro"].odd-period-quick'));
+ assert.ok(doc.querySelector('[data-finance-layout].os-delivery-dashboard-grid'));
+ assert.ok(doc.querySelector('[data-delivery-section=cash].os-delivery-dashboard-panel .odd-plot svg[data-finance-plot]'));
+ assert.ok(doc.querySelector('.os-finance-tabs.os-pill-tabs.od-tab-strip'));
+ assert.equal(doc.querySelector('[class*="os-fin-delivery-"],[class*="os-fin-cash-"],[class*="os-fin-period-"]'),null);
 });
