@@ -1,8 +1,9 @@
 """Driver portal uses the panel's verified sessions and CSRF checks, independently of staff roles."""
 from pathlib import Path
 from uuid import UUID
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.exc import IntegrityError
 
@@ -47,6 +48,13 @@ async def queue(tenant_id: UUID,claims: dict=Depends(panel_actor)):
 @router.get(prefix+"/history")
 async def history(tenant_id: UUID,claims: dict=Depends(panel_actor)):
     return await run(tenant_id,claims,driver.history)
+
+
+@router.get(prefix+"/cash")
+async def cash(tenant_id: UUID,period: Literal["today","7d","30d","all"]="today",
+    method: Literal["all","cash","pix","credit_card","debit_card","other","mixed","unreceived"]="all",
+    offset: int=Query(0,ge=0,le=100000),claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.cash_summary,period,method,offset)
 
 
 @router.put(prefix+"/shift")

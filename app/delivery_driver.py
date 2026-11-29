@@ -1,7 +1,8 @@
 """Driver-specific operations for a verified Orion account, scoped to one courier."""
 import re
 import math
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 from typing import Literal
 
@@ -443,6 +444,73 @@ async def history(db,tenant,person):
             method=pay["method"] or "other"
             totals[method]=totals.get(method,0)+pay["amount_cents"]
     return {"items":items,"totals":totals,"has_more":len(rows)>100,"window_days":7}
+
+
+async def cash_summary(db,tenant,person,period="today",method="all",offset=0):
+    """Read-only receipt report for this verified courier's fulfilled deliveries.
+    Periods are calendar days in the company's timezone. Aggregate before paging.
+    The report is not a physical cash balance, settlement or remuneration ledger.
+    """
+    tz=await db.scalar(text("SELECT timezone FROM tenants WHERE id=:t"),{"t":tenant})
+    zone=ZoneInfo(tz)
+    today=commerce.now_utc().astimezone(zone).date()
+    days={"today":1,"7d":7,"30d":30}.get(period)
+    start_day=today-timedelta(days=days-1) if days else None
+    start=datetime.combine(start_day,time.min,zone).astimezone(timezone.utc) if start_day else None
+    end=datetime.combine(today+timedelta(days=1),time.min,zone).astimezone(timezone.utc)
+    params={"t":tenant,"c":person["courier_id"],"rev":person["revision"],"start":start,"end":end,"zone":tz,"method":method,"offset":offset,"limit":25}
+    result=(await db.execute(text("""
+        WITH orders AS (
+            SELECT a.order_id AS id,a.updated_at AS completed_at,q.total_cents,
+                d.financial_entry_id,d.payment_due_date
+            FROM delivery_driver_assignments a
+            JOIN commercial_orders o ON (o.tenant_id,o.id)=(a.tenant_id,a.order_id)
+            JOIN delivery_order_details d ON (d.tenant_id,d.order_id)=(a.tenant_id,a.order_id)
+            JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id)
+            WHERE a.tenant_id=:t AND a.courier_id=:c AND a.access_revision=:rev
+              AND a.status='fulfilled' AND o.status='fulfilled'
+              AND (CAST(:start AS timestamptz) IS NULL OR a.updated_at>=CAST(:start AS timestamptz))
+              AND a.updated_at<:end
+        ), receipts AS (
+            SELECT o.id,coalesce(e.payment_method,'other') AS method,e.amount_cents
+            FROM orders o JOIN financial_entries e ON e.tenant_id=:t AND e.kind='income' AND e.status='paid'
+            AND (e.id=o.financial_entry_id OR EXISTS (
+                SELECT 1 FROM delivery_credit_collections cc WHERE cc.tenant_id=:t
+                AND cc.order_id=o.id AND cc.financial_entry_id=e.id))
+        ), details AS (
+            SELECT o.id,o.completed_at,o.total_cents,
+                coalesce(sum(r.amount_cents),0)::bigint AS received_cents,
+                coalesce(jsonb_agg(jsonb_build_object('method',r.method,'amount_cents',r.amount_cents)
+                    ORDER BY r.method,r.amount_cents) FILTER (WHERE r.id IS NOT NULL),'[]'::jsonb) AS payments
+            FROM orders o LEFT JOIN receipts r ON r.id=o.id
+            GROUP BY o.id,o.completed_at,o.total_cents
+        ), filtered AS (
+            SELECT d.* FROM details d
+            WHERE :method='all' OR (:method='unreceived' AND d.received_cents=0)
+              OR (:method='mixed' AND (SELECT count(DISTINCT r.method) FROM receipts r WHERE r.id=d.id)>1)
+              OR EXISTS (SELECT 1 FROM receipts r WHERE r.id=d.id AND r.method=:method)
+        ), page AS (
+            SELECT * FROM filtered ORDER BY completed_at DESC,id LIMIT :limit OFFSET :offset
+        ), methods AS (
+            SELECT method,sum(amount_cents)::bigint AS amount FROM receipts GROUP BY method
+        ), daily AS (
+            SELECT (completed_at AT TIME ZONE :zone)::date AS day,sum(received_cents)::bigint AS amount
+            FROM details WHERE completed_at >= :end - interval '30 days'
+            GROUP BY day
+        )
+        SELECT (SELECT count(*) FROM details) AS order_count,
+            (SELECT coalesce(sum(received_cents),0)::bigint FROM details) AS total_cents,
+            (SELECT count(*) FROM filtered) AS filtered_count,
+            (SELECT count(*) FROM details WHERE received_cents=0) AS unreceived_count,
+            (SELECT coalesce(jsonb_object_agg(method,amount),'{}'::jsonb) FROM methods) AS totals,
+            (SELECT coalesce(jsonb_agg(jsonb_build_object('date',day,'amount_cents',amount) ORDER BY day),'[]'::jsonb) FROM daily) AS daily,
+            (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY completed_at DESC,id),'[]'::jsonb) FROM page) AS items
+    """),params)).mappings().one()
+    data=dict(result)
+    data.update(period=period,method=method,offset=offset,limit=25,timezone=tz,
+        start_date=start_day.isoformat() if start_day else None,end_date=today.isoformat(),
+        has_more=offset+len(data["items"])<data["filtered_count"])
+    return data
 
 
 async def access_directory(db,tenant,*,search="",active_only=False,offset=0):
