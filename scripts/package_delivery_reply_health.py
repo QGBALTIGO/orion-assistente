@@ -14,7 +14,7 @@ SERVICES = {
     ]),
     "catalog": ("/srv/app/", "", [
         "app/delivery_catalog.py", "app/delivery_storefront.py", "app/delivery_whatsapp.py",
-        "app/delivery_whatsapp_catalog.py", "app/subscription_devices.py",
+        "app/delivery_whatsapp_catalog.py", "app/delivery_product_text.py", "app/subscription_devices.py",
         "app/static/orion-delivery-catalog.js", "app/static/orion-delivery-editor.js",
         "app/static/orion-suite.js",
     ]),

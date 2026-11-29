@@ -6,7 +6,6 @@ import json
 import os
 import re
 import secrets
-import unicodedata
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from html import escape
@@ -28,6 +27,7 @@ from app.delivery_api import run
 from app.delivery_catalog import order_lines, run_once
 from app.delivery_product_media import image_url, product_image_response, tenant_photo
 from app.delivery_orders import OrderEstimate, OrderItems, priced_order
+from app.delivery_product_text import RESTRICTED, normalized_text
 from app.business_profile_schemas import BusinessHours, ProfileModel
 from app.http_json import json_response
 from app.management_schemas import MAX_MONEY, normalize_phone
@@ -189,16 +189,6 @@ class Tracking(ProfileModel):
 def configured_public(tenant, niche):
     values = os.getenv("ORION_DELIVERY_PUBLIC_TENANTS", "").split(",")
     return delivery_preview_enabled(tenant, niche) and str(tenant) in {value.strip() for value in values}
-
-
-RESTRICTED = re.compile(
-    r"\b(?:gas|glp|botij(?:ao|oes)|bujao|propano|butano|p[ -]?(?:13|20|45)|cigarros?|tabaco|"
-    r"cervejas?|vinhos?|destilados?|whisky|vodka|cachaca|medicamentos?)\b"
-)
-
-
-def normalized_text(value):
-    return "".join(c for c in unicodedata.normalize("NFKD", value or "") if not unicodedata.combining(c)).casefold()
 
 
 def eligible(offering, item, *source_fields):

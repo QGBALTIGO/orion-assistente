@@ -71,6 +71,22 @@ jobs:
             tests/integration/test_subscription_devices_postgres.py::test_delivery_whatsapp_connection_checkout_with_same_device_and_explicit_confirmation \
             tests/integration/test_delivery_orders_postgres.py::test_pos_accepts_household_lpg_and_water_as_a_single_counter_order \
             tests/integration/test_delivery_storefront_postgres.py::test_owner_publication_filters_draft_and_restricted_products
+      - name: Iniciar a API empacotada e conferir a saúde por HTTP
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --network host -e PORT=18784 -e APP_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL \
+            -e SUPPORT_API_TOKEN -e PANEL_EMAIL_ENABLED -e PANEL_EMAIL_LIVE_SEND "$IMAGE" python -m scripts.start_api)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          for attempt in $(seq 1 35); do
+            if body=$(curl -fsS --max-time 2 http://127.0.0.1:18784/health 2>/dev/null); then
+              python -c 'import json,sys; assert json.loads(sys.argv[1])["status"] == "ok"' "$body"
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true || break
+            sleep 1
+          done
+          docker logs --tail 40 "$cid"
+          exit 1
       - name: Regressoes do painel e WhatsApp
         run: |
           set -euo pipefail

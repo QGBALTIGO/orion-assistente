@@ -3,7 +3,7 @@ import re
 
 from sqlalchemy import text
 
-from app.delivery_storefront import RESTRICTED, normalized_text
+from app.delivery_product_text import RESTRICTED, normalized_text
 
 
 # A saved public listing can supply a customer-facing name. Its absence must
