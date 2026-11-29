@@ -1008,6 +1008,17 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
                 return choice_prompt(groups[0], indexed, now), state
             return "Não encontrei essa variação. " + list_products(items, now), {}
         if not plan.items:
+            # A second tap can arrive as a distinct provider message after checkout.
+            # The durable original receipt remains eligible for delivery independently.
+            if (state.get("last_order") and not any(state.get(key) for key in
+                    ("stage", "items", "choices", "quantity_for", "partial_items", "order_case", "split_order"))
+                    and value in {"confirmo", "confirmar", "pode confirmar", "confirmo o pedido"}
+                    and "?" not in body):
+                code = state["last_order"]
+                if state.get("last_confirmation_acknowledged") == code:
+                    return None, state
+                return (f"Seu pedido *{code}* já está registrado. Para consultar o andamento, escreva *meu pedido*.",
+                        {**state, "last_confirmation_acknowledged": code})
             if re.search(r"\b(?:de sempre|da outra vez|que nem (?:da outra vez|ontem)|igual (?:ao|o) (?:ultimo|de ontem))\b", value):
                 return "Qual produto e quantidade você quer repetir desta vez? Depois confirmamos o destino.", state
             return "Me diz qual produto ou tamanho você procura. Se preferir ver as opções, escreva *catálogo*.", state

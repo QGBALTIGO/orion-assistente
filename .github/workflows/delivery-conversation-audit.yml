@@ -41,6 +41,7 @@ jobs:
           ORION_DELIVERY_LOAD_REPORT: artifacts/dialogue/load.json
           ORION_DELIVERY_RECOVERY_REPORT: artifacts/dialogue/recovery.json
           ORION_DELIVERY_OUTAGE_REPORT: artifacts/dialogue/real-outages.json
+          ORION_DELIVERY_REPLAY_EVIDENCE_DIR: artifacts/dialogue/reenvios
           ORION_DELIVERY_CASH_EVIDENCE_DIR: artifacts/dialogue/troco
           ORION_DELIVERY_ADDRESS_EVIDENCE_DIR: artifacts/dialogue/enderecos
         run: |

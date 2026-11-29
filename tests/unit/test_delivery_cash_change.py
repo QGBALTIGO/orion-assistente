@@ -42,6 +42,9 @@ def test_ambiguous_tender_requires_another_answer(reply):
     ("não preciso de troco pra 100", (False, None)), ("troco para cem?", (False, None)),
     ("troco de cem ou troco de duzentos", (False, None)), ("talvez vá sem troco", (False, None)),
     ("não vou dar cem, vou pagar com cartão", (False, None)),
+    ("Não é Pix, é dinheiro com troco para cinquenta", (True, 5000)),
+    ("não é dinheiro com troco para cem", (False, None)),
+    ("em vez de cartão, dinheiro sem troco", (True, None)),
 ])
 def test_tender_outside_the_change_stage_needs_explicit_context(reply, expected):
     assert wa.cash_change_from_message(reply) == expected

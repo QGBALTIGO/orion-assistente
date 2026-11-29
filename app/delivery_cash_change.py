@@ -22,6 +22,10 @@ _AMOUNT = re.compile(r"(?:r\$\s*)?([0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{2}|[0-9]{1,7}
                      + "|".join(_DENOMINATIONS) + r")(?:\s*(?:reais?|contos?|pila[s]?))?")
 # Only a complete affirmative payment clause may be extracted from a longer order.
 _CLAUSE = re.compile(r"\b(?:(?:(?:vou pagar|pago) (?:em|no|com) )?dinheiro|(?:com |preciso de |o )?troco|sem troco)\b")
+_REPLACES_OTHER_METHOD = re.compile(
+    r"(?:nao (?:e|eh|quero|vai ser)|em vez de|ao inves de) (?:no |em |no cartao de )?"
+    r"(?:pix|cartao(?: de (?:debito|credito))?|debito|credito)[, ]+(?:(?:e|eh|agora e|prefiro|quero) )?"
+)
 _HESITATION = re.compile(r"\b(?:nao|nem|n|ou|sem|talvez|se|acho|duvida|troco|dinheiro)\b")
 
 
@@ -69,7 +73,10 @@ def cash_change_from_message(body: str) -> tuple[bool, int | None]:
         if _NO_CHANGE.fullmatch(value) and re.search(r"\b(?:troco|valor)\b", value):
             return True, change(value)
         start = _CLAUSE.search(value)
-        if start is None or _HESITATION.search(value[:start.start()]):
+        if start is None:
+            return False, None
+        prefix = value[:start.start()]
+        if _HESITATION.search(prefix) and not (_CASH.match(value[start.start():]) and _REPLACES_OTHER_METHOD.fullmatch(prefix)):
             return False, None
         return True, change(value[start.start():])
     except ValueError:

@@ -15,7 +15,6 @@ from test_subscription_devices_postgres import event, finish, permit
 
 from app import delivery_api, delivery_logistics, delivery_storefront
 from app.database import tenant_transaction
-from app.plan_routing import include_plan_router
 from app.tenant_access import TenantAccess
 
 __all__ = ["delivery_device", "device_case", "disposable_environment", "new_owner_http", "onboarding_db"]
@@ -82,7 +81,7 @@ async def test_separate_orders_keep_both_receipts_across_interleaved_whatsapp_ev
         assert await db.scalar(text("SELECT reserved_quantity FROM commercial_inventory WHERE tenant_id=:t AND variant_id=:v"),
                                {"t": case.tenant, "v": case.water}) == 2
     # Independently read via the authenticated dashboard API instead of trusting the bot or the SQL assertions.
-    include_plan_router(case.app, delivery_api.router)
+    case.app.include_router(delivery_api.router)  # Same tenant-scoped router and dependencies as app.main.
     root = f"/api/v1/tenants/{case.tenant}/delivery/orders"
     listing = await case.client.get(root, params={"channel": "whatsapp", "mode": "delivery"})
     assert listing.status_code == 200, listing.text
