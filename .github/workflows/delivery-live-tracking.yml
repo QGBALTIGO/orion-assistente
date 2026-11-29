@@ -77,6 +77,7 @@ jobs:
           python -m playwright install --with-deps chromium webkit
           python -m pytest -q -ra tests/e2e/test_driver_dashboard_parity.py tests/e2e/test_delivery_fleet.py
           python tests/e2e/driver_route_portal_browser.py
+          ORION_DELIVERY_BROWSER_TEST=1 python -m pytest -q -ra tests/integration/test_delivery_storefront_postgres.py -k test_public_store_at_required_widths_and_checkout_in_browser
       - name: Publicar somente imagem aprovada
         run: |
           set -euo pipefail

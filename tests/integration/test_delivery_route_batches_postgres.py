@@ -1,5 +1,6 @@
 """Pilot route reservations and loading use real PostgreSQL, never live customers."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -41,6 +42,25 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
             grant=await admin.put(base+"/logistics/couriers/"+courier.json()["id"]+"/portal",json={"email":claims["email"],"expected_revision":0})
             assert grant.status_code==200,grant.text
             assert (await driver.put(root+"/shift",json={"state":"available"})).status_code==200
+        # Both couriers publish simultaneously without cross-account key reuse.
+        k1,k2=await asyncio.gather(d1.post(root+"/location"),d2.post(root+"/location"))
+        assert k1.status_code==k2.status_code==200
+        stamp=datetime.now(timezone.utc)
+        gps1={"sharing_key":k1.json()["sharing_key"],"latitude":-20.45,"longitude":-54.60,"observed_at":stamp.isoformat()}
+        gps2={**gps1,"sharing_key":k2.json()["sharing_key"],"latitude":-20.46}
+        g1,g2=await asyncio.gather(d1.put(root+"/location",json=gps1),d2.put(root+"/location",json=gps2))
+        assert g1.status_code==g2.status_code==200,(g1.text,g2.text)
+        assert (await d2.put(root+"/location",json=gps1)).status_code==409
+        assert (await d1.put(root+"/location",json={**gps1,"observed_at":(stamp-timedelta(minutes=1)).isoformat()})).status_code==422
+        ops=(await admin.get(base+"/logistics/positions")).json()
+        assert ops["summary"]["fresh_positions"]==2
+        assert {row["latitude"] for row in ops["items"]}=={-20.45,-20.46}
+        assert (await d1.put(root+"/shift",json={"state":"unavailable"})).status_code==200
+        assert (await d1.put(root+"/location",json=gps1)).status_code==409
+        ops=(await admin.get(base+"/logistics/positions")).json()
+        assert ops["summary"]["fresh_positions"]==1
+        assert {row["latitude"] for row in ops["items"]}=={None,-20.46}
+        assert (await d1.put(root+"/shift",json={"state":"available"})).status_code==200
         variant=(await admin.post(base+"/catalog",json=new_product())).json()["variant_id"]
         customer=(await admin.post(base+"/order-customers",json={"name":"Cliente sintético","idempotency_key":uuid4().hex})).json()["id"]
         created=[]
