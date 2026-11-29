@@ -1,0 +1,33 @@
+name: Orion - Delivery diagnostico real
+on:
+  push:
+    branches: [codex/delivery-live-qr-diagnostic-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:0e80376deffeb5a495369f93f56527c9068bea1c34f53a9ae0ede7d22c55e68e
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-live-diag-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preparar diagnostico somente leitura
+        run: python scripts/package_delivery_live_diagnostic.py
+      - name: Publicar imagem de diagnostico
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest"

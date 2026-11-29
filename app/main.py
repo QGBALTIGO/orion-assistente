@@ -93,6 +93,12 @@ async def startup_provider_probe():
 
 
 @app.on_event("startup")
+async def startup_delivery_live_diagnostic():
+    from app.delivery_live_diagnostic import snapshot
+    await snapshot()
+
+
+@app.on_event("startup")
 async def startup_baltigo_read_only_diagnostic():
     """One-time private incident snapshot. No message bodies, people, phones or keys."""
     import json
