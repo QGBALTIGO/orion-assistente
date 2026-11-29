@@ -75,8 +75,8 @@ async def position(tenant_id: UUID,payload: driver.Position,claims: dict=Depends
 
 
 @router.delete(prefix+"/location")
-async def stop_position(tenant_id: UUID,claims: dict=Depends(panel_actor)):
-    return await run(tenant_id,claims,driver.clear_position)
+async def stop_position(tenant_id: UUID,payload: driver.StopPosition | None=None,claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.clear_position,payload)
 
 
 @router.post(prefix+"/orders/{order_id}/actions")
