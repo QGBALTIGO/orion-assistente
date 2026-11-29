@@ -1,0 +1,237 @@
+"""Delivery media through the authenticated broker, real PostgreSQL, Redis, and actual file decoding.
+
+The paid provider is substituted at its HTTP boundary. Nothing is sent to a real number.
+"""
+
+import io
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from reportlab.pdfgen.canvas import Canvas
+from sqlalchemy import text
+from test_delivery_catalog_postgres import complete_delivery_setup, new_product
+from test_subscription_devices_postgres import (
+    action,
+    create,
+    device_case,  # noqa: F401 - pytest fixture
+    disposable_environment,  # noqa: F401 - fixture checks loopback/migration roles
+    event,
+    finish,
+    new_owner_http,  # noqa: F401 - dependent fixture
+    onboarding_db,  # noqa: F401 - dependent fixture
+    permit,
+    scope,
+)
+
+from app import (
+    delivery_catalog as catalog,
+)
+from app import (
+    delivery_storefront as storefront,
+)
+from app import (
+    subscription_device_audio,
+)
+from app.database import tenant_transaction
+from app.tenant_access import TenantAccess
+
+pytestmark = pytest.mark.integration
+PHONE = "5567999999901"
+
+
+@pytest.mark.asyncio
+async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_state(
+    device_case,  # noqa: F811 - imported pytest fixture
+    monkeypatch,
+):
+    case = device_case
+    async with case.ctx.migration.begin() as db:
+        await db.execute(
+            text("""UPDATE business_onboarding SET configuration=configuration ||
+            '{"niche":"delivery_distribuicao","delivery_offering":"gas_agua","activity":"products","modality":"online"}'::jsonb WHERE tenant_id=:t"""),
+            {"t": case.tenant},
+        )
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS", str(case.tenant))
+    monkeypatch.setenv("PUBLIC_SITE_SIGNING_KEY", uuid4().hex + uuid4().hex)
+    await complete_delivery_setup(case.ctx, case.tenant)
+    await create(case)
+    await action(case, "connect")
+    access = TenantAccess("owner", case.ctx.actor.account_id)
+    async with case.ctx.runtime() as db, tenant_transaction(db, case.tenant):
+        await catalog.create_item(
+            db,
+            case.tenant,
+            access,
+            catalog.ProductCreate.model_validate(new_product("Água mineral 20 L")),
+        )
+        await storefront.save_store(
+            db,
+            case.tenant,
+            access,
+            storefront.Storefront(
+                revision=0,
+                slug="media-" + uuid4().hex[:12],
+                title="Distribuidora de QA",
+                enabled=False,
+                allow_pickup=True,
+                pickup_details="Depósito",
+                payment_methods=["cash", "pix"],
+                items=[],
+            ),
+        )
+
+    async def setting(audio):
+        path = case.prefix + "/delivery-assistant"
+        current = (await case.client.get(path)).json()
+        saved = await case.client.put(
+            path,
+            json={
+                "enabled": True,
+                "audio_enabled": audio,
+                "expected_revision": current["revision"],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        case.device["revision"] = saved.json()["revision"]
+        assert saved.json()["audio_enabled"] is audio
+
+    async def upload(path, body, mime, additional=None):
+        identity = scope(case)
+        h = {
+            **case.bridge.headers(case.row, live=True),
+            "x-orion-device-id": identity["device_id"],
+            "x-orion-device-generation": identity["generation"],
+            "x-orion-device-revision": str(identity["settings_revision"]),
+            "x-orion-phone": PHONE,
+            "content-type": mime,
+            **(additional or {}),
+        }
+        return await case.private.post(
+            f"/internal/qr/channels/{case.row['id']}/device/{path}",
+            headers=h,
+            content=body,
+        )
+
+    async def sent(result):
+        item = result["effects"][0]
+        assert item["type"] == "send_text"
+        allowed = await permit(case, item)
+        assert allowed["authorized"] and allowed["payload"]["phone"] == PHONE
+        await finish(case, item, "accepted", provider_id="synth-out-" + str(uuid4()))
+        return allowed["payload"]["text"]
+
+    await setting(False)
+    fixture = (
+        Path(__file__).resolve().parents[1] / "fixtures/audio/delivery/correcao.ogg"
+    )
+    source = fixture.read_bytes()
+    voice = {
+        "kind": "audio",
+        "audio": {"media_type": "audio/ogg", "seconds": 4, "size": len(source)},
+        "delivery_media": {"type": "audio"},
+    }
+    unavailable = await event(case, message_id="voice-off", **voice)
+    assert "transcrever" in await sent(unavailable)
+    out = io.BytesIO()
+    doc = Canvas(out, invariant=1)
+    doc.drawString(10, 750, "Comprovante de pagamento Pix")
+    doc.showPage()
+    doc.save()
+    response = await upload("delivery-attachment", out.getvalue(), "application/pdf")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "readable", "subject": "receipt"}
+    reply = await event(
+        case,
+        message_id="pdf",
+        delivery_media={"type": "document", "caption": "confirmo", **response.json()},
+    )
+    assert "confer" in (await sent(reply)).casefold()
+    assert (
+        await upload(
+            "delivery-attachment",
+            out.getvalue(),
+            "application/pdf",
+            {"x-orion-device-generation": str(uuid4())},
+        )
+    ).status_code in {401, 403, 409}
+    pin = await event(
+        case,
+        message_id="pin",
+        delivery_media={"type": "location", "latitude": 0, "longitude": 0},
+    )
+    assert "ponto fixo" in await sent(pin)
+    moving = await event(
+        case, message_id="moving", delivery_media={"type": "live_location"}
+    )
+    assert "movimento" in await sent(moving)
+    assert (
+        await event(
+            case, message_id="moving-next", delivery_media={"type": "live_location"}
+        )
+    )["effects"] == []
+    await setting(True)
+    transcript = "Quero dois botijões. Na verdade um só."
+    seen = []
+
+    async def provider(audio, duration, limit):
+        assert audio.startswith(b"OggS") and 1 < duration < 10 and limit == 300
+        seen.append(duration)
+        return transcript
+
+    monkeypatch.setattr(subscription_device_audio, "_provider_transcribe", provider)
+    incoming = await event(case, message_id="voice-1", **voice)
+    op = incoming["effects"][0]
+    assert op["type"] == "transcribe"
+    allowed = await permit(case, op)
+    assert allowed["authorized"] and allowed["payload"]["max_seconds"] == 300
+    response = await upload(
+        "audio", source, "audio/ogg", {"x-orion-device-effect": op["operation_id"]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "processado" and len(seen) == 1
+    assert transcript in (await sent(response.json()))
+    idem = await event(case, message_id="voice-1", **voice)
+    assert idem["duplicate"] is True
+    assert len(seen) == 1
+    broken = await event(case, message_id="voice-broken", **voice)
+    bad = broken["effects"][0]
+    await permit(case, bad)
+    problem = await upload(
+        "audio",
+        b"OggSbroken",
+        "audio/ogg",
+        {"x-orion-device-effect": bad["operation_id"]},
+    )
+    assert problem.status_code in {415, 422}
+    persisted = await finish(case, bad, "not_sent", error_code="DEVICE_AUDIO_FAILED")
+    assert "transcrever" in await sent(persisted)
+    async with case.ctx.migration.connect() as db:
+        assert (
+            await db.scalar(
+                text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"),
+                {"t": case.tenant},
+            )
+            == 0
+        )
+        assert (
+            await db.scalar(
+                text(
+                    "SELECT sum(attempts) FROM subscription_device_audio_usage WHERE tenant_id=:t"
+                ),
+                {"t": case.tenant},
+            )
+            == 1
+        )
+        records = (
+            await db.scalars(
+                text(
+                    "SELECT payload::text FROM subscription_device_events WHERE tenant_id=:t"
+                ),
+                {"t": case.tenant},
+            )
+        ).all()
+        assert all(
+            transcript not in row and "Comprovante de pagamento" not in row
+            for row in records
+        )

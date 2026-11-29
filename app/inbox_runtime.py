@@ -25,15 +25,15 @@ def fingerprint(phone, body):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-async def record_inbound(db, tenant, channel, phone, external, body="", kind="text", provider_at=None,envelope=None):
+async def record_inbound(db, tenant, channel, phone, external, body="", kind="text", provider_at=None,envelope=None, *, detect_handoff=True):
     row = await control.lock_control(db, tenant, channel, "+"+phone.removeprefix("+"))
     from app.qr_behaviors import control_intent
     from app.communication_events import control_text
     control_body=control_text(envelope) or body
-    human_requested=control_intent(control_body)=='human'
+    human_requested=detect_handoff and control_intent(control_body)=='human'
     # Record the customer's transfer before an assistant or worker can skip a
     # busy conversation. An existing attempt keeps its slot and its receipt.
-    next_mode='human' if human_requested or row['mode'] in {'waiting','closed'} else row['mode']
+    next_mode='human' if human_requested or detect_handoff and row['mode'] in {'waiting','closed'} else row['mode']
     changes_generation=row['mode']=='ai' or next_mode!=row['mode']
     persisted=(await db.execute(text("""INSERT INTO inbox_messages(tenant_id,control_id,direction,source,kind,body,
       external_id,control_revision,status,provider_at,envelope) VALUES(:t,:c,'in','customer',:kind,:body,:external,:rev,'received',:at,CAST(:envelope AS jsonb))

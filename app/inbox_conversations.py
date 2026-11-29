@@ -139,7 +139,9 @@ async def messages(tenant_id: UUID, channel_id: UUID, phone: str=Query(pattern=r
                               {"t":tenant_id,"c":channel_id,"phone":phone})).mappings().one_or_none()
         if not row:
             raise HTTPException(404,"Conversa não encontrada")
-        items=(await db.execute(text("""SELECT id,direction,source,kind,body,status,created_at,actor_account_id,external_id
+        items=(await db.execute(text("""SELECT id,direction,source,kind,body,status,created_at,actor_account_id,external_id,
+          CASE WHEN direction='in' AND source='customer' AND envelope ? 'delivery_device_id'
+            THEN envelope->>'delivery_handoff' END AS delivery_handoff
           FROM inbox_messages WHERE tenant_id=:t AND control_id=:c AND (CAST(:before AS uuid) IS NULL OR (created_at,id)<
             (SELECT created_at,id FROM inbox_messages WHERE tenant_id=:t AND control_id=:c AND id=:before))
           ORDER BY created_at DESC,id DESC LIMIT 101"""), {"t":tenant_id,"c":row["id"],"before":before})).mappings().all()

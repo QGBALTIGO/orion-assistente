@@ -182,6 +182,7 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
           return broker.deviceEffectFinish(c.id,c.key,{owner,fence:c.fence},payload);
         },
         deviceEffectsPending:payload=>deviceRequest('deviceEffectsPending',payload),
+        deviceInspectAttachment:payload=>deviceRequest('deviceInspectAttachment',payload),
         deviceTranscribe:payload=>deviceRequest('deviceTranscribe',payload),
         deviceChatbotAsset:payload=>deviceRequest('deviceChatbotAsset',payload),
         deviceCampaignAsset:payload=>deviceRequest('deviceCampaignAsset',payload),

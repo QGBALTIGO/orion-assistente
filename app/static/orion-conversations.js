@@ -179,7 +179,8 @@
         last=day;
         const from=m.source==='customer'?'Cliente':m.source==='manual'?'Atendente':m.source==='assistant'?'Orion IA':'Automação';
         const body=m.body||(m.kind==='audio'?'Áudio recebido · reprodução indisponível':'Mensagem sem texto');
-        return heading+'<li class="os-central-message" data-direction="'+esc(m.direction)+'"><div class="os-central-message-meta"><span>'+esc(from)+'</span><time>'+esc(clock(m.created_at))+'</time></div><p>'+esc(body)+'</p><small class="os-central-receipt">'+esc(receipts[m.status]||m.status||'')+'</small></li>';
+        const handoff=m.delivery_handoff?'<details><summary>Motivo e contexto do atendimento</summary><p class="os-inbox-text">'+esc(m.delivery_handoff)+'</p></details>':'';
+        return heading+'<li class="os-central-message" data-direction="'+esc(m.direction)+'"><div class="os-central-message-meta"><span>'+esc(from)+'</span><time>'+esc(clock(m.created_at))+'</time></div><p>'+esc(body)+'</p>'+handoff+'<small class="os-central-receipt">'+esc(receipts[m.status]||m.status||'')+'</small></li>';
       }).join('');
     }
     function preservedHTML(){

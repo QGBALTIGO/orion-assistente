@@ -1,0 +1,56 @@
+name: Homologação do atendimento Delivery
+on:
+  push:
+    branches: [codex/delivery-atendimento-contextual-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: delivery-dialogue-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  conversation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Preparar ferramentas da base descartável e mídias
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-16 redis-server tesseract-ocr tesseract-ocr-por ffmpeg
+          python -m pip install -c requirements.lock -e '.[test]'
+          npm ci --prefix qr-bridge --no-audit --no-fund
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+      - name: Verificar módulos, ponte e painel
+        run: |
+          python -m compileall -q app scripts
+          node --check app/static/orion-suite.js
+          node --test qr-bridge/test/*.test.mjs
+          node --test ui-tests/subscription-devices.test.mjs ui-tests/delivery-catalog.test.mjs
+      - name: Executar simulador, casos de negócio, broker assinado e regressões
+        env:
+          PG_BINDIR: /usr/lib/postgresql/16/bin
+        run: |
+          mkdir -p artifacts/dialogue
+          scripts/run_delivery_lab.sh bash -eu -o pipefail -c '
+            python -m pytest -q -ra tests/unit/test_delivery*.py tests/integration/test_delivery*.py --junitxml=artifacts/dialogue/pytest.xml
+            python -m scripts.simulate_delivery_conversations --output-dir artifacts/dialogue
+          '
+      - name: Compilar as imagens da API e da ponte
+        run: |
+          docker build -t orion-dialogue:qa .
+          docker build -t orion-dialogue-bridge:qa qr-bridge
+      - name: Guardar evidências sintéticas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-delivery-dialogue-${{ github.sha }}
+          path: artifacts/dialogue

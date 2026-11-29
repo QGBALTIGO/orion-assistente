@@ -552,13 +552,22 @@ def signing_key():
     return hmac.digest(secret.encode(), b"orion-delivery-store-quote:v1", "sha256")
 
 
-def quote_signature(tenant, shop, payload, estimate, policy_revision, expires):
+def quote_signature(tenant, shop, payload, estimate, policy_revision, expires, *, source="storefront"):
     draft = CheckoutDraft.model_validate(payload.model_dump(include=set(CheckoutDraft.model_fields))).model_dump(mode="json")
     if draft["change_for_cents"] is None:
         del draft["change_for_cents"]
     if not draft["accept_exchange"]:
         del draft["accept_exchange"]
-    facts = [str(tenant), shop["slug"], shop["revision"], draft, estimate["estimate_version"], policy_revision, expires]
+    terms = estimate["estimate_version"]
+    if source == "whatsapp":
+        # Another customer's reservation changes an inventory revision without
+        # changing the offered terms. Stock is reread under lock in save_checkout.
+        keys = ("product_id", "variant_id", "product_revision", "variant_revision",
+                "product_name", "quantity", "unit_price_cents", "total_cents")
+        terms = ["whatsapp-v2", [[line[key] for key in keys] for line in estimate["items"]],
+                 estimate["delivery_fee_cents"], estimate["total_cents"], estimate["eta_minutes"],
+                 estimate["exchange_containers"]]
+    facts = [str(tenant), shop["slug"], shop["revision"], draft, terms, policy_revision, expires]
     return hmac.new(signing_key(), json.dumps(facts, sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
 
@@ -606,6 +615,9 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
     for item in estimate["items"]:
         public_item = visible[UUID(item["variant_id"])]
         item["product_name"] = public_item["label"]
+    if source == "whatsapp":
+        estimate["exchange_containers"] = [str(line["exchange_container_id"]) if line["exchange_container_id"]
+                                          else None for line in lines]
     return estimate, lines, logistics
 
 
@@ -648,8 +660,14 @@ async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
         if not int(now.timestamp()) < expires <= int(now.timestamp()) + 600:
             commerce.conflict("O resumo expirou. Confira novamente o seu pedido.")
         estimate, lines, logistics = await prepare_checkout(db, tenant, shop, payload, lock=True, source=source)
-        expected = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires)
-        if not hmac.compare_digest(expected, signature):
+        expected = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires, source=source)
+        matches = hmac.compare_digest(expected, signature)
+        if not matches and source == "whatsapp":
+            # Existing ten-minute summaries from the previous release used the
+            # inventory-sensitive fingerprint. Revalidate them on their own terms.
+            legacy = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires)
+            matches = hmac.compare_digest(legacy, signature)
+        if not matches:
             commerce.conflict("O carrinho, o estoque ou os dados da entrega mudaram. Confira novamente o resumo.")
         # The authenticated WhatsApp flow has a verified, normalized phone.
         # Link the CRM identity at confirmation, in this same transaction.

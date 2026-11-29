@@ -31,7 +31,7 @@ from app.subscription_device_schemas import (CreateDevice, DeviceAction, DeviceE
     ControlRequest, ControlFinish)
 from app.subscription_device_rules import business_state, effects_for_event, transcription_parts
 from app.workspace_policy import AFFILIATE_WORKSPACE, SUBSCRIPTION_WORKSPACE
-from app import delivery_whatsapp
+from app import delivery_whatsapp, delivery_inbound_media
 
 
 BASE = "/api/v1/tenants/{tenant_id}/subscription-whatsapp/devices"
@@ -419,7 +419,9 @@ async def delivery_assistant_state(db, tenant_id):
         WHERE tenant_id=:t AND removed_at IS NULL FOR UPDATE"""),{"t":tenant_id})).mappings().one_or_none()
     count = await delivery_whatsapp.catalogue_ready(tenant_id)
     return row, {"device_id": str(row["id"]) if row else None, "revision":row["revision"] if row else None,
-                 "enabled":bool(row and delivery_whatsapp.enabled(row)), "eligible_products":count}
+                 "enabled":bool(row and delivery_whatsapp.enabled(row)), "eligible_products":count,
+                 "audio_enabled":bool(row and row["settings"].get("delivery_audio_enabled") is True),
+                 "audio_available":audio_capable()}
 
 
 @router.get(BASE + "/delivery-assistant")
@@ -448,18 +450,22 @@ async def set_delivery_assistant(tenant_id: UUID, payload: delivery_whatsapp.Set
             {"t":tenant_id,"d":row["id"]})
         if pending:
             raise fail("DEVICE_CONFLICT")
-        if delivery_whatsapp.enabled(row)==payload.enabled:
+        audio_flag=result["audio_enabled"] if payload.audio_enabled is None else payload.audio_enabled
+        if payload.audio_enabled is True and not result["audio_available"]:
+            raise fail("DEVICE_CAPABILITY_UNAVAILABLE")
+        if delivery_whatsapp.enabled(row)==payload.enabled and audio_flag==result["audio_enabled"]:
             return result
         revision=await db.scalar(text("""UPDATE subscription_devices SET
-            settings=jsonb_set(settings,'{delivery_assistant_enabled}',to_jsonb(CAST(:enabled AS boolean))),
+            settings=jsonb_set(jsonb_set(settings,'{delivery_assistant_enabled}',to_jsonb(CAST(:enabled AS boolean))),
+                '{delivery_audio_enabled}',to_jsonb(CAST(:audio AS boolean))),
             revision=revision+1,updated_at=clock_timestamp()
             WHERE tenant_id=:t AND id=:d RETURNING revision"""),
-            {"t":tenant_id,"d":row["id"],"enabled":payload.enabled})
+            {"t":tenant_id,"d":row["id"],"enabled":payload.enabled,"audio":audio_flag})
         await db.execute(text("""UPDATE subscription_device_effects SET status='not_sent',
             finished_at=clock_timestamp(),error_code='delivery_assistant_changed'
             WHERE tenant_id=:t AND device_id=:d AND purpose=:purpose AND status='pending'"""),
             {"t":tenant_id,"d":row["id"],"purpose":delivery_whatsapp.PURPOSE})
-        return {**result,"revision":revision,"enabled":payload.enabled}
+        return {**result,"revision":revision,"enabled":payload.enabled,"audio_enabled":audio_flag}
 
 
 @router.get(BASE + "/{device_id}")
@@ -895,14 +901,17 @@ async def device_lease_snapshot(db, transport):
     # A tenant changing niche must not bring previously saved automation,
     # proxy credentials, or webhooks into the Delivery connection.
     settings = DeviceSettings(name=row["name"]).model_dump(mode="json") if delivery else {
-        key:value for key,value in row["settings"].items() if key!="delivery_assistant_enabled"}
+        key:value for key,value in row["settings"].items() if key not in {"delivery_assistant_enabled","delivery_audio_enabled"}}
+    asr=audio_capable() and (not delivery or delivery_inbound_media.audio_enabled(row))
+    if delivery:
+        settings["transcription"].update(enabled=asr,max_minutes=delivery_inbound_media.MAX_AUDIO_SECONDS//60)
     return jsonable_encoder({"id": row["id"], "generation": row["generation"], "settings_revision": row["revision"],
         "settings": settings, "proxy_secret": None if delivery else secret, "restart_required": row["restart_required"],
         "chatbot": None if db.info.get("orion_device_profile") in CONNECTION_ONLY_PROFILES else await chatbot.snapshot(db, row["tenant_id"]),
-        "capabilities": {"transcription_available": not delivery and audio_capable(), "transcription_max_bytes": 25000000,
+        "capabilities": {"transcription_available": asr, "transcription_max_bytes": 25000000,
             **({"delivery_connection_only": True} if delivery else {}),
-            **({"delivery_reply_buttons": 1} if delivery and delivery_whatsapp.enabled(row) else {}),
-            "transcription_max_seconds": 1800, "transcription_max_text_chars": 120000,
+            **({"delivery_reply_buttons": 1,"delivery_inbound_media": 1} if delivery and delivery_whatsapp.enabled(row) else {}),
+            "transcription_max_seconds": delivery_inbound_media.MAX_AUDIO_SECONDS if delivery else 1800, "transcription_max_text_chars": 120000,
             "proxy": True, "webhook": True}})
 
 
@@ -927,7 +936,8 @@ async def _private_transaction(request, *, live=True, device_id=None, allow_remo
             # canonical checkout. KEY SHARE FK locks must remain compatible.
             tenant_lock = " FOR NO KEY UPDATE" if db.info["orion_device_profile"] == DELIVERY_CONNECTION_PROFILE else " FOR UPDATE"
             await db.execute(text("SELECT id FROM tenants WHERE id=:t"+tenant_lock), {"t": tenant})
-            transport = await channels._channel(db, channel_id, request.headers.get("x-orion-channel-key"), receipt_only=not live)
+            transport = await channels._channel(db, channel_id, request.headers.get("x-orion-channel-key"), receipt_only=not live,
+                                               allow_reference=db.info["orion_device_profile"] == DELIVERY_CONNECTION_PROFILE)
             if live:
                 channels._current(transport, owner, fence)
             await channels._require_canonical(db, tenant, channel_id)
@@ -1063,7 +1073,9 @@ async def device_event(channel_id: UUID, payload: DeviceEvent, request: Request)
             elif db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE:
                 return await delivery_whatsapp.record_event(db,row,payload)
             return {"effects": [], "duplicate": False}
-        data = payload.model_dump(mode="json")
+        if payload.delivery_media is not None:
+            raise fail("WORKSPACE_FEATURE_UNAVAILABLE",403)
+        data = payload.model_dump(mode="json",exclude={"delivery_media"})
         event_id = (await db.execute(text("""INSERT INTO subscription_device_events
             (tenant_id,device_id,generation,provider_event_id,kind,occurred_at,payload)
             VALUES(:t,:d,:g,:provider,:kind,:at,CAST(:payload AS jsonb))
@@ -1229,6 +1241,9 @@ def _current_effect(row, effect):
 
 async def _policy_still_allows(db, row, effect):
     if effect["purpose"] == delivery_whatsapp.PURPOSE:
+        if effect["type"]=="transcribe":
+            return (db.info.get("orion_device_profile")==DELIVERY_CONNECTION_PROFILE
+                    and await delivery_inbound_media.audio_authorized(db,row,effect))
         return (db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE
                 and await delivery_whatsapp.permits(db,row,effect))
     if effect["type"] == "chatbot_action":
@@ -1278,7 +1293,7 @@ async def authorize_effect(channel_id: UUID, payload: EffectRequest, request: Re
         effect = await _effect(db, row, payload.operation_id)
         if (profile == DELIVERY_CONNECTION_PROFILE) != (effect["purpose"] == delivery_whatsapp.PURPOSE):
             raise fail("WORKSPACE_FEATURE_UNAVAILABLE", 403)
-        if profile == DELIVERY_CONNECTION_PROFILE and effect["type"] != "send_text":
+        if profile == DELIVERY_CONNECTION_PROFILE and effect["type"] not in {"send_text","transcribe"}:
             raise fail("WORKSPACE_FEATURE_UNAVAILABLE", 403)
         if effect["type"] == "bulk_action":
             from app.subscription_bulk_runtime import authorize_bulk_effect
@@ -1325,10 +1340,15 @@ async def authorize_effect(channel_id: UUID, payload: EffectRequest, request: Re
                 {"t": row["tenant_id"], "phone": effect["payload"].get("phone")})).scalar_one()
             if revoked:
                 return denied
+            if effect["purpose"] == delivery_whatsapp.PURPOSE and not await delivery_whatsapp.delivery_handoff.send_slot(row, effect, recheck=True):
+                return denied
             return jsonable_encoder({"authorized": True, "operation_id": effect["id"], "type": effect["type"],
                 "device_id": row["id"], "generation": row["generation"], "settings_revision": row["revision"],
-                "payload": effect["payload"],
+                "payload": (delivery_whatsapp.authorized_payload(row, effect) if effect["purpose"] == delivery_whatsapp.PURPOSE else effect["payload"]),
                 **({"purpose": delivery_whatsapp.PURPOSE} if effect["purpose"] == delivery_whatsapp.PURPOSE else {})})
+        if effect["purpose"] == delivery_whatsapp.PURPOSE and effect["type"] == "send_text":
+            if not await delivery_whatsapp.delivery_handoff.send_slot(row, effect, recheck=False):
+                return denied
         if not await _reserve_cooldown(db, row, effect):
             await db.execute(text("UPDATE subscription_device_effects SET status='not_sent',finished_at=clock_timestamp(),error_code='notice_cooldown' WHERE id=:o"), {"o": effect["id"]})
             return denied
@@ -1337,7 +1357,7 @@ async def authorize_effect(channel_id: UUID, payload: EffectRequest, request: Re
             {"o": effect["id"], "owner": owner, "fence": fence})
         return jsonable_encoder({"authorized": True, "operation_id": effect["id"], "type": effect["type"],
             "device_id": row["id"], "generation": row["generation"], "settings_revision": row["revision"],
-            "payload": effect["payload"],
+            "payload": (delivery_whatsapp.authorized_payload(row, effect) if effect["purpose"] == delivery_whatsapp.PURPOSE else effect["payload"]),
             **({"purpose": delivery_whatsapp.PURPOSE} if effect["purpose"] == delivery_whatsapp.PURPOSE else {})})
 
 
@@ -1383,6 +1403,10 @@ async def finish_effect(channel_id: UUID, payload: EffectFinish, request: Reques
                         updated_at=clock_timestamp() WHERE id=:d"""), {"d": row["id"]})
         if effect["purpose"] == delivery_whatsapp.PURPOSE:
             children = []
+            if effect["type"] == "send_text":
+                await delivery_whatsapp.delivery_handoff.finish_slot(row, effect, state, payload.provider_id)
+            if effect["type"]=="transcribe" and state in {"not_sent","uncertain","failed"}:
+                children=await delivery_inbound_media.audio_result(db,row,effect,None)
         elif effect["type"] == "bulk_action":
             from app.subscription_bulk_runtime import after_bulk_effect_finish
             children = await after_bulk_effect_finish(db, row, effect, state)
@@ -1399,21 +1423,24 @@ async def finish_effect(channel_id: UUID, payload: EffectFinish, request: Reques
 
 async def _audio_authorize(request, device_id, generation, revision, operation_id, seconds, *, phase):
     async with _private_transaction(request, device_id=device_id) as (db, row, _, owner, fence):
-        if db.info.get("orion_device_profile") in CONNECTION_ONLY_PROFILES:
-            raise fail("WORKSPACE_FEATURE_UNAVAILABLE", 403)
+        profile=db.info.get("orion_device_profile")
+        if profile==AFFILIATE_WORKSPACE:
+            raise fail("WORKSPACE_FEATURE_UNAVAILABLE",403)
         _same_snapshot(row, device_id, generation, revision)
         effect = await _effect(db, row, operation_id)
         if (effect["type"] != "transcribe" or effect["status"] != "running" or not _current_effect(row, effect)
                 or effect["claimed_owner"] != owner or effect["claimed_fence"] != fence
                 or not await _policy_still_allows(db, row, effect)):
             raise fail("DEVICE_CONFLICT")
+        if (profile==DELIVERY_CONNECTION_PROFILE)!=(effect["purpose"]==delivery_whatsapp.PURPOSE):
+            raise fail("WORKSPACE_FEATURE_UNAVAILABLE",403)
         if phase == "after_provider":
             if effect["audio_reserved_seconds"] <= 0:
                 raise fail("DEVICE_CONFLICT")
             return
         if phase != "before_provider" or effect["audio_reserved_seconds"] or not audio_capable():
             raise fail("DEVICE_CAPABILITY_UNAVAILABLE")
-        if not math.isfinite(seconds) or not 0 < seconds <= row["settings"]["transcription"]["max_minutes"] * 60:
+        if not math.isfinite(seconds) or not 0 < seconds <= (delivery_inbound_media.MAX_AUDIO_SECONDS if profile==DELIVERY_CONNECTION_PROFILE else row["settings"]["transcription"]["max_minutes"]*60):
             raise fail("DEVICE_CAPABILITY_UNAVAILABLE")
         # Provider minimum is ten seconds per request. This is a technical
         # reservation, never a customer invoice, credit or subscription grant.
@@ -1442,6 +1469,32 @@ async def _audio_authorize(request, device_id, generation, revision, operation_i
                          {"amount": amount, "o": operation_id})
 
 
+@router.post(INTERNAL + "/delivery-attachment")
+async def inspect_delivery_attachment(channel_id: UUID, request: Request):
+    try:
+        d=UUID(request.headers["x-orion-device-id"])
+        g=UUID(request.headers["x-orion-device-generation"])
+        rev=int(request.headers["x-orion-device-revision"])
+        phone=request.headers["x-orion-phone"]
+        if not re.fullmatch(r"[1-9][0-9]{7,14}",phone):
+            raise ValueError()
+    except (KeyError,ValueError,TypeError):
+        raise HTTPException(401,"Mídia não autorizada") from None
+    async def authorized():
+        async with _private_transaction(request,device_id=d) as (db,row,_,_,_):
+            _same_snapshot(row,d,g,rev)
+            if db.info.get("orion_device_profile")!=DELIVERY_CONNECTION_PROFILE or not delivery_whatsapp.enabled(row):
+                raise fail("WORKSPACE_FEATURE_UNAVAILABLE",403)
+            revoked=await db.scalar(text("SELECT revoked FROM subscription_campaign_permissions WHERE tenant_id=:t AND phone=:p"),
+                                    {"t":row["tenant_id"],"p":phone})
+            if revoked:
+                raise fail("WORKSPACE_FEATURE_UNAVAILABLE",403)
+    await authorized()
+    result=await delivery_inbound_media.read_attachment(request)
+    await authorized()
+    return result
+
+
 @router.post(INTERNAL + "/audio")
 async def device_audio(channel_id: UUID, request: Request):
     try:
@@ -1458,7 +1511,8 @@ async def device_audio(channel_id: UUID, request: Request):
                 or effect["claimed_owner"] != owner or effect["claimed_fence"] != fence
                 or not _current_effect(row, effect) or not await _policy_still_allows(db, row, effect)):
             raise fail("DEVICE_CONFLICT")
-        minutes = row["settings"]["transcription"]["max_minutes"]
+        minutes = (delivery_inbound_media.MAX_AUDIO_SECONDS//60 if effect["purpose"]==delivery_whatsapp.PURPOSE
+                   else row["settings"]["transcription"]["max_minutes"])
     from app.subscription_device_audio import transcribe_audio
     async def authorize(seconds, *, phase):
         await _audio_authorize(request, device_id, generation, revision, operation_id, seconds, phase=phase)
@@ -1478,6 +1532,10 @@ async def device_audio(channel_id: UUID, request: Request):
         await db.execute(text("""UPDATE subscription_device_effects SET status='accepted',finished_at=clock_timestamp(),
             audio_duration_seconds=:duration,audio_completed_at=clock_timestamp() WHERE id=:o"""),
             {"o": operation_id, "duration": duration})
+        if effect["purpose"]==delivery_whatsapp.PURPOSE:
+            children=await delivery_inbound_media.audio_result(db,row,effect,result["text"])
+            # The bridge only needs the classified effect. Do not echo customers' transcripts across the broker.
+            return jsonable_encoder({"text":"processado","truncated":False,"effects":children})
         if event.get("origin") == "contact":
             from app.subscription_campaigns import record_campaign_optout
             await record_campaign_optout(db, row, {**event, "kind": "text", "text": result["text"]}, effect["event_id"])
