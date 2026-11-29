@@ -124,6 +124,14 @@ async def test_authentic_fiscal_panel(fiscal, monkeypatch, tmp_path, browser_nam
                     await expect(
                         page.get_by_text("Empresa de teste do navegador", exact=True)
                     ).to_be_visible()
+                    classification=page.locator("form[data-fiscal-classification]")
+                    await classification.get_by_label("cClassTrib",exact=True).fill("200003")
+                    await classification.get_by_label("Data da operação").fill("2026-11-29")
+                    await classification.get_by_role("button",name="Consultar classificação").click()
+                    await expect(page.locator("[data-fiscal-classification-result]")).to_contain_text("CST 200")
+                    await classification.get_by_label("Data da operação").fill("2025-11-29")
+                    await classification.get_by_role("button",name="Consultar classificação").click()
+                    await expect(page.locator("[data-fiscal-classification-result]")).to_contain_text("Sem classificação vigente")
                     assert await page.evaluate("document.documentElement.scrollWidth") <= 390
 
                     from uuid import uuid4

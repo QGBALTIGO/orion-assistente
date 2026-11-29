@@ -19,6 +19,7 @@ from app.fiscal.domain import (
     Series,
     TaxProfile,
 )
+from app.fiscal.rtc import ClassificationQuery, lookup
 from app.fiscal.xml import LIMIT
 from app.plan_permissions import plan_state
 from app.workspace_policy import fiscal_workspace_enabled
@@ -310,3 +311,13 @@ async def certificate(tenant_id: UUID, request: Request, actor: Actor = Depends(
         return {"saved": action == "replace"}
 
     return await run(actor, tenant_id, manage, write=True, publish=True)
+
+
+@router.post("/classification")
+async def lookup_classification(
+    tenant_id: UUID, payload: ClassificationQuery, actor: Actor = Depends(authenticate)
+):
+    async def query(db, tenant):
+        return lookup(payload)
+
+    return await run(actor, tenant_id, query, publish=True)

@@ -373,14 +373,17 @@ async def workspace(db, tenant, period, offset):
             "drafts",
             "draft_count",
             "created_at",
-            "id,order_id,model,status,total_cents,created_at",
+            """id,order_id,model,status,total_cents,created_at,(SELECT x.state FROM fiscal_submissions x WHERE
+              (x.tenant_id,x.establishment_id,x.draft_id)=(fiscal_drafts.tenant_id,fiscal_drafts.establishment_id,fiscal_drafts.id)) AS homologation_state""",
         ),
         (
             "fiscal_inbox",
             "received",
             "received_count",
             "received_at",
-            "id,access_key,environment,model,issuer,received_at,details->>'supplier' AS supplier,(details->>'total_cents')::bigint AS total_cents",
+            """id,access_key,environment,model,issuer,received_at,details->>'supplier' AS supplier,(details->>'total_cents')::bigint AS total_cents,
+             (SELECT x.purchase_id FROM fiscal_purchase_links x WHERE (x.tenant_id,x.establishment_id,x.incoming_id)=
+             (fiscal_inbox.tenant_id,fiscal_inbox.establishment_id,fiscal_inbox.id)) AS purchase_id""",
         ),
     ):
         where = f"FROM {table} WHERE tenant_id=:t AND establishment_id=:e AND (CAST(:since AS timestamptz) IS NULL OR {stamp}>=:since) AND {stamp}<:end"

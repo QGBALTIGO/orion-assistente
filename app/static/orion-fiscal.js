@@ -3,6 +3,7 @@
   'use strict';
   const models = {'55':'NF-e', '65':'NFC-e', '57':'CT-e', '58':'MDF-e'};
   const tabs = [['drafts','Documentos'], ['incoming','Recebidos'], ['config','Configurações']];
+const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',rejected:'Rejeitado',authorized:'Autorizado em homologação',needs_review:'Revisão necessária'};
   const periods = [['today','Hoje'],['7','7 dias'],['30','30 dias'],['all','Sempre']];
 
   async function fileValue(input, limit) {
@@ -49,8 +50,8 @@
         ['Documento',incoming?'Fornecedor':'Pedido','Valor','Situação',''].map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+
         items.map(row=>'<tr><td data-label="Documento">'+esc(models[row.model])+'</td><td data-label="'+(incoming?'Fornecedor':'Pedido')+'">'+
           esc(incoming?row.supplier:String(row.order_id).slice(0,8))+'</td><td data-label="Valor">'+money(row.total_cents)+'</td><td data-label="Situação">'+
-          (incoming?'Conferência pendente':'Rascunho')+'</td><td>'+action('detail','Ver detalhes','os-outline os-small','fileCheck','data-id="'+esc(row.id)+'"')+
-          (incoming&&row.environment==='1'?action('review','Conferir entrada','os-outline os-small','box','data-id="'+esc(row.id)+'"'):'')+
+          (incoming?(row.purchase_id?'Entrada registrada':'A conferir'):(row.homologation_state?esc(statuses[row.homologation_state]):'Rascunho'))+'</td><td>'+action('detail','Ver detalhes','os-outline os-small','fileCheck','data-id="'+esc(row.id)+'"')+
+          (incoming&&row.environment==='1'&&!row.purchase_id?action('review','Conferir entrada','os-outline os-small','box','data-id="'+esc(row.id)+'"'):'')+
           '</td></tr>').join('')+'</tbody></table></div>':
         empty('fileCheck',incoming?'Nenhum XML recebido':'Nenhum rascunho no período',
           incoming?'Importe a NF-e enviada pelo fornecedor.':'Prepare o documento nos detalhes de um pedido.');
@@ -76,6 +77,12 @@
         ' · Série '+row.series+' · Próximo '+row.next_number)+'</p>').join('')+(activeModels().length?action('series','Cadastrar série','os-outline','list'):info('Selecione um modelo para configurar a série.')));
       content+=card('Perfis de produtos',setup.profiles.map(p=>'<p>'+esc(p.name+' · NCM '+p.data.ncm)+'</p>').join('')+
         action('profile','Novo perfil','os-outline','box'));
+      content+=card('Classificação de IBS e CBS', '<form data-fiscal-classification>'+formGrid(
+        field('cClassTrib','code','text','','required inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+
+        selectField('Modelo de documento','model',[['55','NF-e'],['65','NFC-e'],['57','CT-e']])+
+        field('Data da operação','effective_on','date',ui.dateKey(),'required'))+
+        '<button type="submit" class="os-button os-outline">'+icon('search')+'Consultar classificação</button></form>'+
+        '<div data-fiscal-classification-result role="status"></div>');
       return content+card('Homologação',info('A emissão está bloqueada. A Orion ainda precisa validar a transmissão e os eventos de cada modelo na SEFAZ MS.'));
     }
     function paint(){
@@ -126,7 +133,6 @@
         pair('Consulta à SEFAZ','Pendente')+pair('Ambiente',row.environment==='1'?'Produção':'Homologação'):
         pair('Pedido',row.order_id)+pair('Origem',row.snapshot.sales_channel)+pair('Total',money(row.total_cents));
       const h=row.homologation;
-      const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',rejected:'Rejeitado',authorized:'Autorizado em homologação',needs_review:'Revisão necessária'};
       let stage='';
       if(!incoming && h){
         stage=formGrid(pair('Homologação MS',statuses[h.state]||h.state)+pair('Chave de acesso',h.access_key)+
@@ -253,6 +259,22 @@
           link.href=obj;link.download='recebidos-'+f.start+'-'+f.end+'.zip';link.click();setTimeout(()=>URL.revokeObjectURL(obj),30000);
         },'Arquivo contábil preparado.',{label:'Exportar'});
     }
+    host.onsubmit=async event=>{
+      const form=event.target;
+      if(!form.matches('[data-fiscal-classification]'))return;
+      event.preventDefault();
+      const out=host.querySelector('[data-fiscal-classification-result]'),submit=form.querySelector('[type=submit]');
+      const fields=Object.fromEntries(new FormData(form));
+      submit.disabled=true;out.textContent='Consultando…';
+      try{
+        const found=await api('/classification','POST',fields);
+        if(!out.isConnected)return;
+        out.innerHTML=found.matches.length?found.matches.map(r=>'<p><strong>'+esc('CST '+r.cst+' · '+found.code)+'</strong><br>'+
+          esc(r.description)+'</p>').join('')+info('Base da Receita Federal '+found.database_version):
+          info('Sem classificação vigente para este código, modelo e data.');
+      }catch(error){out.textContent=error.message||'Falha ao consultar a classificação.';}
+      finally{submit.disabled=false;}
+    };
     host.onclick=event=>{void handle(event).catch(error=>{if(current())openDetails('Fiscal','<p role="alert">'+esc(error.message)+'</p>');});};
     host.innerHTML=title('Fiscal','')+loading('Carregando documentos fiscais…');
     await load();

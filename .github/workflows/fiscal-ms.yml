@@ -56,8 +56,9 @@ jobs:
           PGPASSWORD=synthetic-test-pg psql -h 127.0.0.1 -U postgres -d orion_test -v ON_ERROR_STOP=1 -v db_name=orion_test -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
           alembic upgrade head
           alembic -n fiscal upgrade head
+          alembic -n fleet upgrade head
       - name: PostgreSQL, assinatura, isolamento e regressão
-        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/unit/test_fiscal_sales_xml.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py
+        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/unit/test_fiscal_sales_xml.py tests/unit/test_fiscal_rtc.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py tests/unit/test_delivery_fleet.py
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -82,6 +83,21 @@ jobs:
           path: artifacts/fiscal
           retention-days: 14
           if-no-files-found: ignore
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Validar memória e tabelas com o executável oficial da Receita
+        run: |
+          set -euo pipefail
+          rtc="$RUNNER_TEMP/receita-calculadora"
+          git init -q "$rtc"
+          git -C "$rtc" fetch -q --depth 1 https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git 0d4b073da96db8d015e50736d1552bbc7623224e
+          git -C "$rtc" checkout -q --detach FETCH_HEAD
+          python scripts/package_fiscal_rtc.py "$rtc"
+          git diff --exit-code -- app/fiscal/resources/rtc-catalog.json.gz app/fiscal/resources/rtc-LICENSE.txt
+          (cd "$rtc" && mkdir -p calculadora/db && ./mvnw -B -q flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf package -DskipTests)
+          python -m scripts.verify_fiscal_rtc "$rtc" --java java --porta 18756
       - name: Publicar imagem qualificada
         run: |
           set -euo pipefail

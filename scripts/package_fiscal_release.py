@@ -6,8 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
-BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:ad833b1a54ad2b4b4886dbfceb4931d5cc6fc85e54adeb1ed71d240ed2707a56"
-PREDECESSOR = "dd697e00e44ad844992478eefe18342ae0334dee"
+BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:5e394e718a88c2922c113ba3a341b05fcd8424351a8bb9e32d562fa41d92a287"
+PREDECESSOR = "6cc47aec4fdb24dc4aeadc67adcefbdf1ba57bf6"
 SHARED = [
     "alembic.ini",
     "app/main.py",
@@ -52,6 +52,7 @@ def main():
             "app/static/orion-fiscal.js",
             "scripts/fiscal_migrations.py",
             "scripts/fiscal_homologacao.py",
+            "scripts/fiscal_rtc_simular.py",
         ):
             source = Path(name)
             target = tree / name

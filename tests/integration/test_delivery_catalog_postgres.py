@@ -594,8 +594,10 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     await expect(orders.get_by_text("Recebido", exact=True)).to_be_visible()
                     await page.goto(origin+"/painel?aba=relatorio-delivery")
                     await expect(page.get_by_role("heading", name="Relatório de vendas", exact=True)).to_be_visible()
-                    await page.get_by_label("Recebimento", exact=True).select_option("paid")
-                    await page.get_by_role("button", name="Filtrar", exact=True).click()
+                    report_filters = page.locator("#osDeliveryReportPanel .od-report-filters")
+                    await report_filters.locator(".od-advanced summary").click()
+                    await report_filters.get_by_label("Recebimento", exact=True).select_option("paid")
+                    await report_filters.get_by_role("button", name="Aplicar filtros", exact=True).click()
                     await expect(page.get_by_role("link", name="Exportar CSV")).to_have_attribute("href", re.compile("receipt=paid"))
                     async with page.expect_download() as download:
                         await page.get_by_role("link", name="Exportar CSV").click()
@@ -735,7 +737,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     if route == "relatorio-delivery":
                         await page.set_viewport_size({"width":390,"height":844})
                         for tab in ("Vendas","Produtos","Clientes","Recebimentos","Recompra","Estoque","Movimentações","A receber","Vasilhames","Atividades"):
-                            await page.get_by_role("tab",name=tab,exact=True).click()
+                            await page.get_by_role("combobox",name="Selecionar relatório").select_option(label=tab)
                             await expect(page.locator("#osDeliveryReportPanel a[download]")).to_be_visible()
                             await assert_delivery_layout(page, (route,tab,theme,390))
                     if route == "loja-delivery":
