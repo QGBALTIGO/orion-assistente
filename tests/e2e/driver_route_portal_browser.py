@@ -17,6 +17,11 @@ VARIANT="00000000-0000-4000-8000-000000000004"
 def scenario(browser,width,height,dark):
     context=browser.new_context(viewport={"width":width,"height":height},color_scheme="dark" if dark else "light",service_workers="block")
     page=context.new_page()
+    page.add_init_script("""(()=>{
+      window.confirm=()=>true;
+      const point=()=>({coords:{latitude:-20.45,longitude:-54.6,accuracy:15},timestamp:Date.now()});
+      Object.defineProperty(navigator,'geolocation',{value:{watchPosition(ok){setTimeout(()=>ok(point()),20);return 7;},clearWatch(){},getCurrentPosition(ok){setTimeout(()=>ok(point()),10);}}});
+    })()""")
     errors=[]
     page.on("pageerror",lambda error:errors.append(str(error)))
     orders=[]
@@ -36,6 +41,9 @@ def scenario(browser,width,height,dark):
             return send({"name":"João Silva","state":"available","orders":orders,"available_orders":available,"max_stops":5,"route_v2":True})
         if path==API+"/history":
             return send({"items":receipts,"totals":{"cash":sum(r["total_cents"] for r in receipts)},"has_more":False})
+        if path==API+"/location":
+            if req.method=="POST":return send({"sharing_key":req.post_data_json["sharing_key"]})
+            if req.method=="PUT":return send({"ok":True,"accepted":True})
         if path.startswith(API) and req.method=="POST":
             payload=req.post_data_json
             requests.append((path,payload))
