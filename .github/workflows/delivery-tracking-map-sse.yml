@@ -1,0 +1,90 @@
+name: Orion - Mapa de entregadores e links privados
+on:
+  pull_request:
+    branches: [codex/delivery-live-tracking-20261129]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/delivery-tracking-map-sse-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: synthetic-test-pg
+          POSTGRES_DB: orion_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 4s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+    env:
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:synthetic-runtime@127.0.0.1:5432/orion_test
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:synthetic-migrator@127.0.0.1:5432/orion_test
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_test
+      REDIS_URL: redis://127.0.0.1:6379/15
+      REQUIRE_POSTGRES_TESTS: '1'
+      TRACK_REVISION: ${{ github.event.pull_request.head.sha }}
+      TRACK_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:tracking-map-${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TRACK_REVISION }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Construir imagem integrada e validar arquivos
+        run: python scripts/package_delivery_tracking_map.py
+      - name: Dependencias e migrations no PostgreSQL 16 isolado
+        run: |
+          set -euo pipefail
+          python -m pip install -c requirements.lock '.[test]' -r tests/e2e/requirements.txt
+          PGPASSWORD=synthetic-test-pg psql -h 127.0.0.1 -U postgres -d orion_test -v ON_ERROR_STOP=1 -v db_name=orion_test -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
+          alembic upgrade head
+          alembic -n fiscal upgrade head
+          alembic -n fleet upgrade head
+          alembic -n fleet upgrade head
+      - name: Isolamento, pausa, GPS, loja publica e regressao
+        run: |
+          python -m pytest -q -ra tests/integration/test_delivery_logistics_postgres.py tests/integration/test_delivery_storefront_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py
+      - name: Sintaxe e regressao de interface
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-delivery-logistics.js
+          node --check app/static/orion-delivery-driver.js
+          node --check app/static/orion-delivery-store.js
+          node --check app/static/orion-delivery-tracking.js
+          node --check app/static/orion-delivery-orders.js
+          python -m compileall -q app/delivery_tracking.py app/delivery_live_events.py app/delivery_storefront.py app/delivery_api.py
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-*.test.mjs ui-tests/orion-suite.test.mjs ui-tests/orion-finance-mobile.test.mjs
+      - name: Chromium e WebKit
+        run: |
+          set -euo pipefail
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q -ra tests/e2e/test_driver_dashboard_parity.py tests/e2e/test_delivery_fleet.py
+          python tests/e2e/driver_route_portal_browser.py
+          ORION_DELIVERY_BROWSER_TEST=1 python -m pytest -q -ra tests/integration/test_delivery_storefront_postgres.py -k test_public_store_at_required_widths_and_checkout_in_browser
+      - name: Publicar somente imagem aprovada
+        run: |
+          set -euo pipefail
+          docker push "$TRACK_IMAGE"
+          digest=$(docker image inspect "$TRACK_IMAGE" --format '{{index .RepoDigests 0}}')
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          echo "RepoDigest=$digest" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -293,7 +293,6 @@
         if(!valid())return;
         const receivedAge=Date.now()-lastReceived;
         const snapshot=receivedAge<=30000?lastSnapshot:null;
-        const now=Date.now();
         const server=Date.parse(snapshot?.summary?.observed_at);
         const rows=(snapshot?.items||[]).map(r=>({...r,stale:r.stale||!Number.isFinite(server)||!Number.isFinite(Date.parse(r.location_at))||server-Date.parse(r.location_at)+receivedAge>=30000}));
         const fresh=rows.filter(recent),available=rows.filter(r=>r.available);
@@ -322,7 +321,7 @@
       }
       function fallback(){fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);void poll();}
       if(livePath&&typeof EventSource==='function'){
-        try{fleetLive=new EventSource(livePath);fleetLive.addEventListener('positions',event=>{try{accept(JSON.parse(event.data),'sse')}catch{fallback();}});fleetLive.addEventListener('access-ended',()=>{stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';});fleetLive.onerror=()=>{if(valid())fallback();};fleetTimer=setTimeout(()=>{if(valid()&&!lastReceived)fallback();},6000);}catch{fallback();}
+        try{fleetLive=new EventSource(livePath);fleetLive.addEventListener('positions',event=>{try{accept(JSON.parse(event.data),'sse')}catch{fallback();}});fleetLive.addEventListener('access-ended',()=>{stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';section.querySelector('[data-live-list]').replaceChildren();section.querySelector('[data-live-metrics]').replaceChildren();output.querySelectorAll('[data-live-status]').forEach(n=>n.textContent='GPS indisponível');});fleetLive.onerror=()=>{if(valid())fallback();};fleetTimer=setTimeout(()=>{if(valid()&&!lastReceived)fallback();},6000);}catch{fallback();}
       }else void poll();
       fleetGuard=setInterval(()=>{if(!valid()){stopFleet();return;}if(fleetLive&&lastReceived&&Date.now()-lastReceived>15000)fallback();paint();},5000);
     }

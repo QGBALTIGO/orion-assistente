@@ -87,7 +87,29 @@ test('courier directory keeps search and focus, distinguishes access and availab
   const status=doc.querySelector('[name=logistics_courier_status]');
   status.value='active';status.dispatchEvent(new h.window.Event('change',{bubbles:true}));await flush();
   assert.equal(doc.querySelectorAll('.od-courier-row').length,2);
-  assert.ok(h.calls.at(-1).path.includes('active_only=true'));
+  assert.ok(h.calls.filter(c=>c.path.includes('/logistics/couriers/access-directory')).at(-1).path.includes('active_only=true'));
   assert.equal(doc.querySelector('[data-courier-results]').hasAttribute('aria-busy'),false);
+  assert.deepEqual(h.errors,[]);
+});
+
+
+test('live fleet receives two couriers together, focuses a marker and removes a paused position',async t=>{
+  let connection;
+  const people=[{id:ID,name:'Ana',active:true,linked:true,available:true,shift_started_at:new Date().toISOString(),open_orders:1,revision:1},{id:ID+'-2',name:'Bruno',active:true,linked:true,available:true,shift_started_at:new Date().toISOString(),open_orders:2,revision:1}];
+  const h=await makeSuite({initialRoute:'entregadores-delivery',permissions:preview,configureWindow:w=>{
+    w.EventSource=class{constructor(url){this.url=url;this.handlers={};connection=this;}addEventListener(name,fn){this.handlers[name]=fn;}close(){this.closed=true;}};
+    w.eval(source);
+  },respond:url=>url.includes('/logistics/couriers/access-directory?')?{items:people,offset:0,limit:25,has_more:false,portal_path:PORTAL,summary:{total:2,active:2,authorized:2,in_shift:2}}:defaultResponse(url)});
+  t.after(()=>h.close());await flush();assert.ok(connection.url.endsWith('/logistics/positions/stream'));
+  const now=new Date().toISOString(),items=people.map((p,i)=>({courier_id:p.id,name:p.name,available:true,location_at:now,stale:false,latitude:-20.45+i*.001,longitude:-54.6,on_route:i+1}));
+  const send=()=>connection.handlers.positions({data:JSON.stringify({items,summary:{observed_at:new Date().toISOString(),on_route:3}})});
+  send();
+  assert.equal(h.document.querySelectorAll('.od-live-marker').length,2);
+  assert.equal(h.document.querySelectorAll('[data-live-status] [data-fresh=true]').length,2);
+  assert.match(h.document.querySelector('[data-live-connection]').textContent,/Ao vivo/);
+  h.document.querySelector('.od-live-marker').click();assert.match(h.document.querySelector('[data-live-selected]').textContent,/Ana/);
+  items[0]={...items[0],available:false,latitude:null,longitude:null,location_at:null};send();
+  assert.equal(h.document.querySelectorAll('.od-live-marker').length,1);
+  assert.match(h.document.querySelector('[data-live-courier="'+ID+'"] [data-live-status]').textContent,/GPS pausado/);
   assert.deepEqual(h.errors,[]);
 });
