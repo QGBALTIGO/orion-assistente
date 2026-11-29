@@ -393,10 +393,12 @@
       liveNode.append(element('p','','Aguardando posição da sua entrega. O mapa será disponibilizado quando for a sua vez na rota.'));return;
     }
     liveNode.append(element('p','','Localização aproximada do entregador · atualizada às '+new Date(point.observed_at).toLocaleTimeString('pt-BR')));
+    if(point.eta)liveNode.append(element('p','store-live-eta','Chegada estimada: '+point.eta.min_minutes+'–'+point.eta.max_minutes+' min (faixa aproximada, sem trânsito).'));
+    window.OrionTrackingMap?.render(liveNode,point);
     const link=element('a','store-button','Ver posição no mapa');
     link.href='https://www.openstreetmap.org/?mlat='+encodeURIComponent(point.latitude)+'&mlon='+encodeURIComponent(point.longitude)+'#map=16/'+encodeURIComponent(point.latitude)+'/'+encodeURIComponent(point.longitude);
     link.target='_blank';link.rel='noopener noreferrer';liveNode.append(link);
-    liveNode.append(element('p','','O mapa externo mostra o ponto da última atualização, não uma previsão de chegada.'));
+    liveNode.append(element('p','','O GPS pode variar. A estimativa, quando disponível, não considera o trânsito.'));
   }
   function openTracking(code = '') {
     stopTracking();showPix('store-tracking-pix',null);

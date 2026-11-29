@@ -21,6 +21,7 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, field_validato
 from sqlalchemy import text
 
 from app import commercial_service as commerce, delivery_address, delivery_container_orders as packaging
+from app import delivery_tracking
 from app.catalog_api import Actor, authenticate
 from app.database import get_session_factory, tenant_transaction
 from app.delivery_api import run
@@ -48,6 +49,8 @@ PREVIEW_PATH = "/painel/loja-delivery/{tenant_id}/prever"
 PUBLIC_ASSETS = {
     "orion-delivery-store.css": "text/css",
     "orion-delivery-store.js": "text/javascript",
+    "orion-delivery-tracking.js": "text/javascript",
+    "orion-delivery-tracking.css": "text/css",
 }
 HEADERS = {
     "Cache-Control": "no-store",
@@ -55,7 +58,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex, nofollow",
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://tile.openstreetmap.org; "
         "connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
     ),
 }
@@ -746,29 +749,7 @@ async def public_progress(slug: str, payload: Tracking, request: Request):
         """), {"tenant": tenant, "digest": hashlib.sha256(payload.tracking_code.encode()).hexdigest()})).mappings().one_or_none()
         live = None
         if row and payload.include_delivery and payload.include_live_position and row["status"] == "dispatched" and row["mode"] == "delivery":
-            # Only the current stop, only while the verified courier is actively sharing.
-            # No identities, other stops, exact location, or stale coordinates leave this boundary.
-            live = (await db.execute(text("""
-                SELECT round(g.latitude::numeric,3)::double precision AS latitude,
-                       round(g.longitude::numeric,3)::double precision AS longitude,g.location_at AS observed_at
-                FROM delivery_driver_assignments a
-                JOIN delivery_driver_access g ON (g.tenant_id,g.courier_id,g.revision)=(a.tenant_id,a.courier_id,a.access_revision)
-                JOIN delivery_couriers c ON (c.tenant_id,c.id)=(g.tenant_id,g.courier_id)
-                JOIN delivery_order_details d ON (d.tenant_id,d.order_id,d.courier_id)=(a.tenant_id,a.order_id,a.courier_id)
-                JOIN commercial_orders o ON (o.tenant_id,o.id)=(a.tenant_id,a.order_id)
-                WHERE a.tenant_id=:tenant AND a.order_id=:order AND a.status='accepted'
-                  AND o.status='dispatched' AND d.mode='delivery' AND c.active AND g.account_id IS NOT NULL
-                  AND g.available AND g.shift_started_at IS NOT NULL AND g.sharing_key IS NOT NULL
-                  AND g.location_at>=now()-interval '30 seconds'
-                  AND g.location_at>=g.shift_started_at
-                  AND NOT EXISTS (
-                    SELECT 1 FROM delivery_driver_assignments b
-                    JOIN commercial_orders bo ON (bo.tenant_id,bo.id)=(b.tenant_id,b.order_id)
-                    WHERE b.tenant_id=a.tenant_id AND b.courier_id=a.courier_id AND b.order_id<>a.order_id
-                      AND b.access_revision=a.access_revision AND b.status IN ('accepted','arrived') AND bo.status='dispatched'
-                      AND (b.status='arrived' OR a.route_position IS NULL OR b.route_position IS NULL OR b.route_position<=a.route_position)
-                  )
-            """), {"tenant": tenant, "order": row["id"]})).mappings().one_or_none()
+            live = await delivery_tracking.current_position(db,tenant,row['id'])
         details = None
         if row and payload.include_delivery and row["status"] in {"confirmed","dispatched"} and row["payment_status"] == "not_verified":
             details = await manual_pix.instructions(db, tenant, hashlib.sha256(payload.tracking_code.encode()).hexdigest())
@@ -787,6 +768,68 @@ async def public_progress(slug: str, payload: Tracking, request: Request):
         if payload.include_live_position:
             result["live_position"] = dict(live) if live else None
     return public_json(result)
+
+
+
+class TrackingToken(ProfileModel):
+    token: str = Field(min_length=85,max_length=90)
+
+class TrackingDestination(ProfileModel):
+    latitude: float=Field(ge=-90,le=90,allow_inf_nan=False)
+    longitude: float=Field(ge=-180,le=180,allow_inf_nan=False)
+
+async def tracking_link(db,tenant,access,order_id):
+    row=await db.scalar(text("""SELECT 1 FROM delivery_order_details d JOIN commercial_orders o
+        ON (o.tenant_id,o.id)=(d.tenant_id,d.order_id)
+        WHERE d.tenant_id=:t AND d.order_id=:o AND d.mode='delivery' AND o.origin='delivery'
+          AND o.status IN ('confirmed','dispatched')"""),{"t":tenant,"o":order_id})
+    if not row:raise HTTPException(404,"Entrega indisponível")
+    token,expiry=delivery_tracking.issue(tenant,order_id)
+    return {"url":f"{canonical_public_origin()}/acompanhar/{tenant}#pedido={token}","expires_at":datetime.fromtimestamp(expiry,timezone.utc)}
+
+async def set_tracking_destination(db,tenant,access,order_id,payload):
+    row=await db.scalar(text("""UPDATE delivery_order_details d
+        SET logistics_snapshot=jsonb_set(coalesce(d.logistics_snapshot,'{}'::jsonb),'{tracking_destination}',CAST(:point AS jsonb),true)
+        FROM commercial_orders o WHERE (o.tenant_id,o.id)=(d.tenant_id,d.order_id)
+        AND d.tenant_id=:t AND d.order_id=:o AND d.mode='delivery' AND o.origin='delivery' AND o.status IN ('confirmed','dispatched')
+        RETURNING true"""),{"t":tenant,"o":order_id,"point":payload.model_dump_json()})
+    if not row:raise HTTPException(404,"Entrega indisponível")
+    await commerce.audit(db,tenant,access,"order",order_id,"tracking_destination_set",{})
+    return {"ok":True}
+
+@router.post("/api/v1/tenants/{tenant_id}/delivery/orders/{order_id}/tracking-link")
+async def issue_tracking_link(tenant_id: UUID,order_id: UUID,actor: Actor=Depends(authenticate)):
+    return await run(actor,tenant_id,tracking_link,order_id,write=True,publish=True)
+
+@router.put("/api/v1/tenants/{tenant_id}/delivery/orders/{order_id}/tracking-destination")
+async def save_tracking_destination(tenant_id: UUID,order_id: UUID,payload: TrackingDestination,actor: Actor=Depends(authenticate)):
+    return await run(actor,tenant_id,set_tracking_destination,order_id,payload,write=True,publish=True)
+
+@router.get("/acompanhar/{tenant_id}",include_in_schema=False)
+async def tracking_page(tenant_id: UUID):
+    return FileResponse(STATIC/"orion-delivery-tracking.html",headers=HEADERS)
+
+@router.post("/api/v1/delivery-tracking/{tenant_id}/status")
+async def tracking_status(tenant_id: UUID,payload: TrackingToken,request: Request):
+    _same_origin(request)
+    await public_limit(request,str(tenant_id),"delivery-link-peer",300,300)
+    order=delivery_tracking.verify(tenant_id,payload.token)
+    await public_limit(request,str(tenant_id),"delivery-link-order",60,300,subject=hashlib.sha256(payload.token.encode()).hexdigest())
+    async with get_session_factory()() as db:
+        async with tenant_transaction(db,tenant_id):
+            await lock_plan(db,tenant_id)
+            await commerce.tenant_exists(db,tenant_id,active=True)
+            niche=await db.scalar(text("SELECT configuration->>'niche' FROM business_onboarding WHERE tenant_id=:t"),{"t":tenant_id})
+            if not delivery_preview_enabled(tenant_id,niche):raise HTTPException(404,"Pedido indisponível")
+            row=(await db.execute(text("""SELECT o.status,a.status AS assignment,d.scheduled_at
+                FROM commercial_orders o JOIN delivery_order_details d ON (o.tenant_id,o.id)=(d.tenant_id,d.order_id)
+                LEFT JOIN delivery_driver_assignments a ON (a.tenant_id,a.order_id)=(d.tenant_id,d.order_id)
+                WHERE o.tenant_id=:t AND o.id=:o AND o.origin='delivery' AND d.mode='delivery'"""),{"t":tenant_id,"o":order})).mappings().one_or_none()
+            if not row:raise HTTPException(404,"Pedido indisponível")
+            stage={"confirmed":"awaiting_dispatch","dispatched":"in_transit","fulfilled":"delivered","cancelled":"cancelled"}.get(row["status"],"awaiting_dispatch")
+            if stage=="in_transit" and row["assignment"]=="arrived":stage="arrived"
+            live=await delivery_tracking.current_position(db,tenant_id,order) if stage=="in_transit" else None
+            return public_json({"order_code":str(order)[:8].upper(),"status":row["status"],"delivery_stage":stage,"live_position":live,"scheduled_at":row["scheduled_at"]})
 
 
 def render_page(title, slug="", preview=""):

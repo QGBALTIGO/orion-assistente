@@ -146,9 +146,25 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         live=(await admin.post(shop+"/status",json=live_track)).json()["live_position"]
         assert live["latitude"]==-20.457 and live["longitude"]==-54.6 and set(live)=={"latitude","longitude","observed_at"}
         assert "live_position" not in (await admin.post(shop+"/status",json=tracking)).json()
+        signed=await admin.post(base+"/orders/"+order+"/tracking-link",json={})
+        assert signed.status_code==200,signed.text
+        token=signed.json()["url"].split("#pedido=")[1]
+        path="/api/v1/delivery-tracking/"+str(tenant)+"/status"
+        public=await admin.post(path,json={"token":token})
+        assert public.status_code==200,public.text
+        assert public.json()["live_position"]["latitude"]==-20.457
+        assert "courier_id" not in public.json() and "address" not in public.json()
+        assert (await admin.post(path,json={"token":token[:-1]+("A" if token[-1]!="A" else "B")})).status_code==404
+        assert (await admin.post("/api/v1/delivery-tracking/"+str(ctx.b)+"/status",json={"token":token})).status_code==404
+        dest=await admin.put(base+"/orders/"+order+"/tracking-destination",json={"latitude":-20.47,"longitude":-54.6})
+        assert dest.status_code==200,dest.text
+        estimate=(await admin.post(path,json={"token":token})).json()["live_position"]["eta"]
+        assert 0<estimate["min_minutes"]<=estimate["max_minutes"] and estimate["method"]=="approximate_distance"
+        assert (await admin.get("/acompanhar/"+str(tenant))).status_code==200
         assert (await admin.post(shop+"/status",json={**live_track,"tracking_code":"X"*43})).status_code==404
         assert (await driver.put(driver_base+"/shift",json={"state":"unavailable"})).status_code==200
         assert (await admin.post(shop+"/status",json=live_track)).json()["live_position"] is None
+        assert (await admin.post(path,json={"token":token})).json()["live_position"] is None
         assert (await driver.put(driver_base+"/shift",json={"state":"available"})).status_code==200
         reached=await driver.post(actions,json={"action":"arrive","expected_revision":5,"idempotency_key":uuid4().hex})
         assert reached.status_code==200,reached.text
@@ -175,6 +191,7 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         assert (await admin.get(base+"/reports/sales")).json()["summary"]["paid_cents"]==1350
         public_status=(await admin.post(shop+"/status",json=tracking)).json()
         assert public_status["delivery_stage"]=="delivered" and public_status["payment_status"]=="received"
+        assert (await admin.post(path,json={"token":token})).json()["live_position"] is None
         assert not ({"phone","address","courier_name","courier_id","customer_name","latitude"} & public_status.keys())
         assert (await driver.put(driver_base+"/shift",json={"state":"off"})).status_code==200
         operations=(await admin.get(base+"/logistics/positions")).json()
@@ -323,6 +340,17 @@ async def test_orders_reprice_before_confirm_and_dispatch_to_active_courier(onbo
         assert placed.status_code == 201 and placed.json()["total_cents"] == 2050, placed.text
         order_id = placed.json()["id"]
         path = root+"/orders/"+order_id
+        from test_delivery_storefront_postgres import client as shop_client
+        from app import delivery_storefront
+        monkeypatch.setenv("PUBLIC_SITE_SIGNING_KEY",uuid4().hex+uuid4().hex)
+        async def no_rate(*args,**kwargs):pass
+        monkeypatch.setattr(delivery_storefront,"public_limit",no_rate)
+        async with shop_client(actor) as signed_client:
+            linked=await signed_client.post(path+"/tracking-link",json={})
+            assert linked.status_code==200,linked.text
+            token=linked.json()["url"].split("#pedido=")[1]
+            status=await signed_client.post("/api/v1/delivery-tracking/"+str(tenant)+"/status",json={"token":token})
+            assert status.status_code==200 and status.json()["delivery_stage"]=="awaiting_dispatch",status.text
         courier = {"name":"Pessoa entregadora","phone":"67999999901","idempotency_key":uuid4().hex}
         created = await http.post(root+"/logistics/couriers",json=courier)
         assert created.status_code == 201, created.text

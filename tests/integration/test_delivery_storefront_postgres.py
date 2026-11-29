@@ -500,7 +500,7 @@ async def test_public_store_at_required_widths_and_checkout_in_browser(storefron
                 await page.route("**/status",live_status)
                 await expect(page.locator("#store-tracking-live").get_by_text("Ver posição no mapa")).to_be_visible(timeout=15000)
                 assert updates
-                assert "-20.45" in await page.locator("#store-tracking-live a").get_attribute("href")
+                assert "-20.45" in await page.locator("#store-tracking-live").get_by_role("link", name="Ver posição no mapa", exact=True).get_attribute("href")
                 state["live_position"]=None
                 await expect(page.locator("#store-tracking-live a")).to_have_count(0,timeout=15000)
                 assert len(updates)>=2

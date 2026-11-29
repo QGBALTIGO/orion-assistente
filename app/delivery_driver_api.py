@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app import delivery_driver as driver, delivery_fleet as fleet
 from app import delivery_route_batches as route_batches
 from app import delivery_logistics as logistics
+from app import delivery_live_events
 from app.database import get_session_factory, tenant_transaction
 from app.http_json import json_response
 from app.panel_auth import panel_actor
@@ -31,6 +32,8 @@ async def run(tenant,claims,operation,*args):
                 result=await operation(db,tenant,person,*args)
     except IntegrityError:
         raise HTTPException(409,"A operação mudou. Consulte a fila de entregas.") from None
+    if operation in {driver.start_position,driver.set_position,driver.clear_position,driver.shift,driver.order_action,route_batches.reserve,route_batches.release_one,route_batches.start_route}:
+        await delivery_live_events.changed(tenant)
     response=json_response(result)
     response.headers.update(headers)
     return response
@@ -72,8 +75,8 @@ async def position(tenant_id: UUID,payload: driver.Position,claims: dict=Depends
 
 
 @router.delete(prefix+"/location")
-async def stop_position(tenant_id: UUID,claims: dict=Depends(panel_actor)):
-    return await run(tenant_id,claims,driver.clear_position)
+async def stop_position(tenant_id: UUID,payload: driver.StopPosition | None=None,claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.clear_position,payload)
 
 
 @router.post(prefix+"/orders/{order_id}/actions")

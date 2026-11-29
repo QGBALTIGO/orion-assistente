@@ -850,3 +850,26 @@ body:has(.os-delivery-workspace) #osDialog.os-delivery-dialog .os-delivery-custo
 .od-fleet-summary img{width:36px;height:30px;object-fit:contain}
 .od-fleet-vehicle h4{margin:0}
 @media(max-width:420px){.od-fleet-fields{grid-template-columns:minmax(0,1fr)}}
+
+/* Live fleet directory uses the shared Orion card palette, not a separate app theme. */
+.od-live-fleet{display:grid;gap:12px;min-width:0;padding:16px}
+.od-live-head{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px}
+.od-live-head h2{display:flex;gap:7px;align-items:center;font-size:17px;margin:0}
+.od-live-head h2 svg,.od-live-driver svg{width:18px;height:18px;flex:none}
+.od-live-head p,.od-live-hint{margin:4px 0 0;font-size:12px;line-height:1.45;color:var(--os-muted)}
+.od-live-connection{font-size:12px;font-weight:600;border:1px solid var(--os-border);border-radius:100px;padding:5px 10px;color:var(--os-muted)}
+.od-live-connection[data-connected=true]{color:var(--os-success);border-color:var(--os-success)}
+.od-live-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--os-border);border-radius:12px;background:var(--os-soft);overflow:hidden}
+.od-live-metrics>div{display:grid;gap:4px;padding:10px;min-width:0}.od-live-metrics>div+div{border-inline-start:1px solid var(--os-border)}
+.od-live-metrics small{font-size:12px;color:var(--os-muted)}.od-live-metrics strong{font-size:22px;color:var(--os-text);font-variant-numeric:tabular-nums}
+.od-live-map{position:relative;height:clamp(250px,52vw,390px);overflow:hidden;isolation:isolate;border:1px solid var(--os-border);border-radius:12px;background:var(--os-soft);touch-action:none;min-width:0;cursor:grab}
+.od-live-map:active{cursor:grabbing}.od-live-tiles,.od-live-markers{position:absolute;inset:0;overflow:hidden}
+.od-live-tiles img{position:absolute;width:256px;height:256px;max-width:none;user-select:none;pointer-events:none;display:block}
+.od-live-markers{pointer-events:none}.od-live-marker{position:absolute;pointer-events:auto;transform:translate(-50%,-50%);min-width:32px;width:32px;height:32px;border-radius:50%;border:2px solid white;background:#2563eb;color:white;font-weight:700;box-shadow:0 2px 7px #0004;font-size:12px;display:grid;place-items:center}
+.od-live-marker.is-selected{background:#0d9488;box-shadow:0 0 0 5px #0d948844}.od-live-empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;font-size:13px;color:var(--os-muted);pointer-events:none}
+.od-live-empty[hidden]{display:none}.od-live-map-tools,.od-live-list{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.od-live-map-tools button{min-height:36px}.od-live-selected{font-size:13px;overflow-wrap:anywhere;font-weight:550;color:var(--os-text)}
+.od-live-driver{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid var(--os-border);border-radius:10px;background:var(--os-soft);min-width:0;flex-wrap:wrap}
+.od-live-driver-status{display:flex;align-items:center;gap:6px;color:var(--os-muted);font-size:12px;min-width:0;overflow-wrap:anywhere}
+.od-live-driver-status[data-fresh=true]{color:var(--os-success)}.od-live-driver button{min-height:34px}
+@media(max-width:480px){.od-live-fleet{padding:12px}.od-live-metrics>div{padding:8px}.od-live-map-tools button:first-child{flex:1}.od-live-head h2{font-size:16px}}
