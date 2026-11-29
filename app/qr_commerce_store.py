@@ -24,6 +24,7 @@ from sqlalchemy import text
 from app import commercial_service as commercial
 from app import commercial_fulfillment as fulfillment_service
 from app.commercial_schemas import EstimateRequest, QuoteLineRequest
+from app.inventory_availability import available_quantity
 from app.database import get_session_factory, tenant_transaction
 from app.qr_intake_revision import check_before_write
 
@@ -123,15 +124,13 @@ async def stock_information(scope, variant_ids):
         async with tenant_transaction(db, scope.tenant):
             await commercial.tenant_exists(db, scope.tenant, active=True)
             rows = (await db.execute(text("""SELECT v.id,i.mode,i.quantity_on_hand,i.reserved_quantity,
-                i.observed_at,i.valid_until FROM commercial_variants v
+                i.observed_at,i.valid_until,i.source FROM commercial_variants v
                 JOIN commercial_products p ON p.tenant_id=v.tenant_id AND p.id=v.product_id
                 JOIN commercial_inventory i ON i.tenant_id=v.tenant_id AND i.variant_id=v.id
                 WHERE v.tenant_id=:t AND v.id=ANY(:ids) AND v.active AND p.active"""),
                 {"t": scope.tenant, "ids": ids})).mappings().all()
             now = commercial.now_utc()
-            return {str(row["id"]): {"available_quantity":
-                max(0, row["quantity_on_hand"] - row["reserved_quantity"])
-                if row["mode"] == "tracked" and row["observed_at"] <= now < row["valid_until"] else None}
+            return {str(row["id"]): {"available_quantity": available_quantity(row, now)}
                 for row in rows}
 
 

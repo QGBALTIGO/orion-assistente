@@ -27,6 +27,7 @@ from app.delivery_api import run
 from app.delivery_catalog import order_lines, run_once
 from app.delivery_product_media import image_url, product_image_response, tenant_photo
 from app.delivery_orders import OrderEstimate, OrderItems, priced_order
+from app.inventory_availability import available_quantity
 from app.delivery_product_text import RESTRICTED, normalized_text
 from app.business_profile_schemas import BusinessHours, ProfileModel
 from app.http_json import json_response
@@ -213,7 +214,7 @@ ITEMS = """
     SELECT s.variant_id,s.label,s.description,s.kind,s.product_revision,s.variant_revision,
         v.unit_price_cents,p.name,v.name AS variant_name,p.description AS product_description,d.category,s.sort_order,
         d.allow_pickup,d.allow_delivery,d.exchange_container_id,m.brand,m.preset_image,m.photo_url,
-        i.mode,i.observed_at,i.valid_until,i.quantity_on_hand,i.reserved_quantity
+        i.mode,i.source,i.observed_at,i.valid_until,i.quantity_on_hand,i.reserved_quantity
     FROM delivery_storefront_items s
     JOIN commercial_variants v ON (v.tenant_id,v.id)=(s.tenant_id,s.variant_id)
     JOIN commercial_products p ON (p.tenant_id,p.id)=(v.tenant_id,v.product_id)
@@ -525,8 +526,7 @@ async def catalogue(db, tenant, shop):
         if not available_item(shop, row):
             continue
         eligible_mode = (shop["allow_pickup"] and row["allow_pickup"]) or (areas and row["allow_delivery"])
-        stock = (row["quantity_on_hand"] - row["reserved_quantity"] if eligible_mode
-                 and row["mode"] == "tracked" and row["observed_at"] <= now < row["valid_until"] else 0)
+        stock = (available_quantity(row, now) or 0) if eligible_mode else 0
         if stock <= 0 and shop.get("hide_unavailable"):
             continue
         items.append({

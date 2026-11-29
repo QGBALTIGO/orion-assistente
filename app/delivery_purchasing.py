@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import Field, StrictBool, StrictInt, field_validator, model_validator
 from sqlalchemy import text
 
+from app.inventory_availability import available_quantity
 from app import commercial_service as commerce, delivery_catalog as catalog, management_models as management
 from app.brazilian_fields import normalize_tax_document
 from app.business_profile_schemas import ProfileModel
@@ -115,7 +116,7 @@ async def receive(db, tenant, access, payload):
              "amount":total,"due":payload.due_on,"entry":entry["id"],"stamp":stamp,"actor":access.account_id})
         for line in sorted(payload.items, key=lambda item: item.variant_id):
             inv = await catalog.locked_inventory(db,tenant,line.variant_id)
-            if inv["mode"]!="tracked" or not inv["valid_until"] or inv["valid_until"]<=stamp:
+            if available_quantity(inv, stamp) is None:
                 raise HTTPException(409,"Registre uma contagem atual do produto antes de receber a compra.")
             if inv["quantity_on_hand"] + line.quantity > catalog.MAX_QUANTITY:
                 raise HTTPException(422,"A entrada excede o limite de estoque")

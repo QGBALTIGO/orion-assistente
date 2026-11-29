@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from app.catalog_api import Actor, authenticate
 from app.csv_export import csv_document
+from app.inventory_availability import CURRENT_SQL
 from app.delivery_catalog import ITEMS_FROM, LIMIT
 from app.delivery_containers import LOAN_DELTA
 from app.delivery_orders import ORDERS
@@ -56,11 +57,11 @@ INVENTORY = f"""
       SELECT cast(v.id AS text) AS row_id,p.name AS product,v.name AS variant,v.sku,d.category,m.preset_image,m.photo_url,
           coalesce(d.unit,'un') AS unit,(p.active AND v.active) AS active,
           i.quantity_on_hand,i.reserved_quantity,
-          CASE WHEN i.mode='tracked' AND i.observed_at<=now() AND i.valid_until>now()
+          CASE WHEN ({CURRENT_SQL})
             THEN i.quantity_on_hand-i.reserved_quantity END AS available,
           coalesce(d.minimum_quantity,0) AS minimum_quantity,
           CASE WHEN i.mode<>'tracked' THEN 'unknown'
-               WHEN i.observed_at>now() OR i.valid_until<=now() THEN 'stale'
+               WHEN NOT ({CURRENT_SQL}) THEN 'stale'
                WHEN p.active AND v.active
                  AND i.quantity_on_hand-i.reserved_quantity<=coalesce(d.minimum_quantity,0) THEN 'low'
                ELSE 'tracked' END AS stock_status

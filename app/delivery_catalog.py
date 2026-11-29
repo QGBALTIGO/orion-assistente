@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from app import commercial_service as commerce
 from app.business_profile_schemas import ProfileModel, ShortText
+from app.inventory_availability import DELIVERY_LEDGER, CURRENT_SQL, available_quantity
 from app.commercial_schemas import IdempotencyKey, Product, StockObservation, Variant
 from app.delivery_product_media import PRODUCT_IMAGES, image_url, tenant_photo
 
@@ -110,14 +111,14 @@ async def list_items(db, tenant, *, search, category, status_filter, low_stock, 
             v.price_kind, v.unit_price_cents, v.active AS variant_active, v.revision AS variant_revision,
             p.id AS product_id, p.name AS name, p.description, p.active AS product_active,
             p.synonyms,p.faqs,p.official_benefits,p.revision AS product_revision,
-            i.mode,i.quantity_on_hand,i.reserved_quantity,i.valid_until,i.revision AS inventory_revision,
+            i.mode,i.quantity_on_hand,i.reserved_quantity,i.observed_at,i.valid_until,i.source=:ledger AS stock_managed,i.revision AS inventory_revision,
             d.category,COALESCE(d.unit,'un') AS unit,d.purchase_cost_cents,
             COALESCE(d.minimum_quantity,0) AS minimum_quantity,d.barcode,
             COALESCE(d.sell_internally,true) AS sell_internally,
             COALESCE(d.allow_delivery,true) AS allow_delivery,COALESCE(d.allow_pickup,true) AS allow_pickup,
             COALESCE(d.allow_storefront,true) AS allow_storefront,d.exchange_container_id,w.name AS exchange_container_name,
             m.brand,m.preset_image,m.photo_url
-        """ + ITEMS_FROM + """
+        """ + ITEMS_FROM + f"""
         WHERE v.tenant_id=:t
           AND (:search='' OR position(lower(:search) in lower(concat_ws(' ',p.name,v.name,v.sku,d.barcode,m.brand)))>0)
           AND (:category='' OR d.category=:category)
@@ -126,10 +127,10 @@ async def list_items(db, tenant, *, search, category, status_filter, low_stock, 
                AND COALESCE(d.sell_internally,true)
                AND (:sale_mode<>'delivery' OR COALESCE(d.allow_delivery,true))
                AND (:sale_mode<>'pickup' OR COALESCE(d.allow_pickup,true))))
-          AND (NOT :low OR (p.active AND v.active AND i.mode='tracked' AND i.valid_until>now()
+          AND (NOT :low OR (p.active AND v.active AND ({CURRENT_SQL})
                             AND i.quantity_on_hand-i.reserved_quantity<=COALESCE(d.minimum_quantity,0)))
         ORDER BY lower(p.name), lower(v.name),v.id LIMIT :limit OFFSET :offset
-    """), {"t": tenant, "search": search.strip(), "category": category, "status": status_filter,
+    """), {"t": tenant, "ledger": DELIVERY_LEDGER, "search": search.strip(), "category": category, "status": status_filter,
             "low": low_stock, "limit": LIMIT + 1, "offset": offset, "sale_mode": sale_mode})).mappings().all()
     categories = (await db.execute(text("""
         SELECT DISTINCT category FROM delivery_variant_details WHERE tenant_id=:t ORDER BY category
@@ -174,7 +175,8 @@ async def annotate_whatsapp_channels(db,tenant,items):
         elif allowed is None:
             status="not_eligible"
         else:
-            status="ready" if wa.in_stock(allowed,now) else "stock_unavailable"
+            balance = available_quantity(allowed, now)
+            status = "stock_unverified" if balance is None else "stock_empty" if balance == 0 else "ready"
         item["whatsapp_catalogue_status"]=status
 
 
@@ -276,8 +278,10 @@ async def locked_inventory(db, tenant, variant_id):
 
 async def record_count(db, tenant, access, current, quantity, movement, moved, note=None, *, related_purchase=None):
     stamp = commerce.now_utc()
+    managed = movement in {"initial", "count"} or current["source"] == DELIVERY_LEDGER
     observation = StockObservation(mode="tracked", quantity_on_hand=quantity, observed_at=stamp,
-                                   valid_until=stamp + timedelta(hours=24), source="delivery_panel")
+                                   valid_until=stamp + timedelta(hours=24),
+                                   source=DELIVERY_LEDGER if managed else "delivery_panel")
     return await commerce.write_stock(db, tenant, current, observation, access, event_details={
         "movement": movement, "quantity": moved, "before": current["quantity_on_hand"],
         "after": quantity, "note": note,
@@ -389,7 +393,7 @@ async def adjust(db, tenant, access, variant_id, payload):
             commerce.conflict("O estoque foi alterado. Confira o saldo antes de registrar a movimentação.")
         quantity = payload.quantity
         if payload.movement != "count":
-            if current["mode"] != "tracked" or current["valid_until"] <= commerce.now_utc():
+            if available_quantity(current, commerce.now_utc()) is None:
                 commerce.conflict("Registre uma contagem atual antes de lançar entradas ou saídas.")
             delta = quantity if payload.movement == "purchase" else -quantity
             quantity = current["quantity_on_hand"] + delta
