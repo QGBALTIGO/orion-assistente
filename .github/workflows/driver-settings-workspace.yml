@@ -29,6 +29,8 @@ jobs:
       SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_test
       REDIS_URL: redis://127.0.0.1:6379/15
       REQUIRE_POSTGRES_TESTS: '1'
+      ORION_INTAKE_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      ORION_REQUIRE_INTAKE_REDIS_TEST: '1'
       SETTINGS_REVISION: ${{ github.sha }}
       SETTINGS_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:driver-settings-${{ github.sha }}
     steps:
@@ -58,13 +60,13 @@ jobs:
           alembic -n fiscal upgrade head
           alembic -n fleet upgrade head
       - name: Perfil autorizado, senha, sessões e regressões em PostgreSQL
-        run: python -m pytest -q -ra tests/integration/test_delivery_logistics_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py tests/integration/test_delivery_storefront_postgres.py tests/integration/test_account_self_service.py tests/integration/test_scoped_panel_account_postgres.py
+        run: python -m pytest -q -ra tests/integration/test_delivery_logistics_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py tests/integration/test_delivery_storefront_postgres.py tests/integration/test_account_self_service.py tests/integration/test_panel_session_pool_redis.py tests/integration/test_driver_settings_security.py
       - name: Regressao de interface
         run: |
           set -euo pipefail
           node --check app/static/orion-delivery-driver.js
           npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
-          node --test ui-tests/delivery-*.test.mjs ui-tests/orion-suite.test.mjs ui-tests/orion-finance-mobile.test.mjs
+          node --test ui-tests/delivery-*.test.mjs ui-tests/orion-suite.test.mjs ui-tests/orion-finance-mobile.test.mjs ui-tests/member-account-settings.test.mjs
       - name: Chromium e WebKit - configurações, senha, GPS e preferências
         run: |
           set -euo pipefail

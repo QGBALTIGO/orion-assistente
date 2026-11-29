@@ -29,6 +29,23 @@ def main():
                     addition=expected[len(previous):]
                     if addition and actual.count(addition)==1 and actual.replace(addition,b"",1)==originals[name]:
                         continue
+            if name=="app/account_auth.py":
+                # Preserve unrelated production authentication improvements.
+                # Prove the two reviewed hunks are the only mutations by reversing
+                # the exact patch on a copy and comparing with the original bytes.
+                one_patch=subprocess.check_output(["git","diff","--no-ext-diff",PREDECESSOR,revision,"--",name])
+                with tempfile.TemporaryDirectory() as verify_dir:
+                    verification=Path(verify_dir)
+                    target=verification/name
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    target.write_bytes(actual)
+                    run("git","apply","--reverse","--check","-",cwd=verification,input=one_patch)
+                    run("git","apply","--reverse","-",cwd=verification,input=one_patch)
+                    assert target.read_bytes()==originals[name], "Unexpected authentication mutation"
+                assert b"payload.current_password.encode('utf-8')" in actual
+                assert b'row["auth_version"] != data.get("auth_version")' in actual
+                print("Verified only the targeted password hardening on the active authentication module")
+                continue
             raise RuntimeError(f"Unexpected source divergence: {name}")
         verified={name:(source/name).read_bytes() for name in FILES}
         (root/"Dockerfile").write_text(f'FROM {BASE}\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision="{revision}"\n')
