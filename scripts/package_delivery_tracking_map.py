@@ -17,11 +17,25 @@ def main():
                 dest=source/name;dest.parent.mkdir(parents=True,exist_ok=True)
                 run("docker","cp",f"{cid}:/srv/app/{name}",str(dest))
         finally:run("docker","rm",cid)
+        originals={name:(source/name).read_bytes() for name in FILES}
         patch=subprocess.check_output(["git","diff","--no-ext-diff",PREDECESSOR,revision,"--",*FILES])
         run("git","apply","--check","-",cwd=source,input=patch)
         run("git","apply","-",cwd=source,input=patch)
         for name in FILES:
-            if (source/name).read_bytes()!=Path(name).read_bytes():raise RuntimeError(f"Unexpected source divergence: {name}")
+            actual=(source/name).read_bytes()
+            expected=Path(name).read_bytes()
+            if actual==expected:continue
+            # CSS has a concurrent release containing unrelated styling.
+            # Verify that this overlay ONLY adds the reviewed suffix, preserving
+            # every byte from the current production image.
+            if name=="app/static/orion-delivery-dashboard.css":
+                prior=subprocess.check_output(["git","show",f"{PREDECESSOR}:{name}"])
+                if expected.startswith(prior):
+                    addition=expected[len(prior):]
+                    if addition and actual.count(addition)==1 and actual.replace(addition,b"",1)==originals[name]:
+                        print(f"Preserved concurrent styles in {name}")
+                        continue
+            raise RuntimeError(f"Unexpected source divergence: {name}")
         for name in NEW:
             dest=source/name;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(name,dest)
         (root/"Dockerfile").write_text(f'FROM {BASE}\nCOPY source/ /srv/app/\nLABEL org.opencontainers.image.revision="{revision}"\n')
