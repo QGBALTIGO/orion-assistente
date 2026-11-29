@@ -9,6 +9,7 @@ import tempfile
 BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:30f9545eefa26af4dedc90e8482d834a78e4062bd19e99560dcfff6a89d8d58f"
 PREDECESSOR = "501c96c1dedc49b2c2136f88642c25140cc171b8"
 SHARED = [
+    "alembic.ini",
     "app/main.py",
     "app/plan_permissions.py",
     "app/workspace_policy.py",
@@ -49,8 +50,6 @@ def main():
             "app/fiscal",
             "app/static/orion-fiscal.js",
             "scripts/fiscal_migrations.py",
-            "alembic/versions/0120_fiscal_workspace.py",
-            "alembic/versions/0121_fiscal_certificates.py",
         ):
             source = Path(name)
             target = tree / name

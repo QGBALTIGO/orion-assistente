@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0120_fiscal_workspace"
-down_revision = "0119_delivery_invite_email"
+down_revision = None
 branch_labels = None
 depends_on = None
 

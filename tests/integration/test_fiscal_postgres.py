@@ -18,6 +18,7 @@ from app.fiscal.api import router
 from fiscal_fixtures import BUYER, certificate, incoming
 from test_delivery_catalog_postgres import business, complete_delivery_setup, new_product
 from test_delivery_orders_postgres import order_payload, stock, receipts
+from test_onboarding_postgres import onboarding_db  # noqa: F401, pytest fixture
 
 pytestmark = pytest.mark.integration
 
@@ -159,3 +160,53 @@ async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):
     async with http_for(Actor("member", account_id=ctx.other)) as outsider:
         assert (await outsider.get(path + "/incoming/" + identity + "/xml")).status_code == 403
     assert (await http.post(path + "/incoming", content=b" " * 700000)).status_code == 413
+
+
+async def test_certificate_password_envelope_access_and_remove(fiscal, monkeypatch, tmp_path):
+    import json
+    import os
+    from argon2 import PasswordHasher
+    from cryptography.hazmat.primitives import serialization
+
+    ctx, tenant, http, root = fiscal
+    path = root + "/fiscal"
+    assert (await http.put(path + "/setup", json=company())).status_code == 200
+    _, _, ca, pfx = certificate(BUYER)
+    trust = tmp_path / "ca.pem"
+    trust.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setenv("ORION_FISCAL_CA_FILE", str(trust))
+    monkeypatch.setenv("ORION_FISCAL_KEYRING", json.dumps({"test": b64encode(os.urandom(32)).decode()}))
+    monkeypatch.setenv("ORION_FISCAL_ACTIVE_KEY", "test")
+    password = "conta-sintetica"
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("UPDATE panel_accounts SET password_hash=:hash WHERE id=:id"),
+            {"hash": PasswordHasher().hash(password), "id": ctx.new_actor.account_id},
+        )
+    command = {
+        "action": "replace",
+        "password": "outra",
+        "passphrase": "fixture-password",
+        "pfx": b64encode(pfx).decode(),
+    }
+    assert (await http.post(path + "/certificate/manage", json=command)).status_code == 403
+    assert (
+        await http.post(path + "/certificate/manage", json={**command, "password": password})
+    ).status_code == 200
+    data = (await http.get(path + "/setup")).json()
+    assert data["certificate"]["revocation"] == "unverified"
+    assert set(data["certificate"]) == {"fingerprint", "expires_at", "revocation"}
+    async with ctx.runtime() as db:
+        with pytest.raises(DBAPIError):
+            async with tenant_transaction(db, tenant):
+                await db.execute(text("SELECT sealed FROM fiscal_certificates"))
+    async with http_for(Actor("member", account_id=ctx.other)) as outsider:
+        assert (
+            await outsider.post(
+                path + "/certificate/manage", json={"action": "remove", "password": password}
+            )
+        ).status_code == 403
+    assert (
+        await http.post(path + "/certificate/manage", json={"action": "remove", "password": password})
+    ).status_code == 200
+    assert (await http.get(path + "/setup")).json()["certificate"] is None

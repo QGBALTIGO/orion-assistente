@@ -54,6 +54,7 @@ jobs:
           python -m pip install -c requirements.lock '.[test]' -r tests/e2e/requirements.txt
           PGPASSWORD=synthetic-test-pg psql -h 127.0.0.1 -U postgres -d orion_test -v ON_ERROR_STOP=1 -v db_name=orion_test -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
           alembic upgrade head
+          alembic -n fiscal upgrade head
       - name: PostgreSQL, assinatura, isolamento e regressão
         run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py
       - uses: docker/login-action@v3
