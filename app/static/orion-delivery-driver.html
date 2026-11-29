@@ -92,7 +92,10 @@
   <div id="stats" class="os-delivery-dashboard-metrics" aria-label="Indicadores das entregas"></div>
   <div id="driver-vehicle"></div><div id="next-delivery"></div><div id="home-shortcuts"></div>
 </div>
-<div id="view-orders" class="view" hidden><h1>Pedidos</h1><p class="subtitle">Selecione e organize suas próximas entregas.</p><div id="offers"></div><section id="batch-workspace" hidden><h2>Pedidos disponíveis</h2><div id="available-orders"></div></section><p id="orders-legacy" hidden>A distribuidora atribui seus pedidos diretamente.</p></div>
+<div id="view-orders" class="view os-delivery-dashboard" hidden>
+  <header class="os-delivery-dashboard-header driver-orders-header"><div class="odd-heading"><span class="odd-eyebrow"><span data-icon="orders"></span> Operação</span><h1>Pedidos</h1><p>Escolha suas próximas entregas.</p></div><span id="orders-sync" class="driver-orders-sync" role="status">Conectando</span></header>
+  <div id="offers"></div><section id="batch-workspace" aria-label="Pedidos disponíveis" hidden><div id="available-orders"></div></section><p id="orders-legacy" class="card os-card" hidden>Os pedidos atribuídos pela empresa aparecem aqui.</p>
+</div>
 <div id="view-route" class="view" hidden><div class="heading-row"><div><h1>Minha rota</h1><p class="subtitle">Confira a carga e acompanhe suas paradas.</p></div><button id="focus-button" data-action="focus" type="button" hidden>Modo entrega</button></div><div id="route-load"></div><div id="route-toolbar"></div><div id="queue"></div></div>
 <div id="view-focus" class="view" hidden><button class="secondary" data-view="route" type="button">Voltar à rota</button><div id="focus-content"></div></div>
 <div id="view-cash" class="view" hidden><h1>Meu caixa</h1><p class="subtitle">Recebimentos registrados nas suas entregas nos últimos 7 dias.</p><div id="cash-content"></div></div>

@@ -4,6 +4,7 @@ Reservation changes assignment only; dispatch uses the existing order transition
 No financial or inventory posting is introduced by reserving or loading.
 """
 import os
+import math
 from collections import Counter
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
@@ -60,11 +61,36 @@ class StartRoute(Selection):
         return self
 
 
+def distance_band(origin, destination):
+    """Coarse straight-line range only; never expose delivery coordinates."""
+    if not origin or not isinstance(destination, dict):
+        return None
+    try:
+        a,b,c,d=(float(origin["latitude"]),float(origin["longitude"]),float(destination["latitude"]),float(destination["longitude"]))
+        if not all(math.isfinite(x) for x in (a,b,c,d)) or max(abs(a),abs(c))>90 or max(abs(b),abs(d))>180:
+            return None
+        h=math.sin(math.radians(c-a)/2)**2+math.cos(math.radians(a))*math.cos(math.radians(c))*math.sin(math.radians(d-b)/2)**2
+        km=6371*2*math.asin(math.sqrt(min(1,max(0,h))))
+        return next((upper for upper in (1,3,5,10,20) if km<=upper),21)
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
+
 async def available(db, tenant, person):
     if not enabled(tenant) or not person["shift_started_at"] or not person["available"]:
         return []
+    origin=(await db.execute(text("""SELECT latitude,longitude FROM delivery_driver_access
+        WHERE tenant_id=:t AND courier_id=:c AND available AND sharing_key IS NOT NULL
+          AND location_at>=now()-interval '30 seconds' AND location_at>=shift_started_at"""),
+        {"t":tenant,"c":person["courier_id"]})).mappings().one_or_none()
     rows = (await db.execute(text("""
         SELECT o.id,o.revision,q.total_cents,o.created_at,d.scheduled_at,
+            d.logistics_snapshot->'tracking_destination' AS private_destination,
+            coalesce(s.change_for_cents,d.change_for_cents) AS change_for_cents,
+            (SELECT CASE WHEN p.confirmed_at IS NULL THEN 'pending' ELSE 'confirmed' END
+             FROM delivery_pix_orders p WHERE (p.tenant_id,p.order_id)=(o.tenant_id,o.id)) AS pix_state,
+            (SELECT coalesce(sum(cp.exchange_quantity),0) FROM delivery_order_container_plans cp
+             WHERE cp.tenant_id=o.tenant_id AND cp.order_id=o.id) AS return_units,
             jsonb_build_object('neighborhood',d.address->>'neighborhood',
                 'city',d.address->>'city','state',d.address->>'state') AS address,
             coalesce(s.payment_preference,d.tender_preference) AS payment_preference,
@@ -82,7 +108,13 @@ async def available(db, tenant, person):
             OR (a.status='offered' AND a.expires_at<=now()))
         ORDER BY coalesce(d.scheduled_at,o.created_at),o.created_at,o.id LIMIT :lim
     """), {"t":tenant,"lim":QUEUE_LIMIT})).mappings().all()
-    return [dict(r) for r in rows]
+    result=[]
+    for row in rows:
+        public=dict(row)
+        point=public.pop("private_destination",None)
+        public["distance_band"]=distance_band(origin,point)
+        result.append(public)
+    return result
 
 
 async def active_count(db, tenant, person):
