@@ -185,3 +185,44 @@ def incoming(key, certificate, recipient=BUYER, environment="2"):
         ],
     )
     return etree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def signed_sale(key, cert, variant_id, model="55", series=1, number=1, unit_cents=100):
+    """Local homologation packets, detached from any supplier or official service."""
+    from copy import deepcopy
+
+    ns = "{http://www.portalfiscal.inf.br/nfe}"
+    incoming_root = etree.fromstring(incoming(key, cert))
+    root = deepcopy(incoming_root.find(ns + "NFe"))
+    root.remove(root.find("{http://www.w3.org/2000/09/xmldsig#}Signature"))
+    info = root.find(ns + "infNFe")
+    ide = info.find(ns + "ide")
+    body = "502611" + ISSUER + model + f"{series:03d}{number:09d}" + "1" + "12345678"
+    access = body + check_digit(body)
+    info.set("Id", "NFe" + access)
+    for label, value in (
+        ("mod", model),
+        ("serie", str(series)),
+        ("nNF", str(number)),
+        ("cDV", access[-1]),
+        ("tpImp", "4" if model == "65" else "1"),
+    ):
+        ide.find(ns + label).text = value
+    prod = info.find(ns + "det/" + ns + "prod")
+    prod.find(ns + "cProd").text = str(variant_id)
+    from decimal import Decimal
+
+    val = f"{Decimal(unit_cents) / 100:.2f}"
+    for label in ("vUnCom", "vProd", "vUnTrib"):
+        prod.find(ns + label).text = val
+    for label in ("vProd", "vNF"):
+        info.find(ns + "total/" + ns + "ICMSTot/" + ns + label).text = val
+    info.find(ns + "pag/" + ns + "detPag/" + ns + "vPag").text = val
+    if model == "65":
+        supl = etree.SubElement(root, ns + "infNFeSupl")
+        etree.SubElement(supl, ns + "qrCode").text = (
+            "http://www.dfe.ms.gov.br/nfce/qrcode?p=" + access + "|3|2"
+        )
+        etree.SubElement(supl, ns + "urlChave").text = "www.dfe.ms.gov.br/nfce/consulta"
+    sign(root, info, key, cert)
+    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)

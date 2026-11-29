@@ -8,17 +8,21 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from fiscal_fixtures import BUYER, certificate, incoming
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from test_delivery_catalog_postgres import (
+    business,
+    complete_delivery_setup,
+    new_product,
+)
+from test_delivery_orders_postgres import order_payload, receipts, stock
+from test_onboarding_postgres import onboarding_db  # noqa: F401, pytest fixture
 
 from app.catalog_api import Actor, authenticate
 from app.database import tenant_transaction
 from app.delivery_api import router as delivery_router
 from app.fiscal.api import router
-from fiscal_fixtures import BUYER, certificate, incoming
-from test_delivery_catalog_postgres import business, complete_delivery_setup, new_product
-from test_delivery_orders_postgres import order_payload, stock, receipts
-from test_onboarding_postgres import onboarding_db  # noqa: F401, pytest fixture
 
 pytestmark = pytest.mark.integration
 
@@ -28,7 +32,9 @@ def http_for(actor):
     app.include_router(delivery_router)
     app.include_router(router)
     app.dependency_overrides[authenticate] = lambda: actor
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://orion.test")
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://orion.test"
+    )
 
 
 @pytest_asyncio.fixture
@@ -45,6 +51,8 @@ async def fiscal(onboarding_db, monkeypatch):
         finally:
             async with ctx.migration.begin() as db:
                 for table in (
+                    "fiscal_submission_evidence",
+                    "fiscal_submissions",
                     "fiscal_purchase_links",
                     "fiscal_audit",
                     "fiscal_inbox",
@@ -55,7 +63,9 @@ async def fiscal(onboarding_db, monkeypatch):
                     "fiscal_certificates",
                     "fiscal_establishments",
                 ):
-                    await db.execute(text(f"DELETE FROM {table} WHERE tenant_id=:t"), {"t": tenant})
+                    await db.execute(
+                        text(f"DELETE FROM {table} WHERE tenant_id=:t"), {"t": tenant}
+                    )
 
 
 def company():
@@ -72,17 +82,27 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
     ctx, tenant, http, root = fiscal
     path = root + "/fiscal"
     assert (await http.get(path + "/setup")).json()["configured"] is False
-    versions = await asyncio.gather(*(http.put(path + "/setup", json=company()) for _ in range(2)))
-    assert sorted(r.status_code for r in versions) == [200, 409], [r.text for r in versions]
+    versions = await asyncio.gather(
+        *(http.put(path + "/setup", json=company()) for _ in range(2))
+    )
+    assert sorted(r.status_code for r in versions) == [200, 409], [
+        r.text for r in versions
+    ]
     setup = (await http.get(path + "/setup")).json()
     assert not setup["production_enabled"] and not setup["official_homologation"]
     assert (
-        await http.put(path + "/setup", json={**company(), "revision": 1, "models": ["57"]})
+        await http.put(
+            path + "/setup", json={**company(), "revision": 1, "models": ["57"]}
+        )
     ).status_code == 422
     series = {"model": "55", "environment": "2", "series": 1, "next_number": 100}
     assert (await http.post(path + "/series", json=series)).status_code == 201
-    assert (await http.post(path + "/series", json={**series, "next_number": 1})).status_code == 409
-    assert (await http.post(path + "/series", json={**series, "environment": "1"})).status_code == 201
+    assert (
+        await http.post(path + "/series", json={**series, "next_number": 1})
+    ).status_code == 409
+    assert (
+        await http.post(path + "/series", json={**series, "environment": "1"})
+    ).status_code == 201
     item = (await http.post(root + "/catalog", json=new_product())).json()
     profile = (
         await http.post(
@@ -97,7 +117,9 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
         )
     ).json()
     assert (
-        await http.put(path + "/variants/" + item["variant_id"], json={"profile_id": profile["id"]})
+        await http.put(
+            path + "/variants/" + item["variant_id"], json={"profile_id": profile["id"]}
+        )
     ).status_code == 200
     payload = await order_payload(http, root, item["variant_id"], 1, mode="counter")
     created = await http.post(root + "/orders", json=payload)
@@ -105,7 +127,9 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
     order = created.json()
     before = await stock(http, root), await receipts(ctx, tenant)
     draft_path = path + "/orders/" + order["id"] + "/draft"
-    drafts = await asyncio.gather(*(http.post(draft_path, json={"model": "55"}) for _ in range(8)))
+    drafts = await asyncio.gather(
+        *(http.post(draft_path, json={"model": "55"}) for _ in range(8))
+    )
     assert {r.status_code for r in drafts} == {200}, [r.text for r in drafts]
     assert len({r.json()["id"] for r in drafts}) == 1
     assert (await http.post(draft_path, json={"model": "65"})).status_code == 409
@@ -115,14 +139,19 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
     assert (await http.get(path + "?period=all")).json()["draft_count"] == 1
     async with http_for(Actor("member", account_id=ctx.other)) as outsider:
         assert (await outsider.get(path + "/setup")).status_code == 403
-        assert (await outsider.post(draft_path, json={"model": "55"})).status_code == 403
+        assert (
+            await outsider.post(draft_path, json={"model": "55"})
+        ).status_code == 403
     async with ctx.runtime() as db:
         async with tenant_transaction(db, ctx.b):
-            assert (await db.execute(text("SELECT count(*) FROM fiscal_drafts"))).scalar_one() == 0
+            assert (
+                await db.execute(text("SELECT count(*) FROM fiscal_drafts"))
+            ).scalar_one() == 0
         with pytest.raises(DBAPIError):
             async with tenant_transaction(db, tenant):
                 await db.execute(
-                    text("UPDATE fiscal_drafts SET total_cents=0 WHERE tenant_id=:t"), {"t": tenant}
+                    text("UPDATE fiscal_drafts SET total_cents=0 WHERE tenant_id=:t"),
+                    {"t": tenant},
                 )
 
 
@@ -133,7 +162,9 @@ async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):
     key, cert, _, _ = certificate()
     raw = incoming(key, cert)
     body = {"xml": b64encode(raw).decode()}
-    replies = await asyncio.gather(*(http.post(path + "/incoming", json=body) for _ in range(5)))
+    replies = await asyncio.gather(
+        *(http.post(path + "/incoming", json=body) for _ in range(5))
+    )
     assert {r.status_code for r in replies} == {200}, [r.text for r in replies]
     assert len({r.json()["id"] for r in replies}) == 1
     identity = replies[0].json()["id"]
@@ -143,11 +174,15 @@ async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):
     preview = await http.get(path + "/incoming/" + identity + "/conference.pdf")
     assert preview.status_code == 200
     doc = PdfReader(BytesIO(preview.content))
-    assert all("AUTORIZAÇÃO NÃO CONSULTADA" in page.extract_text() for page in doc.pages)
+    assert all(
+        "AUTORIZAÇÃO NÃO CONSULTADA" in page.extract_text() for page in doc.pages
+    )
     assert "ITEM SINTETICO" in doc.pages[0].extract_text()
 
     assert (
-        await http.post(path + "/incoming", json={"xml": b64encode(raw + b"\n").decode()})
+        await http.post(
+            path + "/incoming", json={"xml": b64encode(raw + b"\n").decode()}
+        )
     ).status_code == 409
     assert (await http.get(path + "/incoming/" + identity)).json()["details"][
         "verification"
@@ -155,25 +190,44 @@ async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):
     assert await receipts(ctx, tenant) == []
     async with ctx.runtime() as db:
         async with tenant_transaction(db, tenant):
-            assert (await db.execute(text("SELECT count(*) FROM delivery_purchases"))).scalar_one() == 0
+            assert (
+                await db.execute(text("SELECT count(*) FROM delivery_purchases"))
+            ).scalar_one() == 0
         async with tenant_transaction(db, ctx.b):
-            assert (await db.execute(text("SELECT count(*) FROM fiscal_inbox"))).scalar_one() == 0
-    today = (await http.get(path + "/incoming/" + identity)).json()["received_at"].split("T")[0]
+            assert (
+                await db.execute(text("SELECT count(*) FROM fiscal_inbox"))
+            ).scalar_one() == 0
+    today = (
+        (await http.get(path + "/incoming/" + identity))
+        .json()["received_at"]
+        .split("T")[0]
+    )
     from datetime import timedelta
 
     start = date.fromisoformat(today) - timedelta(days=1)
-    zipped = await http.get(path + f"/accounting/received.zip?start={start}&end={today}")
-    assert zipped.status_code == 200, zipped.text[:100] if zipped.status_code != 200 else ""
+    zipped = await http.get(
+        path + f"/accounting/received.zip?start={start}&end={today}"
+    )
+    assert zipped.status_code == 200, (
+        zipped.text[:100] if zipped.status_code != 200 else ""
+    )
     with ZipFile(BytesIO(zipped.content)) as z:
         assert z.read(z.namelist()[0]) == raw
     async with http_for(Actor("member", account_id=ctx.other)) as outsider:
-        assert (await outsider.get(path + "/incoming/" + identity + "/xml")).status_code == 403
-    assert (await http.post(path + "/incoming", content=b" " * 700000)).status_code == 413
+        assert (
+            await outsider.get(path + "/incoming/" + identity + "/xml")
+        ).status_code == 403
+    assert (
+        await http.post(path + "/incoming", content=b" " * 700000)
+    ).status_code == 413
 
 
-async def test_certificate_password_envelope_access_and_remove(fiscal, monkeypatch, tmp_path):
+async def test_certificate_password_envelope_access_and_remove(
+    fiscal, monkeypatch, tmp_path
+):
     import json
     import os
+
     from argon2 import PasswordHasher
     from cryptography.hazmat.primitives import serialization
 
@@ -184,7 +238,9 @@ async def test_certificate_password_envelope_access_and_remove(fiscal, monkeypat
     trust = tmp_path / "ca.pem"
     trust.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     monkeypatch.setenv("ORION_FISCAL_CA_FILE", str(trust))
-    monkeypatch.setenv("ORION_FISCAL_KEYRING", json.dumps({"test": b64encode(os.urandom(32)).decode()}))
+    monkeypatch.setenv(
+        "ORION_FISCAL_KEYRING", json.dumps({"test": b64encode(os.urandom(32)).decode()})
+    )
     monkeypatch.setenv("ORION_FISCAL_ACTIVE_KEY", "test")
     password = "conta-sintetica"
     async with ctx.migration.begin() as db:
@@ -198,9 +254,13 @@ async def test_certificate_password_envelope_access_and_remove(fiscal, monkeypat
         "passphrase": "fixture-password",
         "pfx": b64encode(pfx).decode(),
     }
-    assert (await http.post(path + "/certificate/manage", json=command)).status_code == 403
     assert (
-        await http.post(path + "/certificate/manage", json={**command, "password": password})
+        await http.post(path + "/certificate/manage", json=command)
+    ).status_code == 403
+    assert (
+        await http.post(
+            path + "/certificate/manage", json={**command, "password": password}
+        )
     ).status_code == 200
     data = (await http.get(path + "/setup")).json()
     assert data["certificate"]["revocation"] == "unverified"
@@ -212,18 +272,23 @@ async def test_certificate_password_envelope_access_and_remove(fiscal, monkeypat
     async with http_for(Actor("member", account_id=ctx.other)) as outsider:
         assert (
             await outsider.post(
-                path + "/certificate/manage", json={"action": "remove", "password": password}
+                path + "/certificate/manage",
+                json={"action": "remove", "password": password},
             )
         ).status_code == 403
     assert (
-        await http.post(path + "/certificate/manage", json={"action": "remove", "password": password})
+        await http.post(
+            path + "/certificate/manage",
+            json={"action": "remove", "password": password},
+        )
     ).status_code == 200
     assert (await http.get(path + "/setup")).json()["certificate"] is None
 
 
 async def test_reviewed_incoming_uses_existing_stock_and_payable_exactly_once(fiscal):
-    from fiscal_fixtures import ISSUER
     from uuid import uuid4
+
+    from fiscal_fixtures import ISSUER
 
     ctx, tenant, http, root = fiscal
     path = root + "/fiscal"
@@ -241,11 +306,17 @@ async def test_reviewed_incoming_uses_existing_stock_and_payable_exactly_once(fi
             },
         )
     ).json()
-    await http.put(path + "/variants/" + product["variant_id"], json={"profile_id": profile["id"]})
+    await http.put(
+        path + "/variants/" + product["variant_id"], json={"profile_id": profile["id"]}
+    )
     vendor = (
         await http.post(
             root + "/suppliers",
-            json={"name": "Fornecedor sintético", "cnpj": ISSUER, "idempotency_key": uuid4().hex},
+            json={
+                "name": "Fornecedor sintético",
+                "cnpj": ISSUER,
+                "idempotency_key": uuid4().hex,
+            },
         )
     ).json()
     key, cert, _, _ = certificate()
@@ -259,14 +330,22 @@ async def test_reviewed_incoming_uses_existing_stock_and_payable_exactly_once(fi
     # Synthetic XML is processed only by this isolated test database and never sent over a network.
     async def put_doc(env):
         raw = incoming(key, cert, environment=env)
-        return (await http.post(path + "/incoming", json={"xml": b64encode(raw).decode()})).json()["id"]
+        return (
+            await http.post(path + "/incoming", json={"xml": b64encode(raw).decode()})
+        ).json()["id"]
 
     trial = await put_doc("2")
-    assert (await http.post(f"{path}/incoming/{trial}/purchase", json=action)).status_code == 409
+    assert (
+        await http.post(f"{path}/incoming/{trial}/purchase", json=action)
+    ).status_code == 409
     identity = await put_doc("1")
     route = f"{path}/incoming/{identity}/purchase"
-    assert (await http.post(route, json={**action, "counted": False})).status_code == 422
-    assert (await http.post(route, json={**action, "supplier_id": str(uuid4())})).status_code == 422
+    assert (
+        await http.post(route, json={**action, "counted": False})
+    ).status_code == 422
+    assert (
+        await http.post(route, json={**action, "supplier_id": str(uuid4())})
+    ).status_code == 422
     before = await stock(http, root)
     assert before[0] == 5
     results = await asyncio.gather(*(http.post(route, json=action) for _ in range(6)))
@@ -274,8 +353,12 @@ async def test_reviewed_incoming_uses_existing_stock_and_payable_exactly_once(fi
     purchase = results[0].json()["purchase_id"]
     assert {r.json()["purchase_id"] for r in results} == {purchase}
     assert (await stock(http, root))[0] == before[0] + 1
-    assert (await http.get(f"{path}/incoming/{identity}")).json()["purchase_id"] == purchase
-    assert (await http.post(route, json={**action, "due_on": "2026-12-16"})).status_code == 409
+    assert (await http.get(f"{path}/incoming/{identity}")).json()[
+        "purchase_id"
+    ] == purchase
+    assert (
+        await http.post(route, json={**action, "due_on": "2026-12-16"})
+    ).status_code == 409
     async with ctx.runtime() as db:
         async with tenant_transaction(db, tenant):
             assert (
@@ -285,3 +368,195 @@ async def test_reviewed_incoming_uses_existing_stock_and_payable_exactly_once(fi
                 JOIN financial_entries f ON (f.tenant_id,f.id)=(p.tenant_id,p.financial_entry_id)""")
                 )
             ).one() == (1, 100, "pending")
+
+
+async def test_signed_sale_reservation_worker_loss_and_original_key_recovery(
+    fiscal, monkeypatch
+):
+    from uuid import UUID
+
+    from fiscal_fixtures import ISSUER, signed_sale
+    from lxml import etree
+
+    from app.fiscal import authorizer, submissions, xml
+    from app.fiscal.sales_xml import NS
+
+    ctx, tenant, http, root = fiscal
+    path = root + "/fiscal"
+    await http.put(path + "/setup", json={**company(), "cnpj": ISSUER})
+    await http.post(
+        path + "/series",
+        json={"model": "55", "environment": "2", "series": 1, "next_number": 1},
+    )
+    item = (await http.post(root + "/catalog", json=new_product())).json()
+    profile = (
+        await http.post(
+            path + "/profiles",
+            json={
+                "name": "Ensaio fiscal",
+                "ncm": "00000000",
+                "origin": "0",
+                "unit": "UN",
+                "tax_unit": "UN",
+            },
+        )
+    ).json()
+    await http.put(
+        path + "/variants/" + item["variant_id"], json={"profile_id": profile["id"]}
+    )
+    order = (
+        await http.post(
+            root + "/orders",
+            json=await order_payload(http, root, item["variant_id"], 1, mode="counter"),
+        )
+    ).json()
+    draft = UUID(
+        (
+            await http.post(
+                path + "/orders/" + order["id"] + "/draft", json={"model": "55"}
+            )
+        ).json()["id"]
+    )
+    key, cert, _, _ = certificate()
+    raw = signed_sale(key, cert, item["variant_id"], unit_cents=1250)
+    monkeypatch.setattr(submissions, "get_session_factory", lambda: ctx.runtime)
+    with pytest.raises(PermissionError):
+        await submissions.transact(tenant, submissions.stage, draft, raw, cert)
+    monkeypatch.setenv("ORION_FISCAL_HOMOLOGATION_TENANTS", str(tenant))
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("UPDATE commercial_orders SET revision=revision+1 WHERE id=:o"),
+            {"o": order["id"]},
+        )
+    with pytest.raises(ValueError, match="pedido mudou"):
+        await submissions.transact(tenant, submissions.stage, draft, raw, cert)
+    async with ctx.migration.begin() as db:
+        await db.execute(
+            text("UPDATE commercial_orders SET revision=revision-1 WHERE id=:o"),
+            {"o": order["id"]},
+        )
+    assert (
+        len(
+            set(
+                await asyncio.gather(
+                    *(
+                        submissions.transact(
+                            tenant, submissions.stage, draft, raw, cert
+                        )
+                        for _ in range(5)
+                    )
+                )
+            )
+        )
+        == 1
+    )
+    _, alternate, _, _ = certificate()
+    with pytest.raises(ValueError, match="certificado não corresponde"):
+        await submissions.process(tenant, draft, None, alternate)
+    sent = []
+
+    def drop_after_send(target, data, tls):
+        sent.append(data)
+        raise ConnectionError("synthetic")
+
+    monkeypatch.setattr(authorizer, "exchange", drop_after_send)
+    await asyncio.gather(
+        *(submissions.process(tenant, draft, None, cert) for _ in range(4))
+    )
+    assert len(sent) == 1
+    async with ctx.migration.begin() as db:
+        row = (
+            (
+                await db.execute(
+                    text(
+                        "SELECT state,access_key,digest,attempts FROM fiscal_submissions WHERE tenant_id=:t"
+                    ),
+                    {"t": tenant},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert row["state"] == "uncertain" and row["attempts"] == 1
+        assert (
+            await db.execute(
+                text("SELECT next_number FROM fiscal_series WHERE tenant_id=:t"),
+                {"t": tenant},
+            )
+        ).scalar_one() == 2
+        await db.execute(
+            text("UPDATE fiscal_submissions SET next_check=now() WHERE draft_id=:d"),
+            {"d": draft},
+        )
+    queried = []
+
+    def recovered(model, tls, *, key, expected_digest):
+        queried.append(key)
+        target = authorizer.service(model, True)
+        result = etree.Element(
+            NS + "retConsSitNFe", nsmap={None: NS[1:-1]}, versao="4.00"
+        )
+        for label, value in (
+            ("tpAmb", "2"),
+            ("verAplic", "TESTE"),
+            ("cStat", "100"),
+            ("xMotivo", "Autorizado em ensaio"),
+            ("cUF", "50"),
+            ("dhRecbto", "2026-11-29T14:00:00-04:00"),
+            ("chNFe", key),
+        ):
+            etree.SubElement(result, NS + label).text = value
+        proof = etree.SubElement(
+            etree.SubElement(result, NS + "protNFe", versao="4.00"), NS + "infProt"
+        )
+        for label, value in (
+            ("tpAmb", "2"),
+            ("verAplic", "TESTE"),
+            ("chNFe", key),
+            ("dhRecbto", "2026-11-29T14:00:00-04:00"),
+            ("nProt", "150000000000001"),
+            ("digVal", expected_digest),
+            ("cStat", "100"),
+            ("xMotivo", "Resultado de ensaio"),
+        ):
+            etree.SubElement(proof, NS + label).text = value
+        envelope = etree.Element(etree.QName(authorizer.SOAP, "Envelope"))
+        wrapper = etree.SubElement(
+            etree.SubElement(envelope, etree.QName(authorizer.SOAP, "Body")),
+            etree.QName(target.namespace, "nfeResultMsg"),
+        )
+        wrapper.append(result)
+        return authorizer.interpret(
+            etree.tostring(envelope), model, key, expected_digest
+        )
+
+    monkeypatch.setattr(authorizer, "consult", recovered)
+    await asyncio.gather(
+        *(submissions.process(tenant, draft, None, cert) for _ in range(4))
+    )
+    assert queried == [row["access_key"]] and len(sent) == 1
+    safe = await http.get(f"{path}/drafts/{draft}/homologation/xml")
+    assert safe.status_code == 200 and xml.parse(safe.content).tag == NS + "nfeProc"
+    assert (
+        await http.get(f"{path}/drafts/{draft}/homologation/a4")
+    ).content.startswith(b"%PDF-")
+    async with http_for(Actor("member", account_id=ctx.other)) as stranger:
+        assert (
+            await stranger.get(f"{path}/drafts/{draft}/homologation/xml")
+        ).status_code == 403
+
+    async with ctx.migration.begin() as db:
+        assert (
+            await db.execute(
+                text("SELECT state,protocol FROM fiscal_submissions WHERE draft_id=:d"),
+                {"d": draft},
+            )
+        ).one() == ("authorized", "150000000000001")
+        assert (
+            await db.execute(
+                text(
+                    "SELECT count(*) FROM fiscal_submission_evidence WHERE draft_id=:d"
+                ),
+                {"d": draft},
+            )
+        ).scalar_one() == 2

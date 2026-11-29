@@ -5,15 +5,15 @@ import socket
 import subprocess
 from urllib.parse import urlsplit
 
-from argon2 import PasswordHasher
 import pytest
+import uvicorn
+from argon2 import PasswordHasher
 from playwright.async_api import async_playwright, expect
 from sqlalchemy import text
-import uvicorn
+from test_fiscal_postgres import company, fiscal  # noqa: F401
+from test_onboarding_postgres import onboarding_db  # noqa: F401
 
 from app.main import app
-from test_fiscal_postgres import fiscal, company  # noqa: F401
-from test_onboarding_postgres import onboarding_db  # noqa: F401
 
 
 @pytest.mark.parametrize("browser_name", ["chromium", "webkit"])
@@ -127,7 +127,9 @@ async def test_authentic_fiscal_panel(fiscal, monkeypatch, tmp_path, browser_nam
                     assert await page.evaluate("document.documentElement.scrollWidth") <= 390
 
                     from uuid import uuid4
-                    from fiscal_fixtures import ISSUER, certificate as synthetic_certificate, incoming
+
+                    from fiscal_fixtures import ISSUER, incoming
+                    from fiscal_fixtures import certificate as synthetic_certificate
                     from test_delivery_catalog_postgres import new_product
                     from test_delivery_orders_postgres import stock
 

@@ -1,15 +1,15 @@
 """Bounded, isolated A4 preview of the supplier's NF-e with its verification status on every page."""
 
 import asyncio
-from io import BytesIO
 import os
 import sys
+from io import BytesIO
 
 SLOTS = asyncio.Semaphore(2)
 LIMIT = 6 * 1024 * 1024
 
 
-async def conference_preview(raw: bytes) -> bytes:
+async def conference_preview(raw: bytes, layout="conference") -> bytes:
     try:
         await asyncio.wait_for(SLOTS.acquire(), timeout=1)
     except TimeoutError:
@@ -19,6 +19,7 @@ async def conference_preview(raw: bytes) -> bytes:
             sys.executable,
             "-m",
             "app.fiscal.pdf",
+            layout,
             env={"PATH": os.defpath, "LANG": "C.UTF-8", "OPENBLAS_NUM_THREADS": "1"},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -39,16 +40,31 @@ async def conference_preview(raw: bytes) -> bytes:
         SLOTS.release()
 
 
-def render(raw):
+def render(raw, layout="conference"):
     from brazilfiscalreport.danfe import Danfe
     from fpdf import FPDF
     from pypdf import PdfReader, PdfWriter
+
     from app.fiscal import xml
 
     doc = xml.parse(raw)
     ns = "{http://www.portalfiscal.inf.br/nfe}"
-    if doc.tag != ns + "nfeProc" or doc.findtext(".//" + ns + "ide/" + ns + "mod") != "55":
-        raise ValueError("A prévia exige NF-e de compra.")
+    model = doc.findtext(".//" + ns + "ide/" + ns + "mod")
+    if doc.tag != ns + "nfeProc" or model not in {"55", "65"}:
+        raise ValueError("Documento inválido.")
+    if layout != "conference":
+        if doc.findtext(".//" + ns + "ide/" + ns + "tpAmb") != "2":
+            raise ValueError("A impressão de venda exige homologação.")
+        if layout == "a4" and model == "55":
+            return bytes(Danfe(xml=raw.decode("utf-8-sig")).output())
+        if model == "65" and layout in {"58", "80"}:
+            from brazilfiscalreport.danfce import Danfce, DanfceConfig
+
+            receipt = Danfce(xml=raw.decode("utf-8-sig"), config=DanfceConfig(paper_width=int(layout)))
+            return bytes(receipt.output())
+        raise ValueError("Formato de impressão incompatível com o modelo.")
+    if model != "55":
+        raise ValueError("A conferência exige NF-e de compra.")
     original = bytes(Danfe(xml=raw.decode("utf-8-sig")).output())
     reader = PdfReader(BytesIO(original))
     if len(reader.pages) > 100:
@@ -78,9 +94,12 @@ def render(raw):
 
 if __name__ == "__main__":
     import resource
+
     from app.fiscal.xml import LIMIT as XML_LIMIT
 
     resource.setrlimit(resource.RLIMIT_CPU, (7, 8))
     resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
     resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))
-    sys.stdout.buffer.write(render(sys.stdin.buffer.read(XML_LIMIT + 1)))
+    sys.stdout.buffer.write(
+        render(sys.stdin.buffer.read(XML_LIMIT + 1), sys.argv[1] if len(sys.argv) == 2 else "conference")
+    )

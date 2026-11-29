@@ -12,7 +12,6 @@ from lxml import etree
 
 from app.fiscal.domain import access_key, cnpj
 
-
 LIMIT = 512 * 1024
 FAMILIES = {
     "55": ("nfe", "NFe", "4.00"),
@@ -54,6 +53,8 @@ def schema(model: str, operation: str):
     service = "" if family == "nfe" else prefix
     names = {
         "received": "proc" + prefix,
+        "batch": "enviNFe",
+        "batch_response": "retEnviNFe",
         "document": family,
         "status": "consStatServ" + service,
         "query": "consSit" + prefix,

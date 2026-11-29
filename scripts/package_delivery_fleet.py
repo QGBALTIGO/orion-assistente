@@ -6,8 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
-BASE="ghcr.io/qgbaltigo/orion-assistente-api@sha256:ad833b1a54ad2b4b4886dbfceb4931d5cc6fc85e54adeb1ed71d240ed2707a56"
-PREDECESSOR="dd697e00e44ad844992478eefe18342ae0334dee"
+BASE="ghcr.io/qgbaltigo/orion-assistente-api@sha256:29f4c5b132f9e2a87836eec3ba9bb5d21d35a3a2be0e3cc3509be4dec823f6da"
+PREDECESSOR="c88f7eff35fb377d653823621025333f308e8ecd"
 SHARED=[
     "alembic.ini","app/main.py","app/delivery_api.py","app/delivery_logistics.py",
     "app/delivery_driver.py","app/delivery_driver_api.py","app/delivery_route_batches.py","app/delivery_orders.py",

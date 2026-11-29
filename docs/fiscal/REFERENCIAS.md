@@ -6,8 +6,8 @@ Consulta de 29 de novembro de 2026. Versão de schema, implantação no autoriza
 
 | UF e modelo | Autorizador investigado | Leiaute do pacote local | Evidência local | Homologação oficial e produção Orion |
 | --- | --- | --- | --- | --- |
-| MS · NF-e 55 | SEFAZ MS | 4.00 · PL_010h | XML de status e consulta, NF-e processada sintética, assinatura, conferência e arquivo | Pendentes |
-| MS · NFC-e 65 | SEFAZ MS, domínio próprio da NFC-e | 4.00 · PL_010h | XML de status e consulta | Pendentes. Verificar QR aplicável por versão, ambiente, identificação do adquirente e credenciamento |
+| MS · NF-e 55 | SEFAZ MS | 4.00 · PL_010h | Consulta e lote síncrono, assinatura de venda, NF-e processada sintética, DANFE A4 e recuperação de protocolo | Pendentes |
+| MS · NFC-e 65 | SEFAZ MS, domínio próprio da NFC-e | 4.00 · PL_010h | Consulta e lote síncrono, QR online v3 e DANFE em 58/80 mm, com certificado sintético | Pendentes. Verificar o serviço estadual, consulta do QR e credenciamento do emitente |
 | MS · CT-e 57 | SEFAZ MS | 4.00 · PL_CTe_400_RTC | XML de status e consulta | Pendentes. O pacote mantido pela comunidade requer comparação com os pacotes recentes do portal |
 | MS · MDF-e 58 | SVRS | 3.00 · PL_MDFe_300b | XML de status e consulta | Pendentes. Vincular viagem e documentos, validar frota própria, contratada e eventos |
 | Outras UFs | Definir por modelo e serviços na UF | Sem versão homologada pela Orion | Nenhuma transmissão autorizada | Desabilitadas |

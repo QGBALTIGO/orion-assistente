@@ -125,7 +125,19 @@
         pair('Chave de acesso',row.access_key)+pair('Protocolo informado',row.reported_protocol)+
         pair('Consulta à SEFAZ','Pendente')+pair('Ambiente',row.environment==='1'?'Produção':'Homologação'):
         pair('Pedido',row.order_id)+pair('Origem',row.snapshot.sales_channel)+pair('Total',money(row.total_cents));
-      openDetails(heading,formGrid(body)+'<ul class="os-delivery-order-items">'+items.map(i=>'<li>'+esc(incoming?
+      const h=row.homologation;
+      const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',rejected:'Rejeitado',authorized:'Autorizado em homologação',needs_review:'Revisão necessária'};
+      let stage='';
+      if(!incoming && h){
+        stage=formGrid(pair('Homologação MS',statuses[h.state]||h.state)+pair('Chave de acesso',h.access_key)+
+          (h.last_code?pair('Resposta da SEFAZ',h.last_code+' · '+h.reason):''));
+        if(h.state==='authorized'){
+          const layouts=row.model==='65'?[['xml','XML autorizado'],['58','Imprimir 58 mm'],['80','Imprimir 80 mm']]:[['xml','XML autorizado'],['a4','Abrir DANFE']];
+          stage+='<div class="os-actions">'+layouts.map(([type,label])=>'<a class="os-button os-outline" rel="noopener noreferrer" target="_blank" href="'+
+            esc(basePath+'/drafts/'+id+'/homologation/'+type)+'">'+esc(label)+'</a>').join('')+'</div>';
+        }
+      }
+      openDetails(heading,formGrid(body)+stage+'<ul class="os-delivery-order-items">'+items.map(i=>'<li>'+esc(incoming?
         i.qCom+' '+i.uCom+' · '+i.xProd:i.quantity+' × '+i.product_name)+' '+(!incoming&&!i.fiscal_profile?' · Perfil fiscal pendente':'')+'</li>').join('')+
         '</ul>'+(incoming?'<a class="os-button os-outline" download href="'+esc(basePath+'/incoming/'+id+'/xml')+'">'+icon('download')+'Baixar XML original</a> <a class="os-button os-outline" target="_blank" rel="noopener noreferrer" href="'+esc(basePath+'/incoming/'+id+'/conference.pdf')+'">'+icon('fileCheck')+'Abrir conferência em PDF</a>':''));
     }
