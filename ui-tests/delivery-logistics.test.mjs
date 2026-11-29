@@ -99,7 +99,7 @@ test('an editor can manage the courier roster while the owner controls public ra
   assert.equal(h.document.querySelector('[data-os-action=logistics-schedule]'),null);
 });
 
-test('owner sees real dispatch counts and stale position only on demand',async t=>{
+test('owner automatically sees dispatch counts but never a stale position link',async t=>{
   const h=await makeSuite({initialRoute:'logistica-delivery',permissions:preview,
     configureWindow:window=>window.eval(moduleSource),
     respond:url=>{
@@ -112,13 +112,12 @@ test('owner sees real dispatch counts and stale position only on demand',async t
       return defaultResponse(url);
     }});
   t.after(()=>h.close());await flush();
-  assert.equal(h.calls.some(x=>x.path.endsWith('/logistics/positions')),false);
+  assert.equal(h.calls.some(x=>x.path.endsWith('/logistics/positions')),true);
   h.click('[data-os-action=logistics-positions]');await flush();
   const region=h.document.querySelector('[data-logistics-positions]');
   assert.match(region.textContent,/Aguardando despacho/);
   assert.match(region.textContent,/Desatualizada/);
   assert.match(region.textContent,/Entregador teste/);
-  assert.equal(region.querySelector('a[href^="https://www.openstreetmap.org"]').getAttribute('href'),
-    'https://www.openstreetmap.org/?mlat=-20.4&mlon=-55.7');
+  assert.equal(region.querySelector('a[href^="https://www.openstreetmap.org"]'),null);
   assert.deepEqual(h.errors,[]);
 });
