@@ -15,6 +15,7 @@ def run(browser,width,theme):
     page.on("pageerror",lambda error:errors.append(str(error)))
     html=f'''<!doctype html><html lang="pt-BR" data-theme="{theme}"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="appView" class="app"><aside class="sidebar"><div class="brand">Orion</div></aside><main class="content"><section id="page-original" class="page">Original</section></main></div></body></html>'''
     page.route("https://orion.test/**",lambda route:route.fulfill(status=200,content_type="text/html",body=html) if route.request.is_navigation_request() else route.abort())
+    page.route("https://tile.openstreetmap.org/**",lambda route:route.fulfill(status=200,content_type="image/svg+xml",body='<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#e6eadf"/><path d="M0 60L256 125 M0 190L256 210 M70 0L120 256" stroke="#fff" stroke-width="12" fill="none"/><path d="M0 60L256 125 M0 190L256 210 M70 0L120 256" stroke="#c7cabe" stroke-width="1" fill="none"/></svg>'))
     page.goto("https://orion.test/painel")
     page.add_style_tag(content=legacy_css)
     for name in ("orion-suite.css","orion-delivery-dashboard.css","orion-delivery-editor.css","orion-focus.css"):
@@ -33,6 +34,9 @@ def run(browser,width,theme):
         {id:'23000000-0000-4000-8000-000000000003',name:'Carlos Mendes',active:false,revision:1}
       ];
       window.qa=[];
+      const snapshot=active=>({items:[{courier_id:rows[0].id,name:rows[0].name,available:true,location_at:active?new Date().toISOString():null,latitude:active?-20.45:null,longitude:active?-54.6:null,stale:!active,on_route:active?2:0}],summary:{observed_at:new Date().toISOString(),on_route:active?2:0}});
+      window.EventSource=class{constructor(url){this.url=url;this.handlers={};window.qaStream=this;}addEventListener(n,f){this.handlers[n]=f;}close(){this.closed=true;}};
+      window.qaFleetUpdate=active=>window.qaStream.handlers.positions({data:JSON.stringify(snapshot(active))});
       window.OrionSuite.mount({user:{role:'member',name:'Synthetic',email:'synthetic@example.invalid'},tenants:[{id:tenant,name:'Empresa A',slug:'empresa-a',timezone:'America/Sao_Paulo',role:'owner'}],tenantId:tenant,initialRoute:'entregadores-delivery',openLegacy(){},onRouteChange(){},
       async request(path,method='GET',data){
         if(path.endsWith('/management/permissions'))return {effective_plan};
@@ -40,6 +44,7 @@ def run(browser,width,theme):
           window.qa.push(path);const p=new URL(path,location.href).searchParams;
           return {items:rows.filter(c=>(p.get('active_only')!=='true'||c.active)&&c.name.toLowerCase().includes((p.get('search')||'').toLowerCase())),offset:0,limit:25,has_more:false,portal_path:'/entregador/'+tenant+'/',summary:{total:3,active:2,authorized:2,in_shift:1}};
         }
+        if(path.endsWith('/logistics/positions'))return snapshot(false);
         if(path.endsWith('/portal'))return {email:rows[0].email,revision:1,portal_path:'/entregador/'+tenant+'/'};
         if(path==='/api/v1/admin/accounts/companies/unassigned')return {companies:[]};
         return [];
@@ -57,6 +62,31 @@ def run(browser,width,theme):
         assert host.bounding_box()["x"]>=page.locator("#osSidebar").bounding_box()["width"]-2,width
     for sel in (".od-courier-team",".od-courier-row",".od-courier-actions",".od-courier-profile",".od-courier-details",".od-courier-toolbar",".od-courier-filters"):
         assert team.locator(sel).count() == 0 or team.locator(sel).evaluate_all("es=>es.every(e=>e.scrollWidth<=e.clientWidth+2)"),(width,sel)
+    fleet=host.locator('.od-live-fleet')
+    expect(fleet).to_be_visible()
+    expect(fleet.locator('[data-live-connection]')).to_have_text('Atualizado')
+    expect(fleet.locator('.od-live-empty')).to_have_text('Nenhum GPS ativo')
+    expect(fleet.locator('.od-live-map-tools')).to_be_hidden()
+    expect(fleet.locator('.od-live-credit')).to_be_hidden()
+    assert fleet.locator('.od-live-map').bounding_box()['height'] <= 100,(width,theme)
+    assert fleet.evaluate('e=>e.scrollWidth<=e.clientWidth+2'),width
+    assert 'posição expira' not in fleet.inner_text() and 'corrigir mapa' not in fleet.inner_text()
+    assert fleet.locator('.od-live-title svg path').count()==1
+    page.evaluate('window.qaFleetUpdate(true)')
+    expect(fleet.locator('[data-live-connection]')).to_have_text('Ao vivo')
+    expect(fleet.locator('.od-live-marker')).to_have_count(1)
+    expect(fleet.locator('.od-live-credit a')).to_have_text('© OpenStreetMap')
+    expect(fleet.locator('.od-live-credit')).to_be_visible()
+    expect(fleet.locator('[data-live-fit]')).to_be_visible()
+    assert fleet.locator('.od-live-map').bounding_box()['height']>=220
+    expect(team.locator('[data-live-focus]')).to_have_count(1)
+    fleet.locator('.od-live-marker').click()
+    expect(fleet.locator('[data-live-selected]')).to_contain_text('Ana Maria Souza')
+    fleet.screenshot(path=ART/f'{browser.browser_type.name}-{width}-{theme}-map.png',animations='disabled')
+    page.evaluate('window.qaFleetUpdate(false)')
+    expect(fleet.locator('.od-live-marker')).to_have_count(0)
+    expect(fleet.locator('.od-live-map-tools')).to_be_hidden()
+    expect(team.locator('[data-live-focus]')).to_have_count(0)
     first=team.locator(".od-courier-row").first
     assert first.locator(".od-courier-status .os-badge>.os-icon").count()==1
     assert first.locator(".od-courier-access .os-badge>.os-icon").count()==1

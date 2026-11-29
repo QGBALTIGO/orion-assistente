@@ -1,0 +1,65 @@
+name: Orion - Entregadores mapa padronizado
+on:
+  push:
+    branches: [codex/courier-live-polish-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      POLISH_REVISION: ${{ github.sha }}
+      POLISH_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:courier-polish-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Construir overlay preservando a producao
+        run: python scripts/package_courier_live_polish.py
+      - name: Regressoes de interface e rastreamento
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-delivery-logistics.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-*.test.mjs ui-tests/orion-suite.test.mjs ui-tests/orion-finance-mobile.test.mjs
+      - name: Validar painel no Chromium e WebKit em cinco larguras
+        run: |
+          set -euo pipefail
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          cid=$(docker create "$POLISH_IMAGE")
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          for asset in panel.html orion-suite.js orion-suite.css orion-fields.js orion-delivery-editor.css orion-focus.css orion-appointment-communications.js orion-subscription-dashboard.js; do
+            docker cp "$cid:/srv/app/app/static/$asset" "app/static/$asset"
+          done
+          python tests/e2e/browser_delivery_courier_layout.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: entregadores-visual
+          path: artifacts/delivery-courier-card-polish
+          retention-days: 14
+      - name: Publicar imagem somente depois dos testes
+        run: |
+          set -euo pipefail
+          docker push "$POLISH_IMAGE"
+          digest=$(docker image inspect "$POLISH_IMAGE" --format '{{index .RepoDigests 0}}')
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          echo "RepoDigest=$digest" | tee -a "$GITHUB_STEP_SUMMARY"
