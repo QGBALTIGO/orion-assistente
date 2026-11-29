@@ -1,7 +1,7 @@
 """Overlay cash workspace on the immutable production image."""
 from pathlib import Path
 import os,subprocess,tempfile
-BASE="ghcr.io/qgbaltigo/orion-assistente-api@sha256:e996df77b47004d070c162dfa992347c625aa7b7d0bfa07e75ecd9421ac9caf7"
+BASE="ghcr.io/qgbaltigo/orion-assistente-api@sha256:f7c49ae420d4e4ae95de33a99b432d4ca9e1107e3fde2109c9b97977618f809e"
 PREDECESSOR="3438683ad6e3dbb511f874c473d122a1297fbc1c"
 FILES=["app/delivery_driver_api.py","app/delivery_driver.py","app/static/orion-delivery-driver.js","app/static/orion-delivery-driver.html","app/static/orion-delivery-driver.css"]
 def run(*args,**kw):return subprocess.run(args,check=True,**kw)

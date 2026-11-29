@@ -596,7 +596,7 @@
   }
   function cashSync(){
     const n=el('cash-sync');if(!n)return;
-    const fresh=!!cashData&&!cashFailed&&navigator.onLine&&Date.now()-cashAt<60000;
+    const fresh=!!cashData&&cashData.period===cashPeriod&&cashData.method===cashMethod&&cashData.offset===cashOffset&&!cashFailed&&navigator.onLine&&Date.now()-cashAt<60000;
     const label=!navigator.onLine?'Sem conexão':cashBusy?'Consultando':fresh?'Atualizado':cashFailed||cashData?'Desatualizado':'Conectando';
     if(n.textContent!==label)n.textContent=label;n.dataset.fresh=String(fresh);
     el('cash-content').setAttribute('aria-busy',String(cashBusy));
@@ -613,26 +613,30 @@
     if(!model)return;cashSync();
     for(const b of el('view-cash').querySelectorAll('[data-cash-period]'))b.setAttribute('aria-pressed',String(b.dataset.cashPeriod===cashPeriod));
     const d=cashData;
-    if(!d||d.period!==cashPeriod||d.method!==cashMethod||d.offset!==cashOffset){
+    if(!d||d.period!==cashPeriod){
       cashWrite('<section class="card os-card os-delivery-dashboard-panel driver-cash-empty"><div class="os-delivery-dashboard-empty">'+homeIcon('cash')+'<h3>'+(!navigator.onLine?'Sem conexão':cashFailed?'Recebimentos indisponíveis':'Consultando recebimentos')+'</h3><p>'+(!navigator.onLine?'Conecte-se para consultar os valores.':cashFailed?'Não foi possível consultar este período.':'')+'</p>'+(cashFailed&&navigator.onLine?homeAction('Tentar novamente','cash-retry',true):'')+'</div></section>');return;
     }
+    const currentPage=d.method===cashMethod&&d.offset===cashOffset;
     const total=cents(d.total_cents),count=cents(d.order_count),unreceived=cents(d.unreceived_count);
     const totals=d.totals||{},known=cashMethods.reduce((n,[k])=>n+cents(totals[k]),0),other=Math.max(0,total-known);
-    const metric=(k,label,symbol,amount)=>'<button type="button" class="os-card os-delivery-dashboard-metric driver-cash-metric" data-density="compact" data-cash-method="'+k+'" data-cash-key="metric-'+k+'" aria-pressed="'+String(cashMethod===k)+'"><span class="os-delivery-dashboard-metric-label">'+homeIcon(symbol)+'<span>'+esc(label)+'</span></span><strong>'+money(amount)+'</strong><small>'+ (total?Math.round(amount/total*100):0)+'% do total</small></button>';
+    const metric=(k,label,symbol,amount)=>'<button type="button" class="os-card os-delivery-dashboard-metric driver-cash-metric" data-density="compact" data-cash-method="'+k+'" data-cash-key="metric-'+k+'" aria-pressed="'+String(cashMethod===k)+'"><span class="os-delivery-dashboard-metric-label">'+homeIcon(symbol)+'<span>'+esc(label)+'</span></span><strong>'+money(amount)+'</strong><small><i class="driver-cash-dot" data-method="'+k+'" aria-hidden="true"></i>'+ (total?Math.round(amount/total*100):0)+'% do total</small></button>';
     const periodRange=(d.start_date?d.start_date.slice(8,10)+'/'+d.start_date.slice(5,7)+' – ':'Até ')+(d.end_date?d.end_date.slice(8,10)+'/'+d.end_date.slice(5,7):'');
     const header='<section class="card os-card driver-cash-total"><div class="driver-cash-total-top">'+homeIcon('cash')+'<div><small>Total recebido</small><strong>'+money(total)+'</strong></div><span class="driver-cash-range">'+esc(periodRange)+'</span></div><div class="driver-cash-stats"><div><small>Entregas concluídas</small><strong>'+count+'</strong></div><div><small>Média por entrega</small><strong>'+money(count?Math.round(total/count):0)+'</strong></div></div></section>';
     const cards='<div class="os-delivery-dashboard-metrics driver-cash-methods">'+cashMethods.map(([k,label,symbol])=>metric(k,label,symbol,cents(totals[k]))).join('')+'</div>';
-    const distribution=total?'<div class="driver-cash-distribution" role="img" aria-label="Distribuição por forma de pagamento">'+[...cashMethods.map(([k])=>[k,cents(totals[k])]),['other',other]].filter(([,v])=>v>0).map(([k,v])=>'<span data-method="'+k+'" style="flex-grow:'+v+'" title="'+esc(cashLabel(k)+' · '+money(v))+'"></span>').join('')+'</div>':'';
+    let barStart=0;
+    const distribution=total?'<svg class="driver-cash-distribution" viewBox="0 0 1000 8" preserveAspectRatio="none" role="img" aria-label="Distribuição por forma de pagamento">'+[...cashMethods.map(([k])=>[k,cents(totals[k])]),['other',other]].filter(([,v])=>v>0).map(([k,v])=>{const x=barStart/total*1000,w=v/total*1000;barStart+=v;return '<rect data-method="'+k+'" x="'+x+'" y="0" width="'+w+'" height="8"><title>'+esc(cashLabel(k)+' · '+money(v))+'</title></rect>';}).join('')+'</svg>':'';
     const supplemental=(other||unreceived)?'<div class="driver-cash-extra">'+(other?'<button class="secondary" type="button" data-cash-method="other" data-cash-key="other">Outros <strong>'+money(other)+'</strong></button>':'')+(unreceived?'<button class="secondary" type="button" data-cash-method="unreceived" data-cash-key="unreceived">Sem recebimento <strong>'+unreceived+'</strong></button>':'')+'</div>':'';
-    const rows=(d.items||[]).map(o=>{
+    const rows=(currentPage?d.items||[]:[]).map(o=>{
       const pays=Array.isArray(o.payments)?o.payments:[],amount=cents(o.received_cents),distinct=new Set(pays.map(p=>p.method)),label=distinct.size>1?'Pagamento misto':pays.length?cashLabel(pays[0].method):'Sem recebimento';
       return '<details class="driver-cash-receipt" data-receipt-id="'+esc(o.id)+'"><summary data-cash-key="receipt-'+esc(o.id)+'">'+homeIcon(pays.length?'check':'clock')+'<div><strong>Pedido #'+esc(code(o))+'</strong><small>'+esc(cashDate(o.completed_at,d.timezone))+' · '+esc(label)+'</small></div><strong class="driver-cash-receipt-value">'+money(amount)+'</strong>'+icon('down')+'</summary><div class="driver-cash-breakdown">'+(pays.length?pays.map(p=>'<div><span>'+esc(cashLabel(p.method))+'</span><strong>'+money(cents(p.amount_cents))+'</strong></div>').join(''):'<p>Não há pagamento confirmado vinculado a esta entrega.</p>')+'<div><span>Valor do pedido</span><strong>'+money(cents(o.total_cents))+'</strong></div></div></details>';
     }).join('');
     const filter='<label class="driver-cash-filter"><span>Forma de pagamento</span><select id="cash-method" data-cash-key="method">'+['all','cash','pix','credit_card','debit_card','mixed','other','unreceived'].map(k=>'<option value="'+k+'"'+(cashMethod===k?' selected':'')+'>'+cashLabel(k)+'</option>').join('')+'</select></label>';
     const range=d.filtered_count?((d.offset+1)+'–'+(d.offset+(d.items||[]).length)+' de '+d.filtered_count):'0 recebimentos';
     const nav='<div class="driver-cash-page"><span>'+esc(range)+'</span><div><button class="secondary" type="button" data-action="cash-prev" data-cash-key="prev" aria-label="Página anterior"'+(d.offset?'':' disabled')+'>Anterior</button><button class="secondary" type="button" data-action="cash-next" data-cash-key="next"'+(d.has_more?'':' disabled')+'>Próxima</button></div></div>';
-    const history='<section class="card os-card os-delivery-dashboard-panel driver-cash-history"><header><h2>Histórico de recebimentos</h2></header>'+filter+(rows||'<div class="os-delivery-dashboard-empty">'+homeIcon('cash')+'<h3>'+ (cashMethod==='all'?'Nenhum recebimento no período':'Nenhum resultado')+'</h3><p>'+ (cashMethod==='all'?'As entregas concluídas aparecerão aqui.':'Selecione outra forma de pagamento.')+'</p></div>')+(d.filtered_count?nav:'')+'</section>';
-    cashWrite(header+cards+distribution+supplemental+history+'<p class="driver-cash-note">Valores da empresa vinculados às entregas. Não são saldo de repasse ou remuneração.</p>');
+    const pageStatus=!navigator.onLine?'Sem conexão':cashFailed?'Não foi possível consultar':'Consultando recebimentos';
+    const waiting='<div class="os-delivery-dashboard-empty">'+homeIcon('cash')+'<h3>'+pageStatus+'</h3>'+(cashFailed&&navigator.onLine?homeAction('Tentar novamente','cash-retry',true):'')+'</div>';
+    const history='<section class="card os-card os-delivery-dashboard-panel driver-cash-history"><header><h2>Histórico de recebimentos</h2></header>'+filter+(currentPage?(rows||'<div class="os-delivery-dashboard-empty">'+homeIcon('cash')+'<h3>'+ (cashMethod==='all'?'Nenhum recebimento no período':'Nenhum resultado')+'</h3><p>'+ (cashMethod==='all'?'As entregas concluídas aparecerão aqui.':'Selecione outra forma de pagamento.')+'</p></div>')+(d.filtered_count?nav:''):waiting)+'</section>';
+    cashWrite(header+cards+distribution+supplemental+history+'<p class="driver-cash-note">Por data da entrega. Não é saldo de repasse ou remuneração.</p>');
   }
   async function refreshCash({force=false}={}){
     if(!model||!csrf||!navigator.onLine){cashSync();return;}
@@ -649,7 +653,8 @@
     finally{if(seq===cashSeq){cashBusy=false;renderCash();}}
   }
   function changeCash(period,method='all',offset=0){
-    cashPeriod=period;cashMethod=method;cashOffset=offset;cashSeq++;cashData=null;cashBusy=false;cashFailed=false;cashAt=0;
+    if(cashPeriod!==period)cashData=null;
+    cashPeriod=period;cashMethod=method;cashOffset=offset;cashSeq++;cashBusy=false;cashFailed=false;cashAt=0;
     renderCash();void refreshCash({force:true});
   }
   async function batchRequest(path,data){

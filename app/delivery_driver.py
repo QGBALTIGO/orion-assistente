@@ -458,7 +458,7 @@ async def cash_summary(db,tenant,person,period="today",method="all",offset=0):
     start_day=today-timedelta(days=days-1) if days else None
     start=datetime.combine(start_day,time.min,zone).astimezone(timezone.utc) if start_day else None
     end=datetime.combine(today+timedelta(days=1),time.min,zone).astimezone(timezone.utc)
-    params={"t":tenant,"c":person["courier_id"],"rev":person["revision"],"start":start,"end":end,"zone":tz,"method":method,"offset":offset,"limit":25}
+    params={"t":tenant,"c":person["courier_id"],"rev":person["revision"],"start":start,"end":end,"method":method,"offset":offset,"limit":25}
     result=(await db.execute(text("""
         WITH orders AS (
             SELECT a.order_id AS id,a.updated_at AS completed_at,q.total_cents,
@@ -471,12 +471,15 @@ async def cash_summary(db,tenant,person,period="today",method="all",offset=0):
               AND a.status='fulfilled' AND o.status='fulfilled'
               AND (CAST(:start AS timestamptz) IS NULL OR a.updated_at>=CAST(:start AS timestamptz))
               AND a.updated_at<:end
+        ), receipt_links AS (
+            SELECT id,financial_entry_id FROM orders WHERE financial_entry_id IS NOT NULL
+            UNION
+            SELECT o.id,c.financial_entry_id FROM orders o JOIN delivery_credit_collections c
+                ON c.tenant_id=:t AND c.order_id=o.id
         ), receipts AS (
-            SELECT o.id,coalesce(e.payment_method,'other') AS method,e.amount_cents
-            FROM orders o JOIN financial_entries e ON e.tenant_id=:t AND e.kind='income' AND e.status='paid'
-            AND (e.id=o.financial_entry_id OR EXISTS (
-                SELECT 1 FROM delivery_credit_collections cc WHERE cc.tenant_id=:t
-                AND cc.order_id=o.id AND cc.financial_entry_id=e.id))
+            SELECT l.id,coalesce(e.payment_method,'other') AS method,e.amount_cents
+            FROM receipt_links l JOIN financial_entries e ON e.tenant_id=:t
+                AND e.id=l.financial_entry_id AND e.kind='income' AND e.status='paid'
         ), details AS (
             SELECT o.id,o.completed_at,o.total_cents,
                 coalesce(sum(r.amount_cents),0)::bigint AS received_cents,
@@ -493,17 +496,12 @@ async def cash_summary(db,tenant,person,period="today",method="all",offset=0):
             SELECT * FROM filtered ORDER BY completed_at DESC,id LIMIT :limit OFFSET :offset
         ), methods AS (
             SELECT method,sum(amount_cents)::bigint AS amount FROM receipts GROUP BY method
-        ), daily AS (
-            SELECT (completed_at AT TIME ZONE :zone)::date AS day,sum(received_cents)::bigint AS amount
-            FROM details WHERE completed_at >= :end - interval '30 days'
-            GROUP BY day
         )
         SELECT (SELECT count(*) FROM details) AS order_count,
             (SELECT coalesce(sum(received_cents),0)::bigint FROM details) AS total_cents,
             (SELECT count(*) FROM filtered) AS filtered_count,
             (SELECT count(*) FROM details WHERE received_cents=0) AS unreceived_count,
             (SELECT coalesce(jsonb_object_agg(method,amount),'{}'::jsonb) FROM methods) AS totals,
-            (SELECT coalesce(jsonb_agg(jsonb_build_object('date',day,'amount_cents',amount) ORDER BY day),'[]'::jsonb) FROM daily) AS daily,
             (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY completed_at DESC,id),'[]'::jsonb) FROM page) AS items
     """),params)).mappings().one()
     data=dict(result)

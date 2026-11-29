@@ -471,3 +471,12 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
 .driver-cash-note{font-size:11px;line-height:1.45;color:var(--muted);padding:0 4px}
 @media(min-width:680px){.driver-cash-methods{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:355px){#view-cash .driver-cash-header{padding:13px}#view-cash .driver-cash-metric{padding:9px}#view-cash .driver-cash-metric>strong{font-size:17px}.driver-cash-receipt summary{gap:5px}.driver-cash-receipt-value{font-size:14px}.driver-cash-receipt summary>.os-square-icon{width:25px;height:25px}}
+
+#view-cash .driver-cash-distribution{display:block;width:100%;height:7px}
+.driver-cash-metric>small{display:flex;align-items:center;gap:5px}
+.driver-cash-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--brand)}
+.driver-cash-distribution [data-method=cash],.driver-cash-dot[data-method=cash]{fill:#29a36a;background:#29a36a}
+.driver-cash-distribution [data-method=pix],.driver-cash-dot[data-method=pix]{fill:#3d8dba;background:#3d8dba}
+.driver-cash-distribution [data-method=credit_card],.driver-cash-dot[data-method=credit_card]{fill:#7b68ce;background:#7b68ce}
+.driver-cash-distribution [data-method=debit_card],.driver-cash-dot[data-method=debit_card]{fill:#e1a342;background:#e1a342}
+.driver-cash-distribution [data-method=other]{fill:var(--muted)}
