@@ -1321,6 +1321,7 @@
   function deliveryView(c,canWrite=writable){
     return {
       host:$('osPageBody'),call:(path,method,data)=>request(apiPath('/delivery'+path),method,data),
+      livePath:apiPath('/delivery/logistics/positions/stream'),
       allowed:()=>current(c)&&deliveryPreview(),canWrite,canManagePolicy:()=>writable(true),notify:toast,
       ui:{fiscalEnabled:()=>routePermitted(deliveryFiscalRoute),esc,icon,title,button,field,moneyField,selectField,textField,checkField,empty,loading,badge,money,fmtDate,dateKey,timeLabel,query,brazilianStates,metric,seriesChart,routeButton,requestKey,localISO,imageUploadField},
       openDetails:(heading,content)=>showDialog('delivery-details',heading,content),

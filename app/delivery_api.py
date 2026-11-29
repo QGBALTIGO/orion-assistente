@@ -1,9 +1,13 @@
 """Authenticated routes for the Delivery and Distribution review environment."""
+import asyncio
+import json
 from datetime import date
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -21,6 +25,7 @@ from app import delivery_reports_ops
 from app import delivery_registry
 from app import delivery_performance
 from app import delivery_driver, delivery_fleet as fleet
+from app import delivery_live_events
 from app import delivery_purchasing as purchasing
 from app.catalog_api import Actor, authenticate
 from app.database import get_session_factory, tenant_transaction
@@ -373,6 +378,30 @@ async def driver_access(tenant_id: UUID,courier_id: UUID,actor: Actor = Depends(
 @router.get("/logistics/positions")
 async def driver_positions(tenant_id: UUID,actor: Actor = Depends(authenticate)):
     return await run(actor,tenant_id,delivery_driver.positions,publish=True)
+
+
+@router.get("/logistics/positions/stream")
+async def driver_position_stream(tenant_id: UUID,request: Request,actor: Actor=Depends(authenticate)):
+    # No query-string credentials. Recheck the current session and company role
+    # at every emitted snapshot; the standard endpoint remains a fallback.
+    initial=await scoped_operation(actor,tenant_id,delivery_driver.positions,publish=True)
+    async def snapshot():
+        current=await authenticate(request,authorization=None)
+        return await scoped_operation(current,tenant_id,delivery_driver.positions,publish=True)
+    async def events():
+        async with delivery_live_events.slots:
+            yield "event: positions\ndata: "+json.dumps(jsonable_encoder(initial),separators=(",",":"))+"\n\n"
+            async for _ in delivery_live_events.changes(tenant_id,request):
+                try:
+                    result=await snapshot()
+                except HTTPException:
+                    yield "event: access-ended\ndata: {}\n\n"
+                    return
+                yield "event: positions\ndata: "+json.dumps(jsonable_encoder(result),separators=(",",":"))+"\n\n"
+    if delivery_live_events.slots.locked():
+        raise HTTPException(503,"Central ao vivo ocupada. Use a consulta periódica.")
+    return StreamingResponse(events(),media_type="text/event-stream",headers={
+        "Cache-Control":"no-store, no-transform","X-Accel-Buffering":"no","Referrer-Policy":"no-referrer"})
 
 
 @router.put("/logistics/couriers/{courier_id}/portal")
