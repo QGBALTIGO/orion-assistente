@@ -14,7 +14,7 @@ import CoreLocation
 }
 
 enum PortalPolicy {
-    static let hosts:Set<String> =["orionagenda.pro","orion-assistente-production.up.railway.app"]
+    static let hosts:Set<String> = ["orionagenda.pro","orion-assistente-production.up.railway.app"]
     static func trusted(_ url:URL?) -> (origin:String,tenant:String)? {
         guard let url, let c=URLComponents(url:url,resolvingAgainstBaseURL:false),c.scheme=="https",let h=c.host,hosts.contains(h),c.user==nil,c.password==nil,c.port==nil,c.fragment==nil else{return nil}
         let parts=c.percentEncodedPath.split(separator:"/").map(String.init)
