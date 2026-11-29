@@ -97,8 +97,11 @@ def test_home_states_and_layout(engine,width,height,theme):
         home.get_by_role("button",name="Iniciar expediente").click()
         expect(home.locator("#shift-state")).to_have_text("Disponível para pedidos")
         expect(home.get_by_role("button",name="Pausar pedidos")).to_be_visible()
-        expect(home.locator("#home-geo-status")).to_contain_text("GPS ativo")
+        page.wait_for_function("()=>document.querySelector(\"#shift-state\").dataset.gps===\"normal\"")
+        page.wait_for_timeout(300)
         assert (API+"/location","POST") in calls and (API+"/location","PUT") in calls
+        expect(home.locator("#home-geo-status")).to_be_hidden()
+        assert page.get_by_role("button",name="Parar GPS",exact=True).count()==0
         data["available_orders"]=[order,{**order,"id":"00000000-0000-4000-8000-000000000099","capacity_eligible":False}]
         # Exercise the normal online refresh event without waiting for the polling interval.
         page.evaluate("dispatchEvent(new Event('online'))")
@@ -132,12 +135,112 @@ def test_home_states_and_layout(engine,width,height,theme):
         assert calls[-1]==(API+"/vehicle/unload",{"orders":[ORDER],"checked":True})
         home.get_by_role("button",name="Pausar pedidos").click()
         expect(home.locator("#shift-state")).to_have_text("Indisponível para novos pedidos")
-        expect(home.locator("#home-geo-status")).to_contain_text("Localização desligada")
+        expect(home.locator("#home-geo-status")).to_be_hidden()
         home.get_by_role("button",name="Ficar disponível").click()
         expect(home.locator("#shift-state")).to_have_text("Disponível para pedidos")
         data["vehicle_capacity"]={"managed":False,"allowed":True,"vehicles":[],"active_vehicle":None}
         page.evaluate("dispatchEvent(new Event('online'))")
         expect(home.locator("#driver-vehicle")).to_contain_text("Veículo não cadastrado")
         fit()
+        assert not errors,errors
+        context.close();browser.close()
+
+
+@pytest.mark.parametrize("engine",["chromium","webkit"])
+def test_unified_gps_reload_offline_pause_and_permission(engine):
+    data={"name":"Entregador Sintético","state":"available","orders":[],"available_orders":[],"max_stops":5,"route_v2":True,"vehicle_capacity":{"managed":False,"allowed":True,"vehicles":[],"active_vehicle":None}}
+    calls=[];errors=[];server={"key":None,"reject":False,"fail_shift":False}
+    with sync_playwright() as pw:
+        browser=getattr(pw,engine).launch()
+        context=browser.new_context(viewport={"width":390,"height":844},service_workers="block")
+        page=context.new_page()
+        page.add_init_script("""(()=>{
+          let online=true,watcher=null,deny=false;
+          window.qaGPS={watch:0,clear:0,reads:0,confirms:0};
+          window.confirm=()=>{window.qaGPS.confirms++;return true;};
+          Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>online});
+          window.qaOnline=v=>{online=v;dispatchEvent(new Event(v?'online':'offline'));};
+          const point=()=>({coords:{latitude:-20.45,longitude:-54.6,accuracy:10},timestamp:Date.now()});
+          window.qaFix=()=>watcher?.ok(point());
+          window.qaDeny=()=>{deny=true;watcher?.fail({code:1});};
+          Object.defineProperty(navigator,'geolocation',{value:{
+            watchPosition(ok,fail){window.qaGPS.watch++;watcher={ok,fail};setTimeout(()=>deny?fail({code:1}):ok(point()),15);return 1;},
+            clearWatch(){window.qaGPS.clear++;watcher=null;},
+            getCurrentPosition(ok,fail){window.qaGPS.reads++;setTimeout(()=>deny?fail({code:1}):ok(point()),10);}
+          }});
+        })()""")
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        def route(r):
+            path=urlsplit(r.request.url).path
+            def send(d,status=200):return r.fulfill(status=status,content_type="application/json",body=json.dumps(d))
+            if path=="/auth/me":return send({"csrf":"synthetic","account_id":"synthetic"})
+            if path==API+"/queue":return send(data)
+            if path==API+"/history":return send({"items":[],"totals":{},"has_more":False})
+            if path==API+"/shift":
+                payload=r.request.post_data_json;calls.append(("shift",payload["state"]))
+                if server["fail_shift"]:return send({"detail":"Falha temporária"},503)
+                data["state"]=payload["state"]
+                if data["state"]!="available":server["key"]=None
+                return send({"state":data["state"]})
+            if path==API+"/location":
+                method=r.request.method;payload=r.request.post_data_json;calls.append((method,payload))
+                if data["state"]!="available":return send({"detail":"Pausado"},409)
+                if method=="POST":
+                    server["key"]=payload["sharing_key"]
+                    return send({"sharing_key":server["key"]})
+                if server["reject"]:
+                    server["reject"]=False
+                    return send({"detail":{"code":"gps_session_changed","message":"Sessão alterada"}},409)
+                if payload["sharing_key"]!=server["key"]:return send({"detail":"Sessão alterada"},409)
+                return send({"ok":True,"accepted":True})
+            if path.startswith("/entregador/"):return r.fulfill(status=200,content_type="text/html",body=(STATIC/"orion-delivery-driver.html").read_bytes())
+            f=STATIC/path.rsplit("/",1)[-1]
+            if f.is_file():return r.fulfill(status=200,content_type=mimetypes.guess_type(str(f))[0] or "application/octet-stream",body=f.read_bytes())
+            return r.fulfill(status=404,body="")
+        page.route("https://orion.test/**",route)
+        url="https://orion.test/entregador/"+TENANT+"/"
+        page.goto(url);home=page.locator("#view-home")
+        expect(home.get_by_role("button",name="Pausar pedidos")).to_be_visible()
+        page.wait_for_timeout(400)
+        assert any(m=="PUT" for m,_ in calls),calls
+        assert page.evaluate("qaGPS.confirms")==1
+        assert page.evaluate("qaGPS.watch")==1
+        assert not page.get_by_text("Localização em tempo real",exact=True).count()
+        assert not page.get_by_role("button",name="Parar GPS",exact=True).count()
+        first_key=server["key"];calls.clear()
+        page.reload();expect(home.get_by_role("button",name="Pausar pedidos")).to_be_visible()
+        page.wait_for_timeout(400)
+        assert page.evaluate("qaGPS.confirms")==0
+        assert any(m=="PUT" for m,_ in calls),calls
+        assert server["key"]==first_key
+        assert page.evaluate("qaGPS.watch")==1
+        page.evaluate("qaOnline(false)")
+        expect(home.locator("#home-geo-status")).to_have_text("Sem internet")
+        calls.clear();page.evaluate("qaFix()");page.wait_for_timeout(100)
+        assert not calls
+        assert page.evaluate("qaGPS.clear")==0
+        expect(home.get_by_role("button",name="Pausar pedidos")).to_be_enabled()
+        home.get_by_role("button",name="Pausar pedidos").click()
+        expect(home.locator("#shift-state")).to_have_text("Pedidos pausados")
+        expect(home.locator("#home-geo-status")).to_have_text("Pausa aguardando conexão")
+        assert page.evaluate("qaGPS.clear")==1
+        assert data["state"]=="available"
+        assert page.evaluate("localStorage.getItem('orion-driver-pause:"+TENANT+":synthetic')")=="unavailable"
+        page.evaluate("qaOnline(true)")
+        expect(home.locator("#shift-state")).to_have_text("Indisponível para novos pedidos")
+        assert calls==[("shift","unavailable")],calls
+        expect(home.locator("#home-geo-status")).to_be_hidden()
+        calls.clear()
+        home.get_by_role("button",name="Ficar disponível").click()
+        expect(home.get_by_role("button",name="Pausar pedidos")).to_be_visible()
+        page.wait_for_timeout(400)
+        assert calls[0]==("shift","available")
+        assert any(m=="PUT" for m,_ in calls),calls
+        assert server["key"]!=first_key
+        page.evaluate("qaDeny()")
+        expect(home.locator("#shift-state")).to_have_text("Indisponível para novos pedidos")
+        expect(home.locator("#home-geo-status")).to_contain_text("Permita a localização")
+        assert data["state"]=="unavailable"
+        assert page.evaluate("qaGPS.clear")==2
         assert not errors,errors
         context.close();browser.close()

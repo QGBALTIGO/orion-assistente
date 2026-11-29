@@ -298,7 +298,7 @@
   async function refresh(){
     const attempt=++sequence;
     if(pendingPause){await flushPause();if(pendingPause)return;}
-    const data=await request(api+'/queue');
+    const data=await request(api+'/queue','GET',undefined,12000);
     if(attempt!==sequence||pendingPause)return;
     networkReady=navigator.onLine;
     model=data;el('driver-auth').hidden=true;document.body.classList.remove('auth-mode');el('login').hidden=true;el('activation').hidden=true;el('recovery').hidden=true;el('auth-feedback').textContent='';el('workspace').hidden=false;el('logout').hidden=false;el('retry').hidden=true;
@@ -330,7 +330,7 @@
   }
   async function start({quiet=false}={}){
     let sessionProbe=true;
-    try{const me=await request('/auth/me');sessionProbe=false;csrf=me.csrf;personId=me.account_id||me.email||'';consent=false;permissionBlocked=false;pendingPause=null;try{consent=localStorage.getItem(trackingPreference())==='yes'||sessionStorage.getItem(trackingPreference())==='yes';if(consent)localStorage.setItem(trackingPreference(),'yes');const saved=localStorage.getItem(pausePreference());if(saved==='unavailable'||saved==='off')pendingPause=saved;}catch{}el('logout').hidden=false;
+    try{const me=await request('/auth/me','GET',undefined,12000);sessionProbe=false;csrf=me.csrf;personId=me.account_id||me.email||'';consent=false;permissionBlocked=false;pendingPause=null;try{consent=localStorage.getItem(trackingPreference())==='yes'||sessionStorage.getItem(trackingPreference())==='yes';if(consent)localStorage.setItem(trackingPreference(),'yes');const saved=localStorage.getItem(pausePreference());if(saved==='unavailable'||saved==='off')pendingPause=saved;}catch{}el('logout').hidden=false;
       await refresh();showView('home');void refreshHistory();notice('');
     }catch(error){fault(error,{quiet,sessionProbe});}
   }

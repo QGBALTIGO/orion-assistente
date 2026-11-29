@@ -94,6 +94,16 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         point={"sharing_key":key,"latitude":-20.45,"longitude":-54.6,"observed_at":datetime.now(timezone.utc).isoformat()}
         pos=await driver.put(driver_base+"/location",json=point)
         assert pos.status_code==200,pos.text
+        # A reload can recover the same GPS session without clearing the map.
+        resumed=await driver.post(driver_base+"/location",json={"sharing_key":key})
+        assert resumed.status_code==200 and resumed.json()["sharing_key"]==key
+        competing=await driver.post(driver_base+"/location",json={"sharing_key":str(uuid4())})
+        assert competing.status_code==409 and competing.json()["detail"]["code"]=="gps_in_use"
+        replay=await driver.put(driver_base+"/location",json={**point,"latitude":-21})
+        assert replay.status_code==200 and replay.json()["accepted"] is False
+        wrong_stop=await driver.request("DELETE",driver_base+"/location",json={"sharing_key":str(uuid4())})
+        assert wrong_stop.status_code==200 and wrong_stop.json()["paused"] is False
+        assert (await driver.get(driver_base+"/queue")).json()["state"]=="available"
         operations=(await admin.get(base+"/logistics/positions")).json()
         assert operations["items"][0]["latitude"]==-20.45
         assert operations["summary"]["waiting_dispatch"]==1
@@ -108,6 +118,8 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         assert (await driver.put(driver_base+"/shift",json={"state":"available"})).status_code==200
         await driver.delete(driver_base+"/location")
         assert (await driver.put(driver_base+"/location",json=point)).status_code==409
+        assert (await driver.get(driver_base+"/queue")).json()["state"]=="unavailable"
+        assert (await driver.put(driver_base+"/shift",json={"state":"available"})).status_code==200
         first=await admin.post(route,json=offr)
         assert first.status_code==200,first.text
         operations=(await admin.get(base+"/logistics/positions")).json()
@@ -198,6 +210,8 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         assert not operations["items"]
         assert operations["summary"]["on_route"]==0
         assert operations["summary"]["in_shift"]==0
+        delayed=await driver.put(driver_base+"/shift",json={"state":"unavailable"})
+        assert delayed.status_code==200 and delayed.json()["state"]=="off"
         assert (await admin.put(grant,json={"email":None,"expected_revision":1})).status_code==200
         assert (await driver.get(driver_base+"/queue")).status_code==403
 
