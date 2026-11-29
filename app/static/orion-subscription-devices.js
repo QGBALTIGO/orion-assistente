@@ -60,7 +60,7 @@
     host.classList.add('os-devices');
     host.classList.toggle('os-devices-connection-only',bridge.connectionOnly===true);
     host.classList.toggle('os-devices-simple-connect',simple);
-    let qrFailures=0,waitingSince=null,guideConfirmed=false;
+    let qrFailures=0,waitingSince=null,guideConfirmed=false,lastConnectionState='';
     const guided=()=>!simple||guideConfirmed;
     const invalidateRead=()=>{state.read++;state.loading=false;clearTimeout(pollTimer);pollTimer=null;};
     const elapsedWait=()=>waitingSince!==null&&Date.now()-waitingSince>=20000;
@@ -128,7 +128,7 @@
       if(simple){
         noteWait();
         if(retry&&!state.busy)return '<div class="os-notice os-devices-feedback"><p>A resposta da solicitação ainda não foi confirmada. Você pode retomar a mesma tentativa, sem criar outro dispositivo.</p><div class="os-sd-simple-actions">'+button('Retomar tentativa','retry-pending','os-outline','refresh')+'</div></div>';
-        if(elapsedWait()||state.error)return '<div class="os-sd-simple-wait-message" role="status"><strong>A conexão ainda não foi confirmada.</strong><p>Confira o estado antes de repetir a tentativa.</p><div class="os-sd-simple-actions">'+button('Verificar conexão','reconcile','os-outline','refresh',state.busy?'disabled':'')+'</div></div>';
+        if(elapsedWait()||state.error)return '<div class="os-sd-simple-wait-message" role="status"><strong>A conexão ainda não foi confirmada.</strong><p>O Orion continua consultando o WhatsApp, sem criar outra sessão.</p><div class="os-sd-simple-actions">'+button(state.loading?'Consultando…':'Verificar conexão','reconcile','os-outline','refresh',state.busy||state.loading?'disabled':'')+'</div></div>';
         return '<div class="os-sd-simple-wait-message" role="status">'+loading('Preparando a conexão…')+'</div>';
       }
       return '<section class="os-notice os-devices-feedback"><div><strong>Resultado ainda não confirmado</strong><p>Confira o estado antes de repetir a ação. Nenhum novo comando será enviado automaticamente.</p><div class="os-actions">'+button('Conferir estado','reconcile')+(retry?button('Retomar a mesma solicitação','retry-pending','os-ghost'):'')+'</div></div></section>';
@@ -287,7 +287,7 @@
       else if(!state.busy)resetWait();
       if(!preparedStatus(item)){
         return '<section class="os-card os-sd-simple-card">'+methods+
-          '<div class="os-sd-simple-actions">'+(item.capabilities.connect?button('Conectar WhatsApp','confirm-guide','','link',canWrite()?'':'disabled'):
+          '<div class="os-sd-simple-actions">'+(item.capabilities.connect?button(state.method==='qr'?'Gerar QR Code':'Preparar conexão','confirm-guide','','link',canWrite()?'':'disabled'):
             button('Verificar conexão','refresh','os-outline','refresh',state.busy?'disabled':''))+'</div>'+connectionHealth(item)+'</section>';
       }
       let body;
@@ -340,11 +340,25 @@
       paint('<div class="os-device-settings">'+button('Dispositivos','back','os-ghost os-device-back','left')+'<header class="os-title-row os-device-settings-intro"><div><h1>Configurações do dispositivo</h1><p>'+esc(device()?.name||s.name)+'</p></div></header>'+feedbackHTML()+pendingHTML()+'<form class="os-device-settings-form" data-sd-form="settings">'+general+webhook+proxy+transcription+calls+hours+'<div class="os-form-message" data-sd-form-error role="alert"></div><div class="os-device-settings-actions"><p class="os-help" data-sd-save-status>As alterações só entram em vigor depois de salvar.</p>'+button('Cancelar','back','os-outline')+'<button type="submit" class="os-button"'+(!canWrite()||state.settingsStale?' disabled':'')+'>'+icon('check')+'Salvar configurações</button></div></form></div>');
       state.formFingerprint=formFingerprint();
     }
+    function publishConnectionState(){
+      if(!simple)return;
+      const item=device(),pending=!!(state.pending||state.operation);
+      const status=!state.loaded?'loading':state.stale?'unavailable':item?.status||'unconfigured';
+      const attention=!!item&&reviewRequired(item);
+      const signature=[status,pending,attention,item?.id||'',item?.revision||0].join('|');
+      if(signature===lastConnectionState)return;
+      lastConnectionState=signature;
+      host.dataset.deliveryConnectionStatus=status;
+      host.dataset.deliveryConnectionPending=String(pending);
+      host.dataset.deliveryConnectionAttention=String(attention);
+      host.dispatchEvent(new CustomEvent('orion-delivery-connection-state',{bubbles:true,detail:{status,pending,attention,deviceId:item?.id||null,revision:item?.revision||null}}));
+    }
     function render(){
       if(!state.mounted)return;
       host.setAttribute('aria-busy',String(state.busy||state.loading));
       if(state.view==='settings')return;
       if(state.view==='connect')renderConnection();else renderList();
+      publishConnectionState();
     }
     function refreshPending(){
       host.querySelector('[data-sd-pending]')?.remove();
@@ -401,6 +415,11 @@
         if(!current(epoch,read)||id!==state.id)return;
         if(result?.device?.id!==id)throw Error('foreign_device_response');
         const item=updateDevice(result.device);state.stale=false;
+        if(simple&&state.operation&&result.device.pending_operation===null){
+          // The authenticated detail response confirms the server has no live
+          // operation. Drop the local polling pointer, not the device/session.
+          state.operation=null;state.pending=null;feedback('');
+        }
         if(state.pending?.kind==='pair'&&!['pairing','pair_failed','connecting','reconnecting'].includes(item.status)){state.pending=null;feedback('Estado conferido. Continue pela ação disponível.');}
         if(simple&&state.pending?.kind==='action'&&!state.operation&&!item.pending_operation&&['qr_ready','connected','qr_delayed','pairing'].includes(item.status)){state.pending=null;feedback('');}
         if(previous!=='connected'&&item.status==='connected')feedback('');
@@ -595,14 +614,16 @@
     }
     async function pollOperation(){
       if(!visible()||state.busy||state.loading||!state.operation)return;
-      const epoch=state.epoch,op=state.operation,read=++state.read;state.loading=true;let ready=false;
+      const epoch=state.epoch,op=state.operation,read=++state.read;state.loading=true;let ready=false,readFailed=false;
+      if(simple)render();
       try{
         const result=await request(path(op.device_id,'/operations/'+encodeURIComponent(op.id)));
         if(!current(epoch,read)||state.operation?.id!==op.id)return;
         await acceptOperation(result,op.device_id,op.action,op.id);
         ready=result.operation.status==='succeeded'&&['connect','relink',...(simple?['restart']:[])].includes(op.action);
-      }catch(error){if(current(epoch,read)){feedback(errorMessage(error),true);}}
+      }catch(error){if(current(epoch,read)){readFailed=true;feedback(errorMessage(error),true);}}
       finally{if(current(epoch,read)){state.loading=false;render();if(simple||state.operation?.status!=='uncertain')schedule(state.operation?.status==='uncertain'?4000:state.operation?2000:simple?2500:5000);}}
+      if(current(epoch,read)&&simple&&readFailed&&state.id===op.device_id){await loadDetail(true);return;}
       if(current(epoch,read)&&guided()&&ready&&state.id===op.device_id&&(simple?qrAvailable(device()):device()?.status==='qr_ready'))await showQR();
     }
     async function reconcile(){
@@ -821,7 +842,7 @@
     const observer=new MutationObserver(visibility);for(let node=host;node;node=node.parentElement)observer.observe(node,{attributes:true,attributeFilter:['hidden','class','style','aria-hidden']});
     const controller={
       load:()=>state.view==='connect'?loadDetail():loadList(),
-      unmount(){if(!state.mounted)return;pause();state.epoch++;state.busy=false;state.mounted=false;closeDialog(true);releaseFields();observer.disconnect();host.removeEventListener('click',click);host.removeEventListener('submit',submit);host.removeEventListener('change',change);host.removeEventListener('input',inputChanged);host.removeEventListener('error',imageError,true);document.removeEventListener('visibilitychange',visibility);host.replaceChildren();host.classList.remove('os-devices','os-devices-simple-connect');host.removeAttribute('aria-busy');state.settings=null;state.pending=null;state.operation=null;state.items=[];},
+      unmount(){if(!state.mounted)return;pause();state.epoch++;state.busy=false;state.mounted=false;closeDialog(true);releaseFields();observer.disconnect();host.removeEventListener('click',click);host.removeEventListener('submit',submit);host.removeEventListener('change',change);host.removeEventListener('input',inputChanged);host.removeEventListener('error',imageError,true);document.removeEventListener('visibilitychange',visibility);host.replaceChildren();host.classList.remove('os-devices','os-devices-simple-connect');delete host.dataset.deliveryConnectionStatus;delete host.dataset.deliveryConnectionPending;delete host.dataset.deliveryConnectionAttention;host.removeAttribute('aria-busy');state.settings=null;state.pending=null;state.operation=null;state.items=[];},
       getState:()=>({view:state.view,deviceId:state.id,loaded:state.loaded,busy:state.busy,pending:state.pending?.kind||null,operationStatus:state.operation?.status||null,hasQR:!!state.qr,hasPair:!!state.pair,method:state.method,guideConfirmed:guided()})
     };
     active=controller;render();void loadList();return controller;

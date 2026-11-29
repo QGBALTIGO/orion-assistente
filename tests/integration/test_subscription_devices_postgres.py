@@ -771,7 +771,8 @@ async def test_delivery_whatsapp_connection_recovers_lost_ack_and_idle_attempt(d
     # retired its socket and relinquished its lease. No auth reset or repeat.
     async with c.ctx.migration.begin() as db:
         await db.execute(text("""UPDATE subscription_device_operations
-            SET status='uncertain',finished_at=NULL,created_at=clock_timestamp()-interval '2 minutes' WHERE id=:o"""),{"o":UUID(oid)})
+            SET status='uncertain',finished_at=NULL,created_at=clock_timestamp()-interval '2 minutes',
+                started_at=clock_timestamp()-interval '2 minutes' WHERE id=:o"""),{"o":UUID(oid)})
         await db.execute(text("UPDATE qr_channels SET lease_owner=NULL,lease_expires_at=NULL WHERE id=:c"),{"c":c.row["id"]})
     async def stopped_transport(row,command,method,payload=None):
         if command=="device/status":
@@ -782,4 +783,98 @@ async def test_delivery_whatsapp_connection_recovers_lost_ack_and_idle_attempt(d
     assert settled.status_code==200,settled.text
     assert settled.json()["operation"]["status"]=="failed"
     assert settled.json()["device"]["capabilities"]["connect"] is True
+    assert len([v for v in c.bridge.calls if v[1]=="device/connect"])==1
+
+
+@pytest.mark.asyncio
+async def test_delivery_whatsapp_connection_slow_receipt_cannot_block_live_qr(device_case, monkeypatch):
+    """A lost acknowledgment must not keep a prepared, fenced QR hidden."""
+    c=device_case
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE business_onboarding SET
+            configuration=jsonb_set(configuration,'{niche}',to_jsonb(CAST(:niche AS text)))
+            WHERE tenant_id=:t"""),{"niche":"delivery_distribuicao","t":c.tenant})
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS",str(c.tenant))
+    await create(c)
+    c.bridge.lose_finish=True
+    c.bridge.timeout_after_result=True
+    started=await action(c,"connect")
+    assert started["operation"]["status"]=="uncertain"
+    oid=started["operation"]["id"]
+    endpoint=c.prefix+f"/{c.device['id']}/operations/{oid}"
+    exact={**scope(c),"status":"qr_ready","phone":None,"phone_verified":False,
+           "fence":c.bridge.connections[str(c.row["id"])]["fence"]}
+    receipt_started, live_started=asyncio.Event(),asyncio.Event()
+    seen=[]
+    monkeypatch.setattr(devices,"DELIVERY_EVIDENCE_TIMEOUT",0.5)
+    original=c.bridge.transport
+    async def slow_receipt(row,command,method,payload=None):
+        if command.startswith("device/operations/"):
+            receipt_started.set()
+            await live_started.wait()
+            seen.append("parallel")
+            await asyncio.Event().wait()
+        if command=="device/status":
+            await receipt_started.wait()
+            live_started.set()
+            return exact
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",slow_receipt)
+    answer=await asyncio.wait_for(c.client.get(endpoint),timeout=5)
+    assert answer.status_code==200,answer.text
+    assert seen==["parallel"]
+    assert answer.json()["operation"]["status"]=="succeeded"
+    assert answer.json()["device"]["status"]=="qr_ready"
+    qr_path=c.prefix+f"/{c.device['id']}/qr"
+    qr=(await c.client.get(qr_path)).json()
+    assert qr["image"] and qr["expires_in_ms"]>0
+    assert len([v for v in c.bridge.calls if v[1]=="device/connect"])==1
+
+    # A passive detail read also reconciles a lost acknowledgment, without
+    # reading the ledger again. A stale fence must not unblock credentials.
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("UPDATE subscription_device_operations SET status='uncertain',finished_at=NULL WHERE id=:o"),{"o":UUID(oid)})
+    async def stale_status(row,command,method,payload=None):
+        if command=="device/status":
+            return {**exact,"fence":exact["fence"]+1}
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",stale_status)
+    detail=c.prefix+f"/{c.device['id']}"
+    stale=(await c.client.get(detail)).json()["device"]
+    assert stale["pending_operation"]["id"]==oid and not stale["capabilities"]["qr"]
+    async def current_status(row,command,method,payload=None):
+        if command=="device/status":
+            return exact
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",current_status)
+    recovered=(await c.client.get(detail)).json()["device"]
+    assert recovered["pending_operation"] is None and recovered["capabilities"]["qr"]
+    assert recovered["status"]=="qr_ready"
+
+    async def expired_qr(row,command,method,payload=None):
+        result=await original(row,command,method,payload)
+        return {**result,"expires_in_ms":0} if command=="device/qr" else result
+    monkeypatch.setattr(channels,"_bridge_control",expired_qr)
+    expired=(await c.client.get(qr_path)).json()
+    assert expired["image"] is None and expired["expires_in_ms"]==0
+    async def foreign_qr(row,command,method,payload=None):
+        result=await original(row,command,method,payload)
+        return {**result,"generation":str(uuid4())} if command=="device/qr" else result
+    monkeypatch.setattr(channels,"_bridge_control",foreign_qr)
+    assert (await c.client.get(qr_path)).status_code==409
+
+    # A crashed dispatcher may have left RUNNING instead of UNCERTAIN.
+    # Require an aged operation, a matching durable receipt and no live lease.
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE subscription_device_operations
+          SET status='running',finished_at=NULL,created_at=clock_timestamp()-interval '2 minutes',
+          started_at=clock_timestamp()-interval '2 minutes' WHERE id=:o"""),{"o":UUID(oid)})
+        await db.execute(text("UPDATE qr_channels SET lease_owner=NULL,lease_expires_at=NULL WHERE id=:c"),{"c":c.row["id"]})
+    c.bridge.results[oid]={**scope(c),"operation_id":oid,"action":"connect","status":"uncertain"}
+    async def stopped(row,command,method,payload=None):
+        if command=="device/status":return {**scope(c),"status":"stopped","phone":None,"phone_verified":False}
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",stopped)
+    result=(await c.client.get(endpoint)).json()
+    assert result["operation"]["status"]=="failed" and result["device"]["capabilities"]["connect"]
     assert len([v for v in c.bridge.calls if v[1]=="device/connect"])==1

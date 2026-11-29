@@ -100,11 +100,78 @@ def run(browser,width,method,theme):
     assert not errors,errors
     page.close()
 
+
+def run_assistant(browser,width,theme):
+    page=browser.new_page(viewport={"width":width,"height":844},is_mobile=width<768,has_touch=width<768)
+    html='<!doctype html><html lang="pt-BR" data-theme="'+theme+'"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="appView" class="app"><aside class="sidebar"><div class="brand">Orion</div></aside><main class="content"><section id="page-original" class="page">Original</section></main></div></body></html>'
+    page.route("https://orion.test/**",lambda route:route.fulfill(status=200,content_type="text/html",body=html) if route.request.is_navigation_request() else route.abort())
+    page.goto("https://orion.test/painel")
+    errors=[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    panel=(STATIC/"panel.html").read_text(encoding="utf-8")
+    for match in re.finditer(r'<style(?:\s[^>]*)?>(.*?)</style>|<link[^>]+href="/panel-assets/([^"]+\.css)"[^>]*>',panel,re.S):
+        inline,asset=match.groups()
+        if asset:page.add_style_tag(path=STATIC/asset)
+        else:page.add_style_tag(content=inline)
+    page.add_style_tag(content="body{margin:0} #appView .content{min-width:0}")
+    for name in ("orion-fields.js","orion-connect.js","orion-subscription-devices.js","orion-appointment-communications.js","orion-subscription-dashboard.js","orion-delivery-crm.js","orion-suite.js"):
+        page.add_script_tag(path=STATIC/name)
+    page.evaluate("""({contract,png})=>{
+      window.OrionFields.bind(document);
+      const tenant='10000000-0000-4000-8000-000000000001';
+      const features=['plan.manage','account.manage','business.setup','clients.manage','finance.basic','devices.manage'];
+      const effective_plan={code:'none',name:'Sem acesso ativo',source:'none',status:'inactive',active:false,valid_until:null,version:1,revision:'synthetic-none',features,permissions:Object.fromEntries(features.map(f=>[f,true])),limits:{max_professionals:0,active_professionals:0,excess_professionals:0},manual_assignment:null,commercial_subscription:null,trial:null,platform_workspace:false,delivery_catalog_preview:true};
+      const item=structuredClone(contract.list_response.items[0]),id=item.id,base='/api/v1/tenants/'+tenant+'/subscription-whatsapp/devices';
+      let linked=false,assistant={device_id:id,enabled:true,revision:item.revision,eligible_products:1};
+      const device=()=>({...item,revision:assistant.revision,status:linked?'connected':'qr_ready',phone_verified:linked,phone:linked?'5567999999901':null,pending_operation:null,capabilities:{...item.capabilities,connect:false,qr:!linked,pair:!linked}});
+      window.qa={writes:[],link:()=>{linked=true}};
+      window.OrionSuite.mount({user:{role:'member',name:'Synthetic',email:'synthetic@example.invalid'},tenants:[{id:tenant,name:'Empresa A',slug:'empresa-a',timezone:'America/Sao_Paulo',role:'owner'}],tenantId:tenant,initialRoute:'whatsapp-delivery',openLegacy(){},onRouteChange(){},
+      async request(path,method='GET',data){
+        if(path.endsWith('/management/permissions'))return {effective_plan};
+        if(path===base+'/delivery-assistant'){
+          if(method==='PUT'){window.qa.writes.push({path,method,data});assistant={...assistant,enabled:data.enabled,revision:assistant.revision+1};}
+          return {...assistant};
+        }
+        if(path===base)return {...contract.list_response,items:[device()],usage:{used:1,limit:1},can_create:false};
+        if(path===base+'/'+id)return {device:device()};
+        if(path.endsWith('/qr'))return {device_id:id,revision:assistant.revision,image:png,expires_in_ms:45000};
+        if(path==='/api/v1/admin/accounts/companies/unassigned')return {companies:[]};
+        if(method!=='GET')throw Error('Unexpected mutation');
+        return [];
+      }});
+    }""",{"contract":CONTRACT,"png":PNG})
+    card=page.locator("#osDeliveryAssistant")
+    expect(card.locator(".od-assistant-header .os-badge")).to_have_text("Aguardando conexão")
+    expect(card.locator(".od-assistant-fact")).to_have_count(3)
+    expect(card.locator(".od-assistant-facts")).to_contain_text("1 produto")
+    actions=card.locator(".od-assistant-actions>.os-button")
+    assert actions.count()==3
+    rects=[actions.nth(i).bounding_box() for i in range(3)]
+    assert max(r["y"] for r in rects)-min(r["y"] for r in rects)<=1,(width,rects)
+    assert max(r["height"] for r in rects)-min(r["height"] for r in rects)<=1,(width,rects)
+    assert max(r["width"] for r in rects)-min(r["width"] for r in rects)<=1,(width,rects)
+    assert card.evaluate("e=>e.scrollWidth<=e.clientWidth+1"),width
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2"),width
+    expect(card.locator(".od-assistant-help")).not_to_have_attribute("open","")
+    card.screenshot(path=ART/f"{browser.browser_type.name}-{width}-{theme}-assistant.png",animations="disabled")
+    page.locator('[data-sd-action=confirm-guide]').click()
+    expect(page.locator('[data-sd-qr] img')).to_be_visible(timeout=12000)
+    page.evaluate("window.qa.link()")
+    expect(card.locator(".od-assistant-header .os-badge")).to_have_text("Ativo",timeout=12000)
+    card.locator('[data-delivery-assistant-toggle]').click()
+    expect(card.locator(".od-assistant-header .os-badge")).to_have_text("Pausado")
+    assert page.evaluate("window.qa.writes.length===1&&window.qa.writes[0].data.enabled===false")
+    assert not errors,errors
+    page.close()
+
 with sync_playwright() as p:
     for engine in (p.chromium,p.webkit):
         browser=engine.launch(headless=True)
         for width,method,theme in ((320,"qr","light"),(390,"code","dark"),(430,"qr","light"),(768,"code","light"),(1440,"qr","dark")):
             run(browser,width,method,theme)
             print("PASS",engine.name,width,method,theme,flush=True)
+        for width,theme in ((320,"light"),(390,"dark"),(1440,"light")):
+            run_assistant(browser,width,theme)
+            print("PASS attendant",engine.name,width,theme,flush=True)
         browser.close()
         print("PASS",engine.name,flush=True)
