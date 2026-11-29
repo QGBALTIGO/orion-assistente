@@ -1,0 +1,5 @@
+FROM ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4033c0932d855581dbce96c10894c55a90c8e1503b0c424993c5b1246921512e
+ARG RELEASE_REVISION
+LABEL org.opencontainers.image.revision=$RELEASE_REVISION
+COPY deploy/patch-whatsapp-self-healing-20261129.mjs /tmp/orion-self-healing.mjs
+RUN node /tmp/orion-self-healing.mjs && node --check /srv/qr/src/channel-manager.mjs && rm /tmp/orion-self-healing.mjs
