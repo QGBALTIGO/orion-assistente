@@ -1091,8 +1091,7 @@
     const f=state.filters,active=deliveryFinanceRange();
     const dateLabel=active==='today'?fmtDate(f.periodStart):fmtDate(f.periodStart)+' – '+fmtDate(f.periodEnd);
     return deliveryFinancePanel('period','Período',dateLabel,
-      '<div class="odd-period-form">'+deliveryFinanceSegments([['today','Hoje'],['week','7 dias'],['30','30 dias'],['month','Mês']],active,'finance-range','data-finance-range','Período financeiro',true)+
-      (active==='month'?'<div class="os-actions os-section-gap">'+financeMonthPicker()+'</div>':'')+'</div>',
+      '<div class="odd-period-form">'+deliveryFinanceSegments([['today','Hoje'],['week','7 dias'],['30','30 dias'],['month','Mês']],active,'finance-range','data-finance-range','Período financeiro',true)+'</div>',
       button('Personalizado','custom-period','os-ghost os-small','calendar','aria-pressed="'+(active==='custom')+'"'));
   }
   function setDeliveryFinanceRange(value){

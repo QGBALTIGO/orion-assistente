@@ -1,0 +1,54 @@
+name: Orion - Financeiro Delivery sem seletor duplicado
+on:
+  pull_request:
+    branches: [codex/delivery-finance-design-parity-20261129]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/delivery-finance-remove-month-picker-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:c8bc70d98085af6a0bd5ef878ab8d60b8b38a16f4a48966c06e10703431e21eb
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-finance-period-${{ github.event.pull_request.head.sha }}
+      RELEASE_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Overlay da imagem ativa
+        run: python scripts/package_delivery_finance_remove_month_picker.py
+      - name: Sintaxe e regressoes Financeiro, Dashboard, CRM e demais nichos
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-suite.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-finance-command-center.test.mjs ui-tests/orion-finance-mobile.test.mjs ui-tests/delivery-catalog.test.mjs ui-tests/delivery-dashboard-v2.test.mjs ui-tests/delivery-crm.test.mjs ui-tests/orion-suite.test.mjs
+      - name: Validar paridade visual real com Dashboard e Clientes em Chromium e WebKit
+        run: |
+          set -euo pipefail
+          python -m pip install -r tests/e2e/requirements.txt pytest
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q -ra tests/e2e/test_finance_responsive.py tests/e2e/test_delivery_finance_command_center.py
+      - name: Publicar somente se toda a bateria passar
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
