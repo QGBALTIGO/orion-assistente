@@ -764,3 +764,55 @@ body:has(.os-delivery-workspace) #osDialog.os-delivery-dialog .os-delivery-custo
   .od-courier-actions.os-actions{gap:6px}
   .od-courier-actions.os-actions .os-button{padding-inline:8px}
 }
+
+
+/* Report layout: compose the shared Delivery panels, compact KPIs, segmented
+   periods and Orders filter controls; keep data tables readable at narrow widths. */
+[data-report-workspace]{gap:14px}
+[data-report-workspace] #osDeliveryReportPanel,[data-report-workspace] #osDeliveryReportPanel>div{min-width:0;max-width:100%}
+.os-delivery-workspace #page-suite .od-report-picker{display:none;margin:0;padding:12px}
+.os-delivery-workspace #page-suite .od-report-tabs.os-pill-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:visible;margin:0;gap:4px}
+.os-delivery-workspace #page-suite .od-report-tabs.os-pill-tabs>.os-pill-tab{width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center;padding:8px 5px}
+.os-delivery-workspace #page-suite .od-report-picker select{box-sizing:border-box;width:100%;min-height:44px;font-size:16px;margin:0}
+.os-delivery-workspace #page-suite .od-report-filters.os-filter-row{margin:0 0 12px;gap:10px}
+.os-delivery-workspace #page-suite .od-report-filters>.os-field,.od-report-period{width:100%;min-width:0;margin:0}
+.od-report-period .odd-period-date{margin:0 0 8px!important}
+.od-report-filters .od-advanced-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.od-report-date-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;grid-column:1/-1;min-width:0}
+.od-report-filters .os-field{min-width:0;width:100%;margin:0}
+.os-delivery-workspace #page-suite .od-report-filters .os-field :is(input,select){box-sizing:border-box;width:100%;min-width:0;max-width:100%;min-height:44px;height:44px;margin:0;padding-inline:10px}
+.od-report-filters input[type=date]::-webkit-date-and-time-value{min-width:0;text-align:start}
+.od-report-filters input[type=date]::-webkit-datetime-edit{min-width:0;padding:0}
+.od-report-filters .od-filter-footer{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:8px}
+.od-report-filters .od-filter-footer .os-button{width:100%;min-width:0;min-height:44px;padding:8px 6px;white-space:normal}
+.od-report-filters [data-report-form-error]{color:var(--os-danger);margin:0}
+.od-report-results{display:grid;gap:14px;min-width:0}
+.od-report-results [data-report-results]{min-width:0;max-width:100%}
+.od-report-results [data-report-results]>header{margin-bottom:12px;flex-wrap:wrap}
+.od-report-results [data-report-results]>header>a.os-button{max-width:100%;white-space:nowrap;flex:none}
+.od-report-results [data-report-results] .os-pagination{padding:12px 0 0;flex-wrap:wrap}
+.od-report-results [data-report-results] .os-pagination>.os-actions{max-width:100%;flex-wrap:wrap}
+.od-report-results .od-report-table td,.od-report-results .od-report-table th{overflow-wrap:anywhere}
+.od-report-results .od-report-table td>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+@media(min-width:1000px){[data-report-metrics].os-delivery-dashboard-metrics{grid-template-columns:repeat(var(--report-cols),minmax(0,1fr))}}
+@media(max-width:899px){
+ .os-delivery-workspace #page-suite .od-report-picker{display:block}
+ .os-delivery-workspace #page-suite .od-report-tabs.os-pill-tabs{display:none}
+}
+@media(max-width:767px){
+ .od-report-filters .os-field :is(input,select){font-size:16px}
+ .od-report-filters .od-advanced-grid{gap:10px}
+ .od-report-results{gap:12px}
+}
+@media(max-width:500px){.od-report-date-pair{grid-template-columns:minmax(0,1fr);gap:10px}}
+@container odd-performance (max-width:680px){
+ .od-report-table-scroll.os-table-scroll{overflow:visible}
+ .od-report-table.os-table,.od-report-table.os-table tbody{display:block;width:100%;min-width:0}
+ .od-report-table.os-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .od-report-table.os-table tbody{display:grid;gap:9px}
+ .od-report-table.os-table tbody tr{box-sizing:border-box;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;width:100%;min-width:0;padding:12px;border:1px solid var(--os-border);border-radius:12px;background:var(--os-card)}
+ .od-report-table.os-table tbody td{display:block;box-sizing:border-box;min-width:0;max-width:100%;padding:0!important;border:0;white-space:normal;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+ .od-report-table.os-table tbody td:first-child{grid-column:1/-1;font-weight:650}
+ .od-report-table.os-table tbody td::before{content:attr(data-label);display:block;margin-bottom:3px;font-size:11px;font-weight:400;color:var(--os-muted)}
+ .od-report-table.os-table tbody td:last-child{font-variant-numeric:tabular-nums}
+}

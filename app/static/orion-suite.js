@@ -1354,7 +1354,7 @@
         await window.OrionDeliveryReports.mount({
           host:$('osPageBody'),filters:state.filters.deliveryReport??={},
           call:path=>request(apiPath('/delivery'+path)),exportPath:apiPath('/delivery/reports'),
-          allowed:()=>current(c)&&deliveryPreview(),ui:{esc,loading,field,selectField,title,metric,money,fmtDate,dateKey,timeLabel,query,button},
+          allowed:()=>current(c)&&deliveryPreview(),ui:{esc,loading,field,selectField,title,metric,money,fmtDate,dateKey,timeLabel,query,button,icon,empty},
         });
         break;
       case deliveryCatalogRoute:

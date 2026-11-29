@@ -77,3 +77,52 @@ test('report tabs preserve criteria and export the filtered set without paginati
   assert.match(h.document.querySelector('#osDeliveryReportPanel .od-report-heading h2').textContent,/recompra/);
   assert.deepEqual(h.errors,[]);
 });
+
+test('all ten reports use shared compact KPIs, filters, responsive navigation and consistent CSV criteria',async t=>{
+ const salesRow={id:'a0000000-0000-4000-8000-000000000001',created_at:'2026-11-29T14:00:00Z',customer_name:'<Cliente>',mode:'delivery',sales_channel:'whatsapp',status:'fulfilled',receipt_status:'paid',total_cents:1750};
+ const today='2026-11-29';
+ const h=await makeSuite({initialRoute:'relatorio-delivery',permissions,configureWindow:w=>sources.forEach(source=>w.eval(source)),respond:path=>{
+   if(!path.includes('/delivery/reports/'))return defaultResponse(path);
+   const url=new URL(path,'https://orion.test'),q=url.searchParams;
+   const range={start_date:q.get('start')||today.slice(0,8)+'01',end_date:q.get('end')||today,timezone:'America/Campo_Grande'};
+   if(path.includes('/reports/sales?'))return {period:range,items:[salesRow],offset:Number(q.get('offset')||0),limit:25,has_more:true,summary:{orders:1,cancelled:0,paid_cents:1750,pending_cents:0}};
+   return {period:/\/(inventory|reorder|containers)\?/.test(path)?null:range,columns:[{key:'product',label:'Produto',style:'text'},{key:'amount',label:'Valor',style:'money'}],items:[{product:'<Água>',amount:1750}],summary:[{label:'Total',style:'money',value:1750,icon:'wallet'}],offset:Number(q.get('offset')||0),limit:25,has_more:true};
+ }});t.after(()=>h.close());await flush();
+ const doc=h.document,report=()=>doc.querySelector('#osDeliveryReportPanel'),select=doc.querySelector('#osDeliveryReportSelect');
+ const reads=()=>h.calls.filter(c=>c.path.includes('/delivery/reports/'));
+ const last=()=>new URL(reads().at(-1).path,'https://orion.test');
+ const choose=async name=>{select.value=name;select.dispatchEvent(new h.window.Event('change',{bubbles:true}));await flush();};
+ assert.equal(select.options.length,10);
+ assert.equal(report().querySelector('.od-advanced').open,false);
+ assert.equal(report().querySelectorAll('[data-report-range]').length,4);
+ h.click('[data-report-range=week]');await flush();
+ let q=last().searchParams;assert.equal((Date.parse(q.get('end'))-Date.parse(q.get('start')))/86400000+1,7);
+ assert.equal(report().querySelector('[data-report-range=week]').getAttribute('aria-pressed'),'true');
+ const form=report().querySelector('form');
+ form.querySelector('.od-advanced').open=true;
+ h.fill('[name=mode]','delivery');h.fill('[name=channel]','whatsapp');
+ h.submit('#osDeliverySalesFilters');await flush();
+ q=last().searchParams;assert.equal(q.get('channel'),'whatsapp');assert.equal(q.get('mode'),'delivery');assert.equal(q.has('advancedOpen'),false);
+ const exportQ=new URL(report().querySelector('a[download]').href).searchParams;
+ for(const key of ['start','end','channel','mode','state','receipt'])assert.equal(exportQ.get(key),q.get(key));
+ assert.equal(exportQ.has('offset'),false);
+ h.click('[data-os-action=delivery-report-next]');await flush();assert.equal(last().searchParams.get('offset'),'25');
+ await choose('products');assert.equal(report().querySelector('.od-advanced').open,false);
+ const input=report().querySelector('[name=search]');
+ input.value='Água';input.dispatchEvent(new h.window.Event('input',{bubbles:true}));
+ await new Promise(r=>setTimeout(r,320));await flush();assert.equal(last().searchParams.get('search'),'Água');
+ assert.equal(new URL(report().querySelector('a[download]').href).searchParams.get('search'),'Água');
+ for(const name of ['sales','products','customers','payments','reorder','inventory','movements','credit','containers','activity']){
+   await choose(name);
+   assert.equal(doc.querySelector('[role=tab][aria-selected=true]').dataset.deliveryReportTab,name);
+   assert.ok(report().querySelector('[data-report-metrics]>.os-delivery-dashboard-metric[data-density=compact]'));
+   assert.equal(report().querySelectorAll('[data-report-metrics] p,[data-report-metrics] small').length,0);
+   assert.ok(report().querySelector('[data-report-results].os-delivery-dashboard-panel a[download]'));
+   assert.ok(report().querySelector('table.od-report-table tbody td[data-label]'));
+   assert.equal(report().querySelectorAll('[data-report-range]').length,['reorder','inventory','containers'].includes(name)?0:4);
+ }
+ await choose('sales');assert.equal(report().querySelector('[name=channel]').value,'whatsapp');
+ h.click('[data-report-clear]');await flush();assert.equal(last().searchParams.get('channel'),'all');assert.equal(last().searchParams.get('offset'),'0');assert.equal(report().querySelector('.od-advanced').open,false);
+ assert.equal(h.calls.filter(c=>c.method!=='GET').length,0);
+ assert.deepEqual(h.errors,[]);
+});
