@@ -135,3 +135,8 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
  .driver-auth-heading h1{font-size:24px}
 }
 @media(prefers-reduced-motion:reduce){.auth-spinner{animation:none}#driver-auth *{transition:none!important}}
+
+#driver-vehicle:empty{display:none}.fleet-heading{display:flex;align-items:center;gap:12px;min-width:0}
+.fleet-heading img{width:76px;height:64px;object-fit:contain;flex:none}.fleet-heading>div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+#driver-vehicle progress{width:100%;height:10px;accent-color:var(--brand)}
+#driver-vehicle .cash-amount{min-width:0}#driver-vehicle .cash-amount strong{overflow-wrap:anywhere;font-size:clamp(17px,4.5vw,22px)}

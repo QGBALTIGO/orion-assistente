@@ -78,6 +78,32 @@
   }
   function renderFocus(){const o=currentFocus(),shape=JSON.stringify(o);if(shape===lastFocusShape)return;focusId=o?.id||null;lastFocusShape=shape;el('focus-content').innerHTML=o?focusMarkup(o):empty('Rota concluída','Nenhuma entrega em andamento.',navButton('Voltar ao Dashboard','home'));}
   function showView(name){if(!model)return;if(name==='focus'&&!active().length){name='route'}viewName=name;document.body.classList.toggle('focus-mode',name==='focus');document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='view-'+name);document.querySelectorAll('.nav button').forEach(b=>{if(b.dataset.view===name||name==='focus'&&b.dataset.view==='route')b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});if(name==='focus')renderFocus();if(name==='cash'||name==='more')void refreshHistory();window.scrollTo(0,0)}
+  function fleetSelection(list){
+    const c=model?.vehicle_capacity;if(!c?.managed)return {allowed:true};
+    const v=c.active_vehicle;if(!v)return {allowed:false,reason:c.reason||'Selecione um veículo.'};
+    const rules=new Map(v.rules.map(r=>[r.variant_id,r])),full={...c.full_quantities},empty={...c.return_quantities};
+    for(const o of list)for(const i of o.items||[])full[i.variant_id]=(full[i.variant_id]||0)+i.quantity;
+    let weight=0,space=0,types=0;
+    for(const id of new Set([...Object.keys(full),...Object.keys(empty)])){
+      const qty=(full[id]||0)+(empty[id]||0);if(!qty)continue;
+      const r=rules.get(id);if(!r)return {allowed:false,reason:'Produto sem capacidade configurada.'};
+      types++;weight+=(full[id]||0)*r.unit_weight_g+(empty[id]||0)*(r.return_weight_g||r.unit_weight_g);
+      space+=qty/r.max_units;
+      if(qty>r.max_units)return {allowed:false,reason:'Limite por produto atingido.'};
+    }
+    if(weight>v.max_weight_g||space>1+1e-10||types>1&&!v.allow_mixed)return {allowed:false,reason:'A seleção excede a capacidade do veículo.'};
+    return {allowed:true};
+  }
+  function renderVehicle(){
+    const c=model?.vehicle_capacity,host=el('driver-vehicle');
+    if(!c?.managed){host.replaceChildren();return;}
+    const v=c.active_vehicle,kg=g=>g==null?'—':new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3}).format(g/1000)+' kg',pct=n=>n==null?'—':new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(n)+'%';
+    host.innerHTML='<div class="card"><h2>Veículo e carga</h2>'+
+      (v?'<div class="fleet-heading"><img src="'+esc(v.image_url)+'" alt=""><div><strong>'+esc(v.label)+'</strong><small>'+esc(v.plate||'Sem placa')+'</small></div></div><div class="amount-grid"><div class="cash-amount"><small>Carga comprometida</small><strong>'+kg(c.weight_g)+'</strong></div><div class="cash-amount"><small>Peso restante</small><strong>'+kg(c.remaining_g)+'</strong></div><div class="cash-amount"><small>Peso utilizado</small><strong>'+pct(c.used_percent)+'</strong></div><div class="cash-amount"><small>Espaço utilizado</small><strong>'+pct(c.space_percent)+'</strong></div></div><progress aria-label="Capacidade utilizada" max="100" value="'+Math.min(100,Math.max(0,c.used_percent||0,c.space_percent||0))+'"></progress>':'')+
+      (c.reason?'<p class="hint warn">'+esc(c.reason)+'</p>':'')+
+      (c.can_switch&&c.vehicles.length?'<form id="vehicle-form"><label>Veículo em uso<select name="vehicle_id" required><option value="">Selecione</option>'+c.vehicles.map(vv=>'<option value="'+esc(vv.id)+'"'+(v?.id===vv.id?' selected':'')+'>'+esc(vv.label+(vv.plate?' · '+vv.plate:''))+'</option>').join('')+'</select></label><button type="submit">Confirmar veículo</button></form>':'')+
+      ((c.return_ids||[]).length?'<p>'+c.return_ids.length+' entrega(s) com vasilhames recolhidos ainda ocupam a carga.</p>'+(!c.open_orders?actionButton('Confirmar descarga','unload',true):''):'')+'</div>';
+  }
   function renderHome(){
     const count=available().length+offers().length,n=active().length+reserved().length,done=historyData?.items?.length??'—',o=currentFocus();
     el('stats').innerHTML=[['Disponíveis',count,'orders','orders'],['Na sua rota',n,'route','route'],['Concluídas (7 dias)',done,'check','more']].map(x=>'<button type="button" class="stat" data-view="'+x[3]+'">'+icon(x[2])+'<small>'+x[0]+'</small><strong>'+esc(x[1])+'</strong></button>').join('');
@@ -87,16 +113,16 @@
   }
   function renderAvailable(){
     const list=available(),open=active().length+reserved().length,allowance=Math.max(0,model.max_stops-open);
-    for(const id of selected)if(!list.some(o=>o.id===id))selected.delete(id);
+    for(const id of selected)if(!list.some(o=>o.id===id&&o.capacity_eligible!==false))selected.delete(id);
     const query=availableFilter.toLocaleLowerCase('pt-BR'),visible=list.filter(o=>(area(o)+' '+itemsText(o)+' '+code(o)).toLocaleLowerCase('pt-BR').includes(query));
-    const rows=visible.map(o=>'<label class="claim-row"><input type="checkbox" name="pick" value="'+esc(o.id)+'" '+(selected.has(o.id)?'checked ':'')+(allowance?'':'disabled ')+'><span><strong>'+esc(area(o)||'Localização a conferir')+'</strong><small>'+esc(code(o)+' · '+itemsText(o))+'</small></span><strong>'+money(o.total_cents)+'</strong></label>').join('');
+    const rows=visible.map(o=>'<label class="claim-row"><input type="checkbox" name="pick" value="'+esc(o.id)+'" '+(selected.has(o.id)?'checked ':'')+(allowance&&o.capacity_eligible!==false?'':'disabled ')+'><span><strong>'+esc(area(o)||'Localização a conferir')+'</strong><small>'+esc(code(o)+' · '+itemsText(o))+'</small>'+(o.capacity_eligible===false?'<small class="load-bad">'+esc(o.capacity_reason||'Sem capacidade')+'</small>':'')+'</span><strong>'+money(o.total_cents)+'</strong></label>').join('');
     el('available-orders').innerHTML=list.length?'<div class="card"><div class="row"><span class="pill">'+list.length+' disponíveis</span>'+actionButton('Sugerir pedidos','suggest',true)+'</div><label>Buscar por bairro ou produto<input id="available-filter" value="'+esc(availableFilter)+'" placeholder="Buscar pedidos"></label><small>Limite de '+allowance+' novo(s) pedido(s). Endereços completos após a reserva.</small><form id="claim-form"><div id="claim-rows">'+(rows||'<p>Nenhum resultado.</p>')+'</div><div class="selection-bar"><p id="selection-summary" role="status"></p><button type="submit" id="claim-button" disabled>Assumir selecionados</button></div></form></div>':empty('Nenhum pedido disponível',model.state==='available'?'Novos pedidos aparecerão aqui.':'Fique disponível para assumir pedidos.');
     updateSelection();
   }
-  function updateSelection(){const f=el('claim-form');if(!f)return;const list=available().filter(o=>selected.has(o.id));const units=list.reduce((n,o)=>n+(o.items||[]).reduce((s,i)=>s+i.quantity,0),0);el('selection-summary').textContent=list.length+' selecionado(s) · '+units+' unidade(s) · '+money(list.reduce((n,o)=>n+Number(o.total_cents),0));el('claim-button').disabled=!list.length||active().length+reserved().length+list.length>model.max_stops||!navigator.onLine||busy;}
+  function updateSelection(){const f=el('claim-form');if(!f)return;const list=available().filter(o=>selected.has(o.id));const units=list.reduce((n,o)=>n+(o.items||[]).reduce((s,i)=>s+i.quantity,0),0),fit=fleetSelection(list);el('selection-summary').textContent=list.length+' selecionado(s) · '+units+' unidade(s) · '+money(list.reduce((n,o)=>n+Number(o.total_cents),0))+(list.length&&!fit.allowed?' · '+fit.reason:'');el('claim-button').disabled=!list.length||list.some(o=>o.capacity_eligible===false)||!fit.allowed||active().length+reserved().length+list.length>model.max_stops||!navigator.onLine||busy;}
   function suggest(){
-    const list=available(),n=Math.max(0,model.max_stops-active().length-reserved().length);if(!list.length||!n)return;
-    const first=list[0],same=o=>area(o)===area(first);selected.clear();[...list.filter(same),...list.filter(o=>!same(o))].slice(0,n).forEach(o=>selected.add(o.id));renderAvailable();notice('Sugestão por bairro e tempo de espera. Confirme a seleção.');
+    const list=available().filter(o=>o.capacity_eligible!==false),n=Math.max(0,model.max_stops-active().length-reserved().length);if(!list.length||!n)return;
+    const first=list[0],same=o=>area(o)===area(first);selected.clear();const suggested=[];for(const o of [...list.filter(same),...list.filter(o=>!same(o))]){if(suggested.length<n&&fleetSelection([...suggested,o]).allowed){suggested.push(o);selected.add(o.id);}}renderAvailable();notice('Sugestão por bairro e tempo de espera. Confirme a seleção.');
   }
   function groupedReserved(){const map=new Map();for(const o of reserved())for(const i of o.items||[]){const prev=map.get(i.variant_id);map.set(i.variant_id,{name:[i.name,i.variant].filter(Boolean).join(' · '),quantity:(prev?.quantity||0)+i.quantity})}return map}
   function orderedReserved(){const rows=reserved();loadOrder=loadOrder.filter(id=>rows.some(o=>o.id===id));for(const o of rows)if(!loadOrder.includes(o.id))loadOrder.push(o.id);return loadOrder.map(id=>rows.find(o=>o.id===id))}
@@ -129,9 +155,9 @@
       actionButton(data.state==='available'?'Ficar indisponível':'Ficar disponível',data.state==='available'?'unavailable':'available',true)+
       actionButton('Encerrar expediente','off',true));
     el('geo').hidden=data.state==='off';if(data.state==='off')stopWatch();
-    const shape=JSON.stringify([data.orders,data.available_orders,data.route_v2,data.state]);
+    const shape=JSON.stringify([data.orders,data.available_orders,data.route_v2,data.state,data.vehicle_capacity]);
     if(shape!==lastShape){
-      renderOrders();renderBatch();renderHome();lastShape=shape;
+      renderOrders();renderBatch();renderHome();renderVehicle();lastShape=shape;
     }
     if(viewName==='focus')renderFocus();
   }
@@ -145,7 +171,7 @@
   function fault(error,{quiet=false,sessionProbe=false}={}){
     if([401,403].includes(error.status)){
       stopWatch();model=null;historySequence++;historyData=null;focusId=null;lastShape='';lastQueueShape='';lastOfferShape='';lastFocusShape='';lastLoadShape='';selected.clear();loadOrder=[];actionKeys.clear();
-      for(const id of ['queue','available-orders','route-load','offers','focus-content','history-content','cash-content','stats','next-delivery','home-shortcuts'])el(id).replaceChildren();
+      for(const id of ['queue','available-orders','route-load','offers','focus-content','history-content','cash-content','stats','next-delivery','home-shortcuts','driver-vehicle'])el(id).replaceChildren();
       viewName='home';document.body.classList.remove('focus-mode');csrf='';showAuth('login');el('logout').hidden=true;
       if(!(quiet&&sessionProbe&&error.status===401))notice(error.message||'Não foi possível acessar suas entregas.','error');
       return;
@@ -278,6 +304,8 @@
     if(action==='suggest'){suggest();return}
     if(action==='suggest-load'){loadOrder=orderedReserved().slice().sort((a,b)=>area(a).localeCompare(area(b),'pt-BR')).map(o=>o.id);drawLoadOrder();notice('Paradas agrupadas por bairro. Confira a sequência.');return}
     if(!navigator.onLine){notice('Sem conexão. Reconecte antes de confirmar operações.');return}
+    if(action==='unload'){const c=model.vehicle_capacity;if(c?.return_ids?.length&&!c.open_orders&&confirm('Confirma que os vasilhames foram descarregados fisicamente?'))void perform(()=>request(api+'/vehicle/unload','POST',{orders:c.return_ids,checked:true}));return;}
+    if(action==='available'&&model.vehicle_capacity?.managed&&!model.vehicle_capacity.active_vehicle){showView('home');notice('Selecione e confirme o veículo em uso.');return;}
     if(action==='release'&&article){const o=model.orders.find(r=>r.id===article.dataset.id);if(o&&confirm('Liberar o pedido para outros entregadores?'))void perform(()=>batchRequest('/reservations/release',{orders:[ref(o)]}));return;}
     void perform(async()=>{if(article){await orderAction(article,action)}else await request(api+'/shift','PUT',{state:action})});
   });
@@ -294,6 +322,7 @@
   });
   el('workspace').addEventListener('submit',event=>{
     event.preventDefault();const f=event.target;if(!model||!navigator.onLine){notice('Reconecte para continuar.');return}
+    if(f.id==='vehicle-form'){const vehicle_id=f.elements.vehicle_id.value;if(vehicle_id)void perform(()=>request(api+'/vehicle','PUT',{vehicle_id}));return;}
     if(f.id==='claim-form'){const orders=available().filter(o=>selected.has(o.id)).map(ref);if(!orders.length||el('claim-button').disabled)return;void perform(async()=>{await batchRequest('/reservations',{orders});selected.clear();});return}
     if(f.id==='load-form'){if(el('start-route').disabled)return;const orders=orderedReserved().map(ref),load=[...f.querySelectorAll('[data-variant]')].map(i=>({variant_id:i.dataset.variant,quantity:Number(i.value)}));void perform(async()=>{await batchRequest('/routes/start',{orders,load,checked:!!f.elements.checked.checked})}).then(()=>{if(active().length&&!reserved().length){focusId=null;showView('focus')}});return}
     const article=f.closest('article'),o=model.orders.find(r=>r.id===article?.dataset.id);if(!o)return;
