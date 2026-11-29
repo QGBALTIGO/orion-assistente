@@ -560,6 +560,7 @@ async def return_order(db, tenant, access, row, items, payload):
 
 async def transition(db, tenant, access, order_id, payload):
     # Same lock ordering as the driver reservation and load transactions.
+    from app import delivery_fleet as fleet
     await logistics.lock_policy(db,tenant,exclusive=True)
     async def write():
         row = await one_order(db, tenant, order_id, lock=True)
@@ -588,7 +589,9 @@ async def transition(db, tenant, access, order_id, payload):
                 commerce.conflict("Retire a solicitação de aceite ou libere a reserva antes do despacho manual.")
             await commerce.tenant_exists(db, tenant, active=True)
             courier_name = payload.courier_name
+            await fleet.ensure_registered_dispatch(db,tenant,payload.courier_id)
             if payload.courier_id is not None:
+                await fleet.ensure_order(db,tenant,payload.courier_id,order_id)
                 courier = await logistics.active_courier(db, tenant, payload.courier_id, lock=True)
                 courier_name = courier["name"]
             await db.execute(text("""
@@ -624,6 +627,8 @@ async def transition(db, tenant, access, order_id, payload):
                 if payload.tenders:
                     event_details["tenders"] = [t.model_dump() for t in payload.tenders]
                 await packaging.apply(db, tenant, access, order_id, row["customer_id"], payload.containers_confirmed)
+                if row["mode"]=="delivery":
+                    await fleet.hold_returns(db,tenant,row)
                 status = "fulfilled"
         if access.role!="courier" and row["assignment_status"] in {"offered","reserved","accepted","arrived","expired"} and payload.action in {"cancel","reschedule","recipient_absent","fulfill","dispatch"}:
             await driver.release(db,tenant,order_id)

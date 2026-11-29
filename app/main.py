@@ -300,6 +300,16 @@ async def branding(asset: str) -> FileResponse:
                                  "X-Content-Type-Options":"nosniff"})
 
 
+@app.get("/panel-assets/delivery-vehicles/{asset}", include_in_schema=False)
+async def delivery_vehicle_image(asset: str):
+    from app.delivery_fleet import MODELS
+    from fastapi import HTTPException
+    if asset not in {key+".webp" for key in MODELS}:
+        raise HTTPException(404)
+    return FileResponse(Path(__file__).parent/"static"/"delivery-vehicles"/asset,
+        media_type="image/webp",headers={"Cache-Control":"public,max-age=86400","X-Content-Type-Options":"nosniff"})
+
+
 @app.get("/panel-assets/{asset}", include_in_schema=False)
 async def panel_asset(asset: str) -> FileResponse:
     """Only the public suite assets; never expose arbitrary application files."""

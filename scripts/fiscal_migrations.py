@@ -82,6 +82,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+        from scripts.fleet_migrations import main as fleet_main
+        fleet_main()
     except Exception as exc:
         print(f"orion_fiscal_predeploy_failed type={type(exc).__name__}", file=sys.stderr, flush=True)
         sys.exit(3)

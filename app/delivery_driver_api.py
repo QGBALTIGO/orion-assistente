@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy.exc import IntegrityError
 
-from app import delivery_driver as driver
+from app import delivery_driver as driver, delivery_fleet as fleet
 from app import delivery_route_batches as route_batches
 from app import delivery_logistics as logistics
 from app.database import get_session_factory, tenant_transaction
@@ -26,7 +26,7 @@ async def run(tenant,claims,operation,*args):
         async with get_session_factory()() as db:
             async with tenant_transaction(db,tenant):
                 await lock_plan(db,tenant)
-                await logistics.lock_policy(db,tenant,exclusive=operation in {driver.order_action,driver.shift,route_batches.reserve,route_batches.release_one,route_batches.start_route})
+                await logistics.lock_policy(db,tenant,exclusive=operation in {driver.order_action,driver.shift,route_batches.reserve,route_batches.release_one,route_batches.start_route,driver.choose_vehicle,driver.unload_vehicle})
                 person=await driver.identity(db,tenant,claims)
                 result=await operation(db,tenant,person,*args)
     except IntegrityError:
@@ -49,6 +49,16 @@ async def history(tenant_id: UUID,claims: dict=Depends(panel_actor)):
 @router.put(prefix+"/shift")
 async def shift(tenant_id: UUID,payload: driver.Shift,claims: dict=Depends(panel_actor)):
     return await run(tenant_id,claims,driver.shift,payload)
+
+
+@router.put(prefix+"/vehicle")
+async def choose_vehicle(tenant_id: UUID,payload: fleet.Selection,claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.choose_vehicle,payload)
+
+
+@router.post(prefix+"/vehicle/unload")
+async def unload_vehicle(tenant_id: UUID,payload: fleet.Unload,claims: dict=Depends(panel_actor)):
+    return await run(tenant_id,claims,driver.unload_vehicle,payload)
 
 
 @router.post(prefix+"/location")
