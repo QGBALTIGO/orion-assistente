@@ -65,7 +65,7 @@
 .os-delivery-dashboard-panel>header p{font-size:12px;line-height:1.5;margin-top:4px}
 .os-delivery-dashboard-panel>header .os-button{min-height:40px;flex:0 0 auto;max-width:48%;padding:6px 8px;gap:4px;color:var(--os-primary);font-size:13px}
 .os-delivery-dashboard-panel>header .os-button .os-icon{order:1;width:14px;height:14px}
-.os-delivery-dashboard-panel[data-delivery-section="week"]{grid-column:1/-1}
+.os-delivery-dashboard-panel:is([data-delivery-section="week"],[data-full-width]){grid-column:1/-1}
 .os-delivery-dashboard-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;
   min-height:120px;padding:15px 6px 8px;color:var(--os-muted);text-align:center;font:400 13px/1.5 var(--os-font)}
 .os-delivery-dashboard-empty strong{font-weight:500;overflow-wrap:anywhere}
@@ -86,7 +86,7 @@ button.os-delivery-dashboard-row:hover{background:var(--os-tint)}
 .os-delivery-dashboard-row small{font-size:12px;line-height:1.35;color:var(--os-muted);overflow-wrap:anywhere}
 .os-delivery-dashboard-row .os-badge{padding:2px 7px;font-size:11px;line-height:16px;white-space:normal}
 /* A single container-responsive period control and a full-width interactive chart. */
-.os-delivery-dashboard-panel[data-delivery-section="week"]{container:odd-performance / inline-size}
+.os-delivery-dashboard-panel:is([data-delivery-section="week"],[data-full-width]){container:odd-performance / inline-size}
 .odd-period-form{display:block;margin:14px 0 0;min-width:0;max-width:100%}
 .odd-period-quick,.odd-segments{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;min-width:0;border:1px solid var(--odd-line);padding:4px;border-radius:11px;background:var(--os-bg)}
 .odd-period-quick{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:1fr;gap:2px;width:100%;max-width:100%;box-sizing:border-box;padding:3px;border-radius:10px}
@@ -233,7 +233,7 @@ button.os-delivery-dashboard-row:hover{background:var(--os-tint)}
 }
 @media(max-width:767px){
   #appView:not(.os-layout-app) #page-suite[data-os-current-route="dashboard-delivery"]{padding:12px 12px calc(20px + env(safe-area-inset-bottom,0px))}
-  #appView.orion-suite-enabled:not(.os-menu-open):has(.os-delivery-dashboard)>.sidebar{visibility:hidden;transition-delay:0s}
+  #appView.orion-suite-enabled:not(.os-menu-open):has(#page-suite[data-os-current-route="dashboard-delivery"])>.sidebar{visibility:hidden;transition-delay:0s}
   .os-delivery-dashboard,.os-delivery-dashboard>[data-delivery-dashboard-content]{gap:15px}
   .os-delivery-dashboard-header{padding:16px;border-radius:15px;min-height:0}
   #osPageBody .os-delivery-dashboard-header .odd-heading h1{font-size:clamp(22px,6.8vw,28px)}
@@ -309,7 +309,7 @@ button.os-delivery-dashboard-row:hover{background:var(--os-tint)}
 .os-delivery-workspace .os-delivery-kicker{display:inline-flex;align-items:center;gap:7px;margin-bottom:8px;
   color:var(--os-primary);font:600 12px/1.4 var(--os-font)}
 .os-delivery-workspace .os-delivery-kicker .os-icon{width:16px;height:16px}
-.os-delivery-workspace #page-suite:not([data-os-current-route="dashboard-delivery"]) .os-card{
+.os-delivery-workspace #page-suite:not([data-os-current-route="dashboard-delivery"]) .os-card:not(.os-delivery-dashboard-metric,.os-delivery-dashboard-panel){
   border-radius:var(--od-radius);box-shadow:var(--od-shadow);min-width:0
 }
 .os-delivery-workspace #page-suite:not([data-os-current-route="dashboard-delivery"]) .os-item-card{

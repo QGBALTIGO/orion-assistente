@@ -163,7 +163,7 @@ test('Delivery CRM and ledger work with only their basic entitlements, without a
   h.click('[data-os-customer-status=inactive]');await flush();
   assert.match(h.document.querySelector('#osPageBody').textContent,/Nenhum cliente inativo/);
   h.click('#osNav [data-os-route=financeiro]');await flush();
-  assert.ok(h.document.querySelector('.os-finance-metrics'));
+  assert.ok(h.document.querySelector('[data-finance-metrics].os-delivery-dashboard-metrics'));
   assert.ok(h.document.querySelector('#osPageBody [data-os-route=vendas-prazo-delivery]'));
   assert.equal(h.document.querySelector('[data-os-action=receipt-settings]'),null);
   assert.equal(h.calls.some(x=>/\/professionals|\/appointments\/series|\/finance\/receipts/.test(x.path)),false);
