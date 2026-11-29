@@ -983,3 +983,38 @@ test('source automation requests transactional typing, manual sends do not',asyn
   assert.equal(manual.accepted,true);
   assert.equal(seen.at(-1).typing,false);
 });
+
+test('nine separated sync stalls after proven healthy transport never exhaust the retry budget',async t=>{
+  const f=fixture(t),a=f.add(),m=f.manager({random:()=>.5});await m.start(a.id,a.key);
+  for(let i=0;i<12;i++){
+    const s=f.made.at(-1),now=Date.now();
+    // A healthy sample is observed before the next buffering episode.
+    s.ctx.onConnectionHealth({state:'connected',transport_observed:true,sync_pending:false,connected_at:now-120000,last_activity_at:now-1000});
+    s.ctx.onConnectionHealth({state:'degraded',transport_observed:true,sync_pending:true,connected_at:now-120000,last_activity_at:now-1000});
+    s.ctx.onDisconnected({code:408,reason:'sync_stalled',retry:true});
+    assert.equal(s.closed,true);
+    await f.advance(1000);
+    assert.equal(f.made.length,i+2,'each isolated incident must reconnect on first-delay budget');
+    assert.equal(m.size,1);
+  }
+});
+test('remembered managed device keeps same authorized intent and slow retries after a continuous network outage',async t=>{
+  const f=fixture(t),a=f.add(),device={id:randomUUID(),generation:randomUUID(),settings_revision:1,settings:{},capabilities:{}};
+  Object.assign(f.rows.get(a.id),{device,assistant_enabled:false,allowed_senders:[]});
+  const store=createChannelResumeStore({root:f.root,secret:'recovery-test-'.repeat(4)});
+  const m=f.manager({resumeStore:store,random:()=>.5});await m.start(a.id,a.key);
+  f.made[0].ctx.onConnected();assert.equal(store.list().length,1);
+  async function advance(ms){while(ms>0){const n=Math.min(ms,1000);await f.advance(n);ms-=n;}}
+  for(let i=0;i<8;i++){
+    f.made.at(-1).ctx.onDisconnected({code:408,reason:'sync_stalled',retry:true});
+    await advance(Math.min(30000,1000*2**i));assert.equal(f.made.length,i+2);
+  }
+  f.made.at(-1).ctx.onDisconnected({code:408,reason:'sync_stalled',retry:true});
+  assert.equal(store.list().length,1);assert.equal(m.size,1);
+  await advance(299000);assert.equal(f.made.length,9);
+  await advance(1000);assert.equal(f.made.length,10);assert.equal(store.list().length,1);
+  // Terminal provider revocation never falls through to slow recovery.
+  f.made.at(-1).ctx.onDisconnected({code:401,reason:'logged_out',retry:false,delayMs:null});
+  assert.deepEqual(store.list(),[]);assert.equal(m.size,0);
+  await advance(300000);assert.equal(f.made.length,10);
+});

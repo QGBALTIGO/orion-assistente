@@ -226,3 +226,45 @@ test('teardown can revoke only volatile completion capability after lease loss w
   current=true;assert.throws(()=>j.complete('started'),/completion_not_owned/);
   assert.equal(f.open().diagnostics().blocked,1);assert.deepEqual(j.pending(),[]);
 });
+
+test('Delivery old-revision archive preserves exact encrypted source, and never retires active, foreign, future or uncertain work',t=>{
+  let now=2000000;
+  const f=fixture(t,{now:()=>now}),j=f.open(),current={...scope(),settings_revision:4};
+  const old={...current,settings_revision:3};
+  const value=entry('expired-prior',{scope:old,at:1000000});
+  j.append(value);j.block(value.id,'scope_changed');
+  for(const [id,s,r,at] of [
+    ['foreign',{...old,tenant_id:randomUUID()},'scope_changed',1000000],
+    ['same',current,'scope_changed',1000000],
+    ['future',{...current,settings_revision:5},'scope_changed',1000000],
+    ['recent',old,'scope_changed',now-100],
+    ['ambiguous',old,'business_started',1000000],
+    ['denied',old,'authorization_revoked',1000000]
+  ]){j.append(entry(id,{scope:s,at}));j.block(id,r);}
+  const original=j.operatorSnapshot().data.entries.find(e=>e.id===value.id);
+  assert.equal(j.archiveObsoleteScope(current),1);
+  assert.equal(j.archiveObsoleteScope(current),0);
+  assert.equal(j.diagnostics().scope_superseded,1);
+  assert.equal(j.diagnostics().blocked,6);
+  assert.equal(j.diagnostics().entries,7);
+  const restored=f.open();
+  const archived=restored.operatorSnapshot().data.entries.find(e=>e.id===value.id);
+  assert.deepEqual(archived,{...original,scope_superseded:{at:now,revision:4}});
+  assert.equal(restored.append({...value,scope:current}).fresh,false);
+  assert.throws(()=>restored.ack(value.id),/entry_blocked/);
+  assert.equal(restored.diagnostics().blocked,6);
+  assert.equal(restored.diagnostics().scope_superseded,1);
+  assert.equal(restored.pending().length,0);
+  assert.equal(fs.readFileSync(path.join(f.directory,digest('incoming-admission-v1')+'.enc')).includes(Buffer.from('Synthetic private message')),false);
+});
+test('failed encrypted archive write does not clear the existing blocked source',t=>{
+  const f=fixture(t,{now:()=>2000000}),j=f.open(),value=entry();
+  j.append(value);j.block(value.id,'scope_changed');
+  const file=path.join(f.directory,digest('incoming-admission-v1')+'.enc'),original=fs.readFileSync(file),open=fs.openSync;
+  try{
+    fs.openSync=(...args)=>{if(typeof args[0]==='string'&&args[0].endsWith('.tmp'))throw Object.assign(Error('synthetic ENOSPC'),{code:'ENOSPC'});return open(...args);};
+    assert.throws(()=>j.archiveObsoleteScope({...value.scope,settings_revision:2}),/journal_unavailable/);
+  }finally{fs.openSync=open;}
+  assert.deepEqual(fs.readFileSync(file),original);
+  assert.equal(f.open().diagnostics().blocked,1);
+});

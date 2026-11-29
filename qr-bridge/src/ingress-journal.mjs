@@ -87,6 +87,18 @@ export function createIngressJournal({directory,secret,serialize=JSON.stringify,
   }
   const inertFailure=entry=>entry.work?.phase==='preparation_failed'&&entry.blocked_reason==='preparation_failed'||
     entry.work?.phase==='operator_retired'&&entry.blocked_reason==='operator_do_not_replay';
+  // A separate, local no-replay archive is not an operator attestation.
+  // Keep the entire authenticated original, including its revision and reason.
+  const obsoleteScope=entry=>entry.scope_superseded!==undefined;
+  const inert=entry=>inertFailure(entry)||obsoleteScope(entry);
+  const validSuperseded=entry=>!obsoleteScope(entry)||(
+    validScope(entry.scope)&&!legacyScope(entry.scope)&&entry.state==='blocked'&&
+    entry.blocked_reason==='scope_changed'&&entry.work===undefined&&
+    exactKeys(entry.scope_superseded,['at','revision'])&&
+    integer(entry.scope_superseded.at)&&entry.scope_superseded.at>=entry.blocked_at&&
+    entry.scope_superseded.at>=entry.at+300000&&
+    validRevision(entry.scope_superseded.revision)&&entry.scope_superseded.revision>entry.scope.settings_revision);
+
   const reviewStamp=peer=>createHash('sha256').update(JSON.stringify(data.entries.filter(entry=>
     inertFailure(entry)&&entry.work.peer_tag===peer).map(entry=>
     [entry.sequence,entry.work.notice_operation_id??entry.work.operation_id]).sort(([a],[b])=>a-b))).digest('hex');
@@ -101,7 +113,7 @@ export function createIngressJournal({directory,secret,serialize=JSON.stringify,
       (entry.state==='pending'?entry.blocked_reason===undefined&&entry.blocked_at===undefined:
         reasons.has(entry.blocked_reason)&&Number.isSafeInteger(entry.blocked_at)&&entry.blocked_at>=0)&&
       // Quarantine metadata must fit even when a source filled its entry limit.
-      validWork(entry)&&size({...entry,state:'pending',blocked_reason:undefined,blocked_at:undefined,work:undefined})<=maxEntryBytes;
+      validWork(entry)&&validSuperseded(entry)&&size({...entry,state:'pending',blocked_reason:undefined,blocked_at:undefined,work:undefined,scope_superseded:undefined})<=maxEntryBytes;
   }
   function validate(value){
     if(!value||value.version!==1||!Number.isSafeInteger(value.next_sequence)||value.next_sequence<1||
@@ -141,13 +153,13 @@ export function createIngressJournal({directory,secret,serialize=JSON.stringify,
     const length=size(value);if(length>maxBytes)throw Error('invalid_ingress_journal');return length;
   }
   try{data=store.get(journalKey)||{version:1,next_sequence:1,entries:[]};bytes=validate(data);
-    full=data.entries.length>=maxEntries&&data.entries.every(inertFailure);}
+    full=data.entries.length>=maxEntries&&data.entries.every(inert);}
   catch(error){if(error.message==='channel_owner_superseded')throw error;throw new Error('ingress_journal_corrupt',{cause:error});}
   function persist(next,{admission=false}={}){
     guard();const length=validate(next);
     try{store.set(journalKey,next);}
     catch(error){fault='ingress_journal_write_failed';throw new Error('ingress_journal_unavailable',{cause:error});}
-    const remainsFull=next.entries.length>=maxEntries&&next.entries.every(inertFailure)||
+    const remainsFull=next.entries.length>=maxEntries&&next.entries.every(inert)||
       full&&!admission&&next.entries.length>=data.entries.length;
     data=next;bytes=length;full=remainsFull;
   }
@@ -261,6 +273,27 @@ export function createIngressJournal({directory,secret,serialize=JSON.stringify,
       noticeAttempts.delete(operation);
     },
     preparationFailures(){guard();return clone(data.entries.filter(inertFailure).map(entry=>({id:entry.id,at:entry.at,work:entry.work})));},
+    // Called only by the Delivery runtime under its current fenced snapshot.
+    // Expired prior-revision sources cannot enter the business pipeline again.
+    // Foreign identity, current/future revision, active and ambiguous work
+    // remain blocked. No payload, history, receipt or file is deleted.
+    archiveObsoleteScope(scope){
+      guard();
+      if(!validScope(scope)||legacyScope(scope))throw Error('invalid_ingress_scope');
+      const at=now();if(!integer(at))throw Error('invalid_ingress_clock');
+      const selected=data.entries.filter(entry=>entry.state==='blocked'&&
+        entry.blocked_reason==='scope_changed'&&entry.work===undefined&&!obsoleteScope(entry)&&
+        !active.has(entry.id)&&sameNamespace(entry.scope,scope)&&
+        entry.scope.settings_revision<scope.settings_revision&&entry.at<=at-300000);
+      if(!selected.length)return 0;
+      const ids=new Set(selected.map(entry=>entry.id));
+      const next={...data,entries:data.entries.map(entry=>ids.has(entry.id)?
+        {...entry,scope_superseded:{at,revision:scope.settings_revision}}:entry)};
+      // Retain the complete source in the original authenticated encryption
+      // envelope. The atomic store refuses incomplete writes; on any failure
+      // the existing block remains in force. Never evict retained evidence.
+      persist(next);return selected.length;
+    },
     // Private operator boundary. Callers must already authenticate MASTER plus
     // the platform-owner assertion. Neither method grants replay or effects.
     operatorSnapshot(){guard();const stored=store.get(journalKey);
@@ -288,7 +321,7 @@ export function createIngressJournal({directory,secret,serialize=JSON.stringify,
       });
       const at=now();if(!integer(at))throw Error('invalid_ingress_clock');
       const chosen=new Map(selected.map(({entry,item})=>[entry.id,item]));
-      const nextEntries=data.entries.map(entry=>!chosen.has(entry.id)?entry:{...entry,state:'blocked',
+      const nextEntries=data.entries.map(entry=>!chosen.has(entry.id)?entry:{...entry,scope_superseded:undefined,state:'blocked',
         blocked_reason:'operator_do_not_replay',blocked_at:entry.blocked_at??at,work:{phase:'operator_retired',operation_id:operationId,
           peer_tag:chosen.get(entry.id).peer_tag,review_required:true}});
       const review={operation_id:operationId,request_sha256:requestDigest,actor_id:actorId,authority:'platform_owner_proxy',
@@ -335,9 +368,11 @@ export function createIngressJournal({directory,secret,serialize=JSON.stringify,
     },
     diagnostics(){
       const pending=data.entries.filter(entry=>entry.state==='pending'),working=fault?0:active.size,
-        retained=data.entries.filter(inertFailure).length,blocked=data.entries.length-pending.length-working-retained;
+        superseded=data.entries.filter(obsoleteScope).length,
+        retained=data.entries.filter(inert).length,blocked=data.entries.length-pending.length-working-retained;
       return {state:fault?'unavailable':full?'full':'ok',error_code:fault||(full?'ingress_journal_full':null),
-        pending:pending.length,blocked,active:working,...(retained?{retained}:{}),entries:data.entries.length,bytes,
+        pending:pending.length,blocked,active:working,...(retained?{retained}:{}),
+        ...(superseded?{scope_superseded:superseded}:{}),entries:data.entries.length,bytes,
         oldest_at:data.entries.length?Math.min(...data.entries.map(entry=>entry.at)):null};
     }
   };

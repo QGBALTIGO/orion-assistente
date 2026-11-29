@@ -1132,10 +1132,10 @@
       const status=connection.dataset.deliveryConnectionStatus||'loading';
       const pending=connection.dataset.deliveryConnectionPending==='true';
       const attention=connection.dataset.deliveryConnectionAttention==='true';
-      const linked=status==='connected'&&!pending;
+      const linked=(status==='connected'||connection.dataset.deliveryTransportLinked==='true')&&!pending;
       const deviceLabel=!item.device_id?'Não cadastrado':linked?'Conectado':pending?'Conectando':status==='loading'?'Consultando':status==='unavailable'?'A conferir':'Não conectado';
-      const ready=item.enabled&&linked&&count>0&&!attention;
-      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':attention?'Precisa de atenção':!linked?'Aguardando conexão':'Sem produtos';
+      const ready=item.enabled&&status==='connected'&&linked&&count>0&&!attention;
+      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':attention?'Precisa de atenção':!linked?'Aguardando conexão':count===0?'Sem produtos':'Recuperando atendimento';
       const fact=(symbol,name,value,detail)=>'<div class="od-assistant-fact"><span class="od-assistant-icon">'+icon(symbol)+'</span><div><small>'+esc(name)+'</small><strong>'+esc(value)+'</strong>'+(detail?'<span>'+esc(detail)+'</span>':'')+'</div></div>';
       const help=host.querySelector('.od-assistant-help')?.open;
       const html='<header class="od-assistant-header"><div><h2>Atendente virtual</h2><p>Pedidos de água pelo WhatsApp.</p></div>'+badge(ready?'completed':'pending',label)+'</header>'+

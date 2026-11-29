@@ -8,7 +8,7 @@ export function withIngressHealth(transport,diagnostics){
   const oldest=diagnostics.oldest_at;
   const result={...transport,ingress_pending:pending,ingress_blocked:blocked,
     ingress_oldest_at:Number.isFinite(oldest)&&oldest>0?oldest:null,
-    ingress_storage_unavailable:unavailable};
+    ingress_storage_unavailable:unavailable,ingress_scope_superseded:count(diagnostics.scope_superseded)};
   // A terminal provider/ownership state keeps its specific intervention.
   // A healthy websocket alone cannot make a blocked admission queue ready.
   if(!['connected','degraded'].includes(transport?.state))return result;

@@ -961,3 +961,41 @@ async def test_delivery_whatsapp_connection_reclaims_only_proven_stale_removal_o
                         headers=c.bridge.headers(c.row))
     assert late.status_code==200 and late.json()["status"]=="failed"
     assert (await c.client.get(detail)).json()["device"]["id"]==initial_id
+
+@pytest.mark.asyncio
+async def test_delivery_whatsapp_connection_verified_transport_and_queue_are_separate(device_case,monkeypatch):
+    c=device_case
+    async with c.ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE business_onboarding SET configuration=jsonb_set(configuration,'{niche}',
+          to_jsonb(CAST(:niche AS text))) WHERE tenant_id=:t"""),{"niche":"delivery_distribuicao","t":c.tenant})
+    monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS",str(c.tenant))
+    await create(c)
+    await action(c,"connect")
+    original=c.bridge.transport
+    async def live(row,command,method,payload=None):
+        if command=="device/status":
+            return {**scope(c),"status":"connected","transport_connected":True,"phone_verified":True,"phone":"5567999999901",
+                "connection_health":{"state":"needs_attention","reason":"ingress_review_required","action":"review_incoming_messages","ingress_blocked":5}}
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",live)
+    detail=c.prefix+"/"+c.device["id"]
+    actual=(await c.client.get(detail)).json()["device"]
+    assert actual["status"]=="needs_attention" and actual["transport_connected"] is True
+    assert not actual["capabilities"]["connect"] and not actual["capabilities"]["qr"]
+    async def recovered(row,command,method,payload=None):
+        if command=="device/status":
+            return {**scope(c),"status":"connected","transport_connected":True,"phone_verified":True,"phone":"5567999999901",
+                "connection_health":{"state":"connected","ingress_scope_superseded":5,"ingress_blocked":0}}
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",recovered)
+    actual=(await c.client.get(detail)).json()["device"]
+    assert actual["status"]=="connected" and actual["transport_connected"] is True
+    assert actual["connection_health"]["ingress_scope_superseded"]==5
+    async def logged_out(row,command,method,payload=None):
+        if command=="device/status":
+            return {**scope(c),"status":"logged_out","transport_connected":False,"phone_verified":False,
+              "connection_health":{"state":"needs_attention","reason":"logged_out","action":"reauthenticate","ingress_blocked":5}}
+        return await original(row,command,method,payload)
+    monkeypatch.setattr(channels,"_bridge_control",logged_out)
+    actual=(await c.client.get(detail)).json()["device"]
+    assert actual["status"]=="logged_out" and not actual["transport_connected"] and actual["capabilities"]["relink"]

@@ -193,7 +193,7 @@ def _safe_connection_health(value):
     code, attempts = value.get("disconnect_code"), value.get("reconnect_attempts")
     result["disconnect_code"] = code if type(code) is int and 100 <= code <= 999 else None
     result["reconnect_attempts"] = attempts if type(attempts) is int and 0 <= attempts <= 1000 else 0
-    for key in ("ingress_pending", "ingress_blocked"):
+    for key in ("ingress_pending", "ingress_blocked", "ingress_scope_superseded"):
         raw = value.get(key)
         result[key] = raw if type(raw) is int and 0 <= raw <= 20000 else 0
     result["ingress_storage_unavailable"] = value.get("ingress_storage_unavailable") is True
@@ -210,6 +210,10 @@ def _safe_runtime(data):
              "pairing", "pair_expired", "pair_failed", "connected", "disconnected", "logged_out", "error", "unavailable",
              "degraded", "needs_attention"}
     result = {"status": "qr_ready" if status == "qr" else status if isinstance(status, str) and status in valid else "disconnected"}
+    # Preserve provider socket state separately from business readiness.
+    # A verified socket may be open while the admission queue needs review.
+    result["transport_connected"] = data.get("transport_connected") is True or (
+        "transport_connected" not in data and status == "connected")
     health = _safe_connection_health(data.get("connection_health"))
     if health:
         result["connection_health"] = health
@@ -221,6 +225,7 @@ def _safe_runtime(data):
     result["phone_verified"] = bool(result["phone"] and data.get("phone_verified") is True)
     if not result["phone_verified"]:
         result["phone"] = None
+        result["transport_connected"] = False
     profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
     name = profile.get("name")
     avatar = profile.get("avatar_url")
@@ -264,8 +269,8 @@ async def device_dto(db, row):
     delivery = db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE
     runtime = _safe_runtime(row["runtime"])
     status = row["status"]
+    recent = row["runtime_at"] and row["runtime_at"] > datetime.now(timezone.utc)-timedelta(seconds=90)
     if status not in {"disabled", "removing", "removed"}:
-        recent = row["runtime_at"] and row["runtime_at"] > datetime.now(timezone.utc)-timedelta(seconds=90)
         status = runtime["status"] if recent else "unavailable"
         if (delivery and row["status"] == "connecting"
                 and (not row["runtime_at"] or row["updated_at"] > row["runtime_at"])
@@ -279,7 +284,10 @@ async def device_dto(db, row):
         health = {**(health or {}), "state": "degraded", "action": "retry_connection", "stale": True}
     outbound_degraded = (status == "degraded" and health and
                          health.get("reason") == "outbound_preparation_failed")
-    current = status == "connected" or bool(outbound_degraded and runtime["phone_verified"])
+    linked = bool(delivery and recent and runtime.get("transport_connected") and runtime["phone_verified"]
+                  and status in {"connected", "degraded", "needs_attention"}
+                  and not (health and health.get("action") in {"reauthenticate","inspect_session_ownership","inspect_provider_restriction","inspect_client_compatibility","inspect_session_state"}))
+    current = status == "connected" or linked or bool(outbound_degraded and runtime["phone_verified"])
     idle = status not in {"removing", "removed"}
     pending = (await db.execute(text("""SELECT * FROM subscription_device_operations
         WHERE tenant_id=:t AND device_id=:d AND status IN ('pending','running','uncertain')"""),
@@ -297,6 +305,7 @@ async def device_dto(db, row):
         "phone": runtime["phone"], "phone_verified": runtime["phone_verified"], "profile": runtime["profile"],
         "connected_at": runtime["connected_at"], "last_seen_at": runtime["last_seen_at"],
         "connection_health": health,
+        **({"transport_connected":linked and not pending} if delivery else {}),
         "metrics": {"available": False} if affiliate else await _metrics(db, row),
         "features": {"transcription": not affiliate and row["settings"]["transcription"]["enabled"],
                      "call_blocking": not affiliate and row["settings"]["calls"]["reject_enabled"]},
@@ -888,6 +897,7 @@ async def device_lease_snapshot(db, transport):
         "settings": settings, "proxy_secret": None if delivery else secret, "restart_required": row["restart_required"],
         "chatbot": None if db.info.get("orion_device_profile") in CONNECTION_ONLY_PROFILES else await chatbot.snapshot(db, row["tenant_id"]),
         "capabilities": {"transcription_available": not delivery and audio_capable(), "transcription_max_bytes": 25000000,
+            **({"delivery_connection_only": True} if delivery else {}),
             **({"delivery_reply_buttons": 1} if delivery and delivery_whatsapp.enabled(row) else {}),
             "transcription_max_seconds": 1800, "transcription_max_text_chars": 120000,
             "proxy": True, "webhook": True}})

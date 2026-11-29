@@ -628,3 +628,27 @@ test('Delivery does not supersede a pending removal without server eligibility',
   assert.equal(h.document.querySelector('[data-sd-qr]'),null);
   assert.deepEqual(h.errors,[]);
 });
+
+test('Delivery distinguishes verified transport from blocked automatic replies and never generates duplicate QR',async t=>{
+  const item=ready({status:'needs_attention',transport_connected:true,phone_verified:true,phone:'5567999999901',
+    connection_health:{state:'needs_attention',reason:'ingress_review_required',action:'review_incoming_messages',ingress_blocked:5},
+    capabilities:{...ready().capabilities,connect:false,qr:false,pair:false}});
+  const h=await makeDevices({simple:true,data:listing([item])});t.after(()=>h.close());
+  assert.equal(h.element('.os-device-connected h2').textContent,'WhatsApp conectado');
+  assert.match(h.element('.os-device-connected').textContent,/5 mensagens/);
+  assert.equal(h.element('#devices').dataset.deliveryTransportLinked,'true');
+  assert.equal(h.element('#devices').dataset.deliveryConnectionAttention,'true');
+  await h.tick(16000);
+  assert.equal(writes(h).length,0);assert.equal(h.calls.some(c=>c.path.endsWith('/qr')),false);
+  assert.deepEqual(h.errors,[]);
+});
+test('Delivery explicitly offers relink after WhatsApp removes the linked device, without clearing held messages',async t=>{
+  const item=device({status:'logged_out',transport_connected:false,connection_health:{state:'needs_attention',reason:'logged_out',action:'reauthenticate',ingress_blocked:5},
+    capabilities:{...ready().capabilities,connect:true,relink:true,qr:false,pair:false}});
+  const h=await makeDevices({simple:true,data:listing([item])});t.after(()=>h.close());
+  assert.ok(h.document.querySelector('.os-sd-guide'));
+  h.click(act('confirm-guide'));await flush();
+  assert.match(h.element('dialog').textContent,/Vincular novamente/);
+  assert.equal(writes(h).length,0);
+  assert.deepEqual(h.errors,[]);
+});

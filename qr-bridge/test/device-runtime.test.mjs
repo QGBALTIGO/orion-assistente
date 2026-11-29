@@ -672,3 +672,38 @@ test('lost diagnostic finish ACK reconciles an accepted receipt without another 
   await f.poll();assert.equal(f.authorizations.length,count);assert.equal(f.sends.length,1);
   assert.equal(f.finished.at(-1).state,'accepted');assert.equal(f.finished.at(-1).reconcile,true);
 });
+
+test('Delivery reconnect after five obsolete admissions retains sources and resumes only fresh authorized requests',async t=>{
+  const f=await fixture(t);
+  f.update({capabilities:{...f.snapshot.capabilities,delivery_connection_only:true}});
+  f.behavior.event=async event=>{if(event.kind==='text')throw broker503();return [];};
+  for(let i=0;i<5;i++)f.receive('old-scope-'+i);
+  await until(()=>storedIngress(f).entries.length===5);
+  f.update();await until(()=>f.session.deviceDiagnostics().ingress.blocked===5);
+  const old=structuredClone(storedIngress(f).entries);
+  const oldEvents=f.events.filter(event=>event.kind==='text').length;
+  f.setTime(1000000+600000);
+  f.behavior.event=async()=>[];await f.poll();
+  await until(()=>f.session.deviceDiagnostics().ingress.scope_superseded===5);
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,0);
+  assert.equal(f.session.connectionHealth().ingress_scope_superseded,5);
+  assert.equal(f.session.connectionHealth().state,'connected');
+  assert.equal(f.events.filter(event=>event.kind==='text').length,oldEvents);
+  const archived=storedIngress(f).entries;
+  for(const original of old){
+    const record=archived.find(entry=>entry.id===original.id);
+    assert.deepEqual(record.message,original.message);
+    assert.deepEqual(record.scope,original.scope);
+    assert.equal(record.scope_superseded.revision,f.snapshot.settings_revision);
+  }
+  f.session.close();await f.open();
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,0);
+  assert.equal(f.session.deviceDiagnostics().ingress.scope_superseded,5);
+  const effect=f.effect('send_text',{phone,text:'Synthetic response to new order'});
+  f.behavior.event=async row=>row.kind==='text'?[effect]:[];
+  f.receive('new-delivery-request','Synthetic new request');
+  await until(()=>f.finished.some(v=>v.operation_id===effect.operation_id));
+  assert.equal(f.sends.length,1);
+  assert.equal(f.events.filter(e=>e.message_id?.startsWith('old-scope-')).length,oldEvents);
+  assert.equal(storedIngress(f).entries.length,5);
+});

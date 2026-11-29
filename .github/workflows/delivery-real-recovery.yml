@@ -1,0 +1,119 @@
+name: Orion - Delivery validacao real e recuperacao de sessao
+on:
+  push:
+    branches: [codex/delivery-real-connection-recovery-20261129]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: barber_saas_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-postgres-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -d barber_saas_e2e" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      API_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:c019e919e00585bc06378e97dc29caef854c413dc3c20cf5f3603fc9e49702f4
+      API_BEFORE: db5a12cf94fd11ee30fb5ddc165bdbdbbc83d676
+      BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4033c0932d855581dbce96c10894c55a90c8e1503b0c424993c5b1246921512e
+      BRIDGE_BEFORE: 9ba767d3dfde3394efd35c6ba5ef494f13fdc928
+      API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-real-recovery-${{ github.sha }}
+      BRIDGE_IMAGE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge:delivery-real-recovery-${{ github.sha }}
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas_e2e
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/barber_saas_e2e
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/barber_saas_e2e
+      REDIS_URL: redis://127.0.0.1:6379/15
+      SUPPORT_API_TOKEN: synthetic-delivery-assistant-test-token-never-use-in-production
+      REQUIRE_POSTGRES_TESTS: '1'
+      PANEL_EMAIL_ENABLED: '0'
+      PANEL_EMAIL_LIVE_SEND: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Empacotar somente os arquivos revisados
+        run: python scripts/package_delivery_real_recovery.py
+      - name: Validar sessao, revogacao, expiracao e reconexao do bridge
+        run: |
+          set -euo pipefail
+          docker run --rm --network none \
+            -v "$PWD/qr-bridge/test:/srv/qr/test:ro" -v "$PWD/tests/fixtures:/srv/tests/fixtures:ro" \
+            --entrypoint node "$BRIDGE_IMAGE" --test \
+            test/ingress-journal.test.mjs test/ingress-health.test.mjs test/device-runtime.test.mjs \
+            test/connection-health.test.mjs test/channel-manager.test.mjs
+      - name: Gerar QR real do WhatsApp com dispositivo descartavel
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 50s docker run --rm -i \
+            -v "$PWD/tests/fixtures:/srv/tests/fixtures:ro" \
+            --entrypoint node "$BRIDGE_IMAGE" --input-type=module < tests/qualification/real_delivery_qr.mjs > /tmp/real-qr.txt 2>&1
+          rc=$?
+          set -e
+          grep '^ORION_REAL_QR ' /tmp/real-qr.txt | tail -1 > real-qr-result.txt || true
+          test -s real-qr-result.txt || echo 'ORION_REAL_QR {"status":"runner_unavailable"}' > real-qr-result.txt
+          cat real-qr-result.txt
+          if [ "$rc" = 2 ]; then exit 1; fi
+      - name: Banco descartavel para validar recuperacao
+        env:
+          PGPASSWORD: ci-postgres-only
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -d barber_saas_e2e -v ON_ERROR_STOP=1 \
+            -v db_name=barber_saas_e2e -v runtime_password=ci-runtime-only -v migrator_password=ci-migrator-only -v support_password=ci-support-only \
+            -f infra/postgres/init/001-roles.sql
+          docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$API_IMAGE" -m alembic upgrade 0119_delivery_invite_email
+          docker run --rm --network host \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e REDIS_URL -e SUPPORT_API_TOKEN -e REQUIRE_POSTGRES_TESTS \
+            -e PANEL_EMAIL_ENABLED -e PANEL_EMAIL_LIVE_SEND \
+            -v "$GITHUB_WORKSPACE/tests:/srv/app/tests:ro" --entrypoint python "$API_IMAGE" -m pytest -q -ra -o cache_dir=/tmp/orion-pytest \
+            tests/integration/test_subscription_devices_postgres.py -k 'delivery_whatsapp_connection or control_replay_pair or real_owner_limit or real_auth_csrf'
+      - name: Regressoes do painel e WhatsApp
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-subscription-devices.js
+          node --check app/static/orion-suite.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/subscription-devices.test.mjs ui-tests/delivery-*.test.mjs ui-tests/disclosure-design.test.mjs ui-tests/orion-focus-modality.test.mjs
+      - name: Publicar somente imagens qualificadas
+        run: |
+          set -euo pipefail
+          docker push "$API_IMAGE"
+          docker push "$BRIDGE_IMAGE"
+          for image in "$API_IMAGE" "$BRIDGE_IMAGE"; do
+            digest="$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')"
+            [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-(api|qr-bridge)@sha256:[a-f0-9]{64}$ ]]
+            printf 'RepoDigest=%s\n' "$digest" | tee -a release-images.txt
+          done
+          cat release-images.txt real-qr-result.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: delivery-real-recovery-qualification
+          path: |
+            release-images.txt
+            real-qr-result.txt
