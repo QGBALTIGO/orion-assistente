@@ -11,7 +11,7 @@
   const vehicleLabels=Object.fromEntries(vehicleModels);
   const vehicleImage=kind=>'/panel-assets/delivery-vehicles/'+kind+'.webp';
 
-  async function mount({host,filters,call,allowed,canWrite,canManagePolicy=canWrite,ui,openEditor,couriersOnly=false}) {
+  async function mount({host,filters,call,allowed,canWrite,canManagePolicy=canWrite,ui,openEditor,couriersOnly=false,livePath=null}) {
     if (!host||!allowed()) return;
     const {esc,loading,button,title,field,moneyField,selectField,checkField,empty,money,badge,query,brazilianStates,routeButton,icon}=ui;
     const current=()=>allowed()&&host.isConnected;
@@ -21,6 +21,8 @@
     const nameAttr=(kind,id)=>'data-os-logistics-'+kind+'="'+esc(id)+'"';
     const number=(value,min,max)=>window.OrionFields.parseDecimal(value,{required:true,scale:0,min,max});
     let policy,couriers,version=0,monitorTimer,monitorRead=0,courierSearchTimer;
+    let fleetLive=null,fleetTimer=null,fleetGuard=null,fleetGeneration=0,lastSnapshot=null,lastReceived=0,fleetMode='connecting',fleetMap=null;
+    const stopFleet=()=>{fleetGeneration++;fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);clearInterval(fleetGuard);fleetTimer=null;fleetGuard=null;lastSnapshot=null;fleetMap?.destroy();fleetMap=null;};
     const stopMonitor=()=>{clearTimeout(monitorTimer);monitorRead++;};
     filters.search ??= '';
     filters.offset ??= 0;
@@ -111,7 +113,7 @@
 
     function courierDirectory(){
       const portal=couriers.portal_path;
-      return '<div data-courier-overview>'+courierOverview()+'</div>'+
+      return '<div data-courier-overview>'+courierOverview()+'</div>'+(canManagePolicy()?fleetSection():'')+
         '<section class="os-card od-courier-team" aria-labelledby="odCourierTeamHeading">'+
         '<header class="od-courier-toolbar"><h2 id="odCourierTeamHeading">Equipe de entregas</h2>'+
         (portal?'<a class="os-button os-outline os-small od-courier-portal" href="'+esc(portal)+'" target="_blank" rel="noopener noreferrer">'+icon('external')+'Central do entregador</a>':'')+'</header>'+
@@ -141,13 +143,14 @@
         let actions=canWrite()?command('Editar','logistics-edit-courier','edit',key):'';
         if(authorized&&c.active)actions+=command(c.email?'Gerenciar acesso':'Criar acesso','logistics-driver-access','lock',key);
         if(canWrite()&&c.active&&c.vehicle_capacity_managed)actions+=command('Carga e veículo','logistics-vehicle-status','deliveryTruck',key);
-        return '<article class="od-courier-row'+(authorized?' od-courier-authorized':'')+'">'+
+        return '<article class="od-courier-row'+(authorized?' od-courier-authorized':'')+'" data-live-courier="'+esc(c.id)+'">'+
           '<div class="od-courier-profile"><span class="od-courier-avatar" aria-hidden="true">'+esc(initials)+'</span><div class="od-courier-identity"><h3>'+esc(c.name)+'</h3><p>'+icon('phone')+'<span>'+esc(c.phone?window.OrionFields.phoneDisplay(c.phone):'Telefone não informado')+'</span></p></div>'+
           '<div class="od-courier-status">'+compactBadge(tone,status,statusIcon)+'</div></div>'+
           (authorized?'<div class="od-courier-details"><div class="od-courier-access"><span class="od-courier-label">'+icon('shieldCheck')+'Acesso ao aplicativo</span>'+compactBadge(accessTone,access,accessIcon)+
             (c.email?'<small>'+esc(c.email)+'</small>':'')+(c.active&&c.email&&!c.linked?'<small>Aguardando primeiro acesso</small>':'')+
             '</div><div class="od-courier-orders"><span class="od-courier-label">'+icon('deliveryReceipt')+'Pedidos em aberto</span><strong>'+esc(String(c.open_orders??0))+'</strong></div></div>':'')+
           ((c.vehicles||[]).length?'<div class="od-fleet-summary">'+c.vehicles.map(v=>'<span><img src="'+vehicleImage(v.kind)+'" alt="">'+esc(v.label||vehicleLabels[v.kind])+(v.plate?' · '+esc(v.plate):'')+(String(v.id)===String(c.active_vehicle_id)?' · Em uso':'')+'</span>').join('')+'</div>':'')+
+          (authorized?'<div class="od-live-driver" data-live-status><span>'+icon('pin')+'<span>GPS aguardando atualização</span></span></div>':'')+
           (actions?'<div class="os-actions od-courier-actions">'+actions+'</div>':'')+'</article>';
       });
       const filtered=!!(filters.search||filters.active_only);
@@ -169,7 +172,7 @@
 
     async function read() {
       const ticket=++version;
-      stopMonitor();
+      stopMonitor();stopFleet();
       const previousResults=couriersOnly?output.querySelector('[data-courier-results]'):null;
       if(previousResults)previousResults.setAttribute('aria-busy','true');
       else output.innerHTML=loading(couriersOnly?'Carregando entregadores…':'Carregando logística…');
@@ -184,6 +187,7 @@
           const results=output.querySelector('[data-courier-results]');
           results.innerHTML=courierResults();
           results.removeAttribute('aria-busy');
+          if(canManagePolicy())startFleet();
           return;
         }
         const responses=await Promise.all([call('/logistics?include_offering=true'),call('/logistics/couriers?'+query(filters))]);
@@ -210,6 +214,117 @@
           target.removeAttribute('aria-busy');
         }
       }
+    }
+
+    function fleetSection(){
+      return '<section class="os-card os-section-gap od-live-fleet" aria-labelledby="odLiveFleetHeading">'+
+        '<header class="od-live-head"><div><h2 id="odLiveFleetHeading">'+icon('pin')+' Rastreamento em tempo real</h2><p>Localização dos entregadores durante a disponibilidade.</p></div><span class="od-live-connection" data-live-connection role="status">Conectando…</span></header>'+
+        '<div class="od-live-metrics" data-live-metrics><div><small>Com GPS</small><strong>—</strong></div><div><small>Sem sinal</small><strong>—</strong></div><div><small>Em rota</small><strong>—</strong></div></div>'+
+        '<div class="od-live-map" data-live-map aria-label="Mapa de ruas dos entregadores"></div>'+
+        '<div class="od-live-map-tools"><button type="button" class="os-button os-outline os-small" data-live-fit>'+icon('users')+' Ver todos</button><button type="button" class="os-button os-outline os-small" data-live-zoom="-1" aria-label="Diminuir zoom">−</button><button type="button" class="os-button os-outline os-small" data-live-zoom="1" aria-label="Aumentar zoom">+</button></div>'+
+        '<div class="od-live-selected" data-live-selected>Selecione um entregador para acompanhar.</div>'+
+        '<div class="od-live-list" data-live-list></div><p class="os-help od-live-hint">GPS autorizado · posição expira após 30 s sem atualização. O mapa de ruas usa dados de <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a> (<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">corrigir mapa</a>).</p></section>';
+    }
+    function buildFleetMap(section){
+      const box=section.querySelector('[data-live-map]'),selected=section.querySelector('[data-live-selected]');
+      let tileLayer=document.createElement('div'),markers=document.createElement('div'),placeholder=document.createElement('div');
+      tileLayer.className='od-live-tiles';markers.className='od-live-markers';placeholder.className='od-live-empty';
+      placeholder.textContent='Aguardando a primeira posição GPS de um entregador.';
+      box.replaceChildren(tileLayer,markers,placeholder);
+      let points=[],focus=null,zoom=15,manualZoom=false,center=null,tiles=new Map(),tileError=false;
+      const clamp=(n,a,b)=>Math.min(b,Math.max(a,n));
+      function world(lat,lon,z){
+        const s=256*2**z,r=clamp(lat,-85.05112878,85.05112878)*Math.PI/180;
+        return [(lon+180)/360*s,(1-Math.asinh(Math.tan(r))/Math.PI)/2*s];
+      }
+      function validPoint(r){return Number.isFinite(r.latitude)&&Number.isFinite(r.longitude)&&Math.abs(r.latitude)<=85.05112878&&Math.abs(r.longitude)<=180;}
+      function draw(){
+        const visible=points.filter(validPoint),one=visible.find(r=>String(r.courier_id)===focus);
+        if(focus&&!one)focus=null;
+        placeholder.hidden=visible.length>0;
+        if(!visible.length){tileLayer.replaceChildren();markers.replaceChildren();tiles.clear();center=null;selected.textContent='Nenhuma posição recente disponível.';return;}
+        const width=box.clientWidth||340,height=box.clientHeight||280;
+        const targets=one?[one]:visible;
+        if(!manualZoom){
+          zoom=one||targets.length===1?16:16;
+          for(;zoom>2;zoom--){
+            const a=targets.map(r=>world(r.latitude,r.longitude,zoom));
+            if(Math.max(...a.map(v=>v[0]))-Math.min(...a.map(v=>v[0]))<width-90&&Math.max(...a.map(v=>v[1]))-Math.min(...a.map(v=>v[1]))<height-80)break;
+          }
+        }
+        const xy=targets.map(r=>world(r.latitude,r.longitude,zoom));
+        if(!center||!manualZoom||one)center=[(Math.min(...xy.map(v=>v[0]))+Math.max(...xy.map(v=>v[0])))/2,(Math.min(...xy.map(v=>v[1]))+Math.max(...xy.map(v=>v[1])))/2];
+        const x0=center[0]-width/2,y0=center[1]-height/2,n=2**zoom,keys=new Set();
+        for(let x=Math.floor(x0/256);x<=Math.floor((x0+width)/256);x++)for(let y=Math.floor(y0/256);y<=Math.floor((y0+height)/256);y++){
+          if(y<0||y>=n)continue;const xx=(x%n+n)%n,key=zoom+'/'+x+'/'+y;keys.add(key);
+          let img=tiles.get(key);
+          if(!img){img=document.createElement('img');img.alt='';img.draggable=false;img.referrerPolicy='origin';img.decoding='async';img.addEventListener('error',()=>{tileError=true;box.dataset.tilesUnavailable='true';});img.src='https://tile.openstreetmap.org/'+zoom+'/'+xx+'/'+y+'.png';tiles.set(key,img);tileLayer.append(img);}
+          img.style.left=(x*256-x0)+'px';img.style.top=(y*256-y0)+'px';
+        }
+        for(const [key,img] of tiles)if(!keys.has(key)){img.remove();tiles.delete(key);}
+        markers.replaceChildren();
+        const names=visible.map(r=>r.name);
+        visible.forEach((r,i)=>{
+          const [x,y]=world(r.latitude,r.longitude,zoom),left=x-x0,top=y-y0;
+          if(left<0||left>width||top<0||top>height)return;
+          const marker=document.createElement('button');marker.type='button';marker.className='od-live-marker'+(String(r.courier_id)===focus?' is-selected':'');
+          marker.textContent=String(i+1);marker.title=r.name;marker.setAttribute('aria-label','Localizar '+r.name);marker.style.left=left+'px';marker.style.top=top+'px';
+          marker.onclick=()=>setFocus(String(r.courier_id));markers.append(marker);
+        });
+        selected.textContent=one?one.name+' · '+(one.on_route||0)+' em rota · acompanhamento ativo':visible.length+' entregador(es) no mapa · selecione um marcador ou nome.';
+        if(tileError)selected.textContent+=' Algumas ruas podem não carregar; os pontos continuam disponíveis.';
+      }
+      function setFocus(id){focus=id;manualZoom=false;center=null;draw();}
+      section.querySelector('[data-live-fit]').onclick=()=>setFocus(null);
+      section.querySelectorAll('[data-live-zoom]').forEach(b=>b.onclick=()=>{const old=zoom;zoom=clamp(zoom+Number(b.dataset.liveZoom),2,17);if(center)center=center.map(v=>v*2**(zoom-old));manualZoom=true;draw();});
+      const observer=typeof ResizeObserver==='function'?new ResizeObserver(()=>draw()):null;observer?.observe(box);
+      let drag=null;
+      box.addEventListener('pointerdown',e=>{if(!center||e.target.closest('button'))return;drag={x:e.clientX,y:e.clientY,c:[...center]};box.setPointerCapture?.(e.pointerId);});
+      box.addEventListener('pointermove',e=>{if(!drag)return;focus=null;manualZoom=true;center=[drag.c[0]-(e.clientX-drag.x),drag.c[1]-(e.clientY-drag.y)];draw();});
+      box.addEventListener('pointerup',()=>drag=null);box.addEventListener('pointercancel',()=>drag=null);
+      return {update(rows){points=rows;draw();},focus:setFocus,destroy(){observer?.disconnect();tiles.clear();box.replaceChildren();}};
+    }
+    function startFleet(){
+      const section=output.querySelector('.od-live-fleet');if(!section||!current()||!canManagePolicy())return;
+      const epoch=++fleetGeneration;fleetMap=buildFleetMap(section);
+      const valid=()=>epoch===fleetGeneration&&current()&&section.isConnected&&canManagePolicy();
+      const recent=r=>r.available&&!r.stale&&r.location_at&&Number.isFinite(r.latitude)&&Number.isFinite(r.longitude);
+      function paint(){
+        if(!valid())return;
+        const receivedAge=Date.now()-lastReceived;
+        const snapshot=receivedAge<=30000?lastSnapshot:null;
+        const now=Date.now();
+        const server=Date.parse(snapshot?.summary?.observed_at);
+        const rows=(snapshot?.items||[]).map(r=>({...r,stale:r.stale||!Number.isFinite(server)||!Number.isFinite(Date.parse(r.location_at))||server-Date.parse(r.location_at)+receivedAge>=30000}));
+        const fresh=rows.filter(recent),available=rows.filter(r=>r.available);
+        const connection=section.querySelector('[data-live-connection]');connection.textContent=snapshot?(fleetMode==='sse'?'Ao vivo':'Atualização automática'):(lastReceived?'Reconectando…':'Conectando…');
+        connection.dataset.connected=String(!!snapshot);
+        section.querySelector('[data-live-metrics]').innerHTML=[['Com GPS',fresh.length],['Sem sinal',available.length-fresh.length],['Em rota',snapshot?.summary?.on_route??0]].map(([label,n])=>'<div><small>'+esc(label)+'</small><strong>'+esc(snapshot?String(n):'—')+'</strong></div>').join('');
+        const list=section.querySelector('[data-live-list]');list.replaceChildren();
+        for(const [i,r] of fresh.entries()){
+          const btn=document.createElement('button');btn.type='button';btn.className='os-button os-outline os-small';btn.textContent=(i+1)+' · '+r.name;btn.onclick=()=>fleetMap?.focus(String(r.courier_id));list.append(btn);
+        }
+        fleetMap?.update(fresh);
+        const byId=new Map(rows.map(r=>[String(r.courier_id),r]));
+        output.querySelectorAll('[data-live-courier]').forEach(card=>{
+          const id=card.dataset.liveCourier,r=byId.get(id),status=card.querySelector('[data-live-status]'),freshPoint=r&&recent(r);if(!status)return;
+          const label=!snapshot?'GPS reconectando':!r?'Fora do expediente':!r.available?'GPS pausado':freshPoint?'GPS ao vivo':'Disponível · sem GPS recente';
+          const text=label+(freshPoint?' · '+new Date(r.location_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'');
+          status.innerHTML='<span class="od-live-driver-status" data-fresh="'+String(!!freshPoint)+'">'+icon('pin')+'<span>'+esc(text)+'</span></span>'+(freshPoint?'<button type="button" class="os-button os-outline os-small" data-live-focus>Localizar</button>':'');
+          const b=status.querySelector('[data-live-focus]');if(b)b.onclick=()=>{fleetMap?.focus(id);section.scrollIntoView({block:'nearest',behavior:'smooth'});};
+        });
+      }
+      function accept(data,mode){if(!valid()||!Array.isArray(data?.items))return;lastSnapshot=data;lastReceived=Date.now();fleetMode=mode;paint();}
+      async function poll(){
+        if(!valid()||fleetLive)return;
+        if(document.visibilityState!=='hidden')try{accept(await call('/logistics/positions'),'poll');}catch{paint();}
+        if(valid()&&!fleetLive)fleetTimer=setTimeout(poll,5000);
+      }
+      function fallback(){fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);void poll();}
+      if(livePath&&typeof EventSource==='function'){
+        try{fleetLive=new EventSource(livePath);fleetLive.addEventListener('positions',event=>{try{accept(JSON.parse(event.data),'sse')}catch{fallback();}});fleetLive.addEventListener('access-ended',()=>{stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';});fleetLive.onerror=()=>{if(valid())fallback();};fleetTimer=setTimeout(()=>{if(valid()&&!lastReceived)fallback();},6000);}catch{fallback();}
+      }else void poll();
+      fleetGuard=setInterval(()=>{if(!valid()){stopFleet();return;}if(fleetLive&&lastReceived&&Date.now()-lastReceived>15000)fallback();paint();},5000);
     }
 
     function livePositionsPlot(rows){
