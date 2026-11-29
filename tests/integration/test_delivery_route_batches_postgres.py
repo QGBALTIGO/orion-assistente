@@ -107,9 +107,17 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
             first=await d1.post(root+"/reservations",json=body1)
         assert first.status_code==200,first.text
         assert (await d1.post(root+"/reservations",json=body1)).json()==first.json()
-        reserved=(await d1.get(root+"/queue")).json()["orders"]
+        route_queue=(await d1.get(root+"/queue")).json()
+        reserved=route_queue["orders"]
         assert len(reserved)==2 and all(o["status"]=="reserved" for o in reserved)
-        assert not (await d2.get(root+"/queue")).json()["available_orders"]
+        assert route_queue["route_origin"] is None and route_queue["route_progress"]==[]
+        byid={o["id"]:o for o in reserved}
+        assert byid[created[0]["id"]]["route_point"]=={"latitude":-20.451,"longitude":-54.6}
+        assert byid[created[1]["id"]]["route_point"] is None
+        assert (await d1.put(root+"/location",json={**point,"observed_at":datetime.now(timezone.utc).isoformat()})).status_code==200
+        assert (await d1.get(root+"/queue")).json()["route_origin"]["latitude"]==-20.45
+        other_queue=(await d2.get(root+"/queue")).json()
+        assert not other_queue["available_orders"] and not other_queue["orders"] and other_queue["route_origin"] is None and not other_queue["route_progress"]
         detail=(await admin.get(base+"/orders/"+reserved[0]["id"])).json()
         assert detail["status"]=="confirmed" and detail["assignment_status"]=="reserved"
         assert detail["assignment_courier_name"]==c1["email"]
@@ -127,8 +135,13 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
         assert start.status_code==200,start.text
         assert (await d1.post(root+"/routes/start",json=good)).json()==start.json()
         assert await stock(admin,base)==(5,2)
-        route=(await d1.get(root+"/queue")).json()["orders"]
+        started_queue=(await d1.get(root+"/queue")).json()
+        route=started_queue["orders"]
         assert [o["route_position"] for o in route]==[1,2]
+        batch=start.json()["route_batch_id"]
+        assert started_queue["route_progress"]==[{"id":batch,"total":2,"completed":0,"remaining":2}]
+        assert started_queue["route_origin"] is None
+        assert not (await d2.get(root+"/queue")).json()["route_progress"]
         for o in route:
             assert (await admin.get(base+"/orders/"+o["id"])).json()["status"]=="dispatched"
         complete={"action":"complete","expected_revision":route[0]["revision"],"received":True,"payment_method":"cash","idempotency_key":uuid4().hex}
@@ -136,6 +149,9 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
         assert done.status_code==200,done.text
         assert (await d1.post(root+"/orders/"+route[0]["id"]+"/actions",json=complete)).json()==done.json()
         assert await stock(admin,base)==(4,1)
+        remaining=(await d1.get(root+"/queue")).json()
+        assert remaining["route_progress"]==[{"id":batch,"total":2,"completed":1,"remaining":1}]
+        assert len(remaining["orders"])==1 and remaining["orders"][0]["id"]==route[1]["id"]
         assert (await admin.get(base+"/orders/"+route[0]["id"])).json()["collected_cents"]==1250
         history=(await d1.get(root+"/history")).json()
         assert len(history["items"])==1 and history["totals"]=={"cash":1250}

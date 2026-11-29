@@ -99,6 +99,8 @@ def scenario(browser,width,height,dark):
     expect(page.get_by_role("button",name="Iniciar rota")).to_be_disabled()
     qty.fill("2")
     page.get_by_role("button",name="Subir parada 2").click()
+    expect(page.get_by_role("button",name="Iniciar rota")).to_be_disabled()
+    page.get_by_text("Conferi a carga e a capacidade do veículo.").click()
     expect(page.get_by_role("button",name="Iniciar rota")).to_be_enabled()
     fits()
     page.get_by_role("button",name="Iniciar rota").click()

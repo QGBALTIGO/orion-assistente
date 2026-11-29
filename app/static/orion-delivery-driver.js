@@ -154,7 +154,7 @@
       '<div class="actions">'+(offered?actionButton(model.route_v2?'Separar pedido':'Aceitar','accept')+actionButton('Recusar','refuse',true):held?actionButton('Liberar pedido','release',true):actionButton('Abrir entrega','focus'))+'</div></article>';
   }
   function navigationLink(o,label='Navegar'){
-    const p=validRoutePoint(o.route_point)?o.route_point:null,destination=p?p.latitude+','+p.longitude:address(o);
+    const p=validRoutePoint(o.route_point)?o.route_point:null,a=o.address||{},destination=p?p.latitude+','+p.longitude:a.street&&a.city&&(a.number||a.no_number)?address(o):'';
     return destination?'<a class="os-button driver-route-link" rel="noreferrer noopener" target="_blank" href="https://www.google.com/maps/dir/?api=1&amp;destination='+encodeURIComponent(destination)+'">'+icon('navigate')+esc(label)+'</a>':'';
   }
   function callLink(o){return /^\+?[0-9]{7,15}$/.test(String(o.phone||''))?'<a class="secondary os-button driver-route-link" href="tel:'+esc(o.phone)+'">'+icon('phone')+'Ligar</a>':'';}
@@ -480,7 +480,7 @@
       let best=[],bestCost=Infinity;
       function visit(left,chosen,from,cost){if(cost>=bestCost)return;if(!left.length){best=chosen;bestCost=cost;return;}for(const o of left)visit(left.filter(x=>x.id!==o.id),[...chosen,o],o.route_point,cost+directKm(from,o.route_point));}
       visit(rows,[],origin,0);
-      loadOrder=best.map(o=>o.id);routeSuggestion='Sequência sugerida por distância em linha reta · '+new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(bestCost)+' km aprox.';
+      loadOrder=(best.length===rows.length?best:rows).map(o=>o.id);routeSuggestion='Sequência sugerida por distância em linha reta · '+new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(bestCost)+' km aprox.';
     }else{
       const groups=new Map();for(const o of rows){const k=neighborhood(o)?regionKey(o):o.id;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(o);}
       loadOrder=[...groups.values()].flat().map(o=>o.id);routeSuggestion='Paradas agrupadas por bairro.';
