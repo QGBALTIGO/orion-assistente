@@ -1,5 +1,6 @@
 """Driver-specific operations for a verified Orion account, scoped to one courier."""
 import re
+import math
 from datetime import timedelta
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 from typing import Literal
@@ -289,10 +290,22 @@ async def release(db,tenant,order,*,require_offer=False):
     if require_offer and not status: raise HTTPException(409,"Não há solicitação de aceite para retirar.")
 
 
+def route_point(value):
+    if not isinstance(value,dict):return None
+    try:
+        lat,lon=float(value["latitude"]),float(value["longitude"])
+        if math.isfinite(lat) and math.isfinite(lon) and abs(lat)<=90 and abs(lon)<=180:
+            return {"latitude":lat,"longitude":lon}
+    except (KeyError,TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+
 async def dashboard(db,tenant,person):
     rows=[]
     if person['shift_started_at']:
         rows=(await db.execute(text("""SELECT a.order_id AS id,a.status,a.expires_at,a.route_batch_id,a.route_position,o.revision,q.total_cents,CASE WHEN a.status!='offered' THEN d.operator_note END AS operator_note,d.scheduled_at,
+            CASE WHEN a.status!='offered' THEN d.logistics_snapshot->'tracking_destination' END AS route_point,
             (SELECT CASE WHEN p.confirmed_at IS NULL THEN 'pending' ELSE 'confirmed' END
              FROM delivery_pix_orders p WHERE (p.tenant_id,p.order_id)=(a.tenant_id,a.order_id)) AS pix_state,
             CASE WHEN a.status!='offered' THEN q.customer_name END AS customer_name,
@@ -316,9 +329,36 @@ async def dashboard(db,tenant,person):
                 OR (a.status='reserved' AND o.status='confirmed')
                 OR (a.status IN ('accepted','arrived') AND o.status='dispatched'))
             ORDER BY a.route_position NULLS LAST,a.offered_at,a.order_id"""),{"t":tenant,"c":person["courier_id"],"rev":person["revision"]})).mappings().all()
+    # Only the current verified driver's live batches, with aggregate counts.
+    # Never re-expose addresses of completed orders.
+    batches=list({r["route_batch_id"] for r in rows if r["route_batch_id"] and r["status"] in ("accepted","arrived")})
+    progress=[]
+    if batches:
+        progress=(await db.execute(text("""SELECT a.route_batch_id AS id,count(*) AS total,
+            count(*) FILTER (WHERE a.status='fulfilled' AND o.status='fulfilled') AS completed,
+            count(*) FILTER (WHERE a.status IN ('accepted','arrived') AND o.status='dispatched') AS remaining
+            FROM delivery_driver_assignments a JOIN commercial_orders o
+            ON (a.tenant_id,a.order_id)=(o.tenant_id,o.id)
+            WHERE a.tenant_id=:t AND a.courier_id=:c AND a.access_revision=:rev
+            AND a.route_batch_id=ANY(CAST(:b AS uuid[])) GROUP BY a.route_batch_id"""),
+            {"t":tenant,"c":person["courier_id"],"rev":person["revision"],"b":batches})).mappings().all()
+    origin=None
+    if any(r["status"]=="reserved" for r in rows):
+        position=(await db.execute(text("""SELECT latitude,longitude,location_at AS observed_at
+            FROM delivery_driver_access WHERE tenant_id=:t AND courier_id=:c
+            AND available AND sharing_key IS NOT NULL AND location_at>=now()-interval '30 seconds'
+            AND location_at>=shift_started_at"""),{"t":tenant,"c":person["courier_id"]})).mappings().one_or_none()
+        if position:
+            point=route_point(dict(position))
+            if point:origin={**point,"observed_at":position["observed_at"]}
+    safe_rows=[]
+    for row in rows:
+        item=dict(row)
+        item["route_point"]=route_point(item.get("route_point")) if item["status"]!="offered" else None
+        safe_rows.append(item)
     capacity=await fleet.status(db,tenant,person["courier_id"])
-    return {"vehicle_capacity":capacity,"name":person["name"],"state":"off" if not person["shift_started_at"] else "available" if person["available"] else "unavailable",
-            "shift_started_at":person["shift_started_at"],"orders":[dict(r) for r in rows],
+    return {"route_progress":[dict(r) for r in progress],"route_origin":origin,"vehicle_capacity":capacity,"name":person["name"],"state":"off" if not person["shift_started_at"] else "available" if person["available"] else "unavailable",
+            "shift_started_at":person["shift_started_at"],"orders":safe_rows,
             "route_v2":route_batches.enabled(tenant) or any(r['status']=='reserved' for r in rows),
             "available_orders":fleet.annotate_available(capacity,await route_batches.available(db,tenant,person)),"max_stops":route_batches.MAX_STOPS}
 
