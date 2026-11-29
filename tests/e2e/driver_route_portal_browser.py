@@ -39,6 +39,12 @@ def scenario(browser,width,height,dark):
             return send({"csrf":"synthetic","account_id":"browser-test"})
         if path==API+"/queue":
             return send({"name":"João Silva","state":"available","orders":orders,"available_orders":available,"max_stops":5,"route_v2":True})
+        if path==API+"/cash":
+            from urllib.parse import parse_qs
+            q=parse_qs(urlsplit(req.url).query)
+            items=[{**r,"received_cents":r["total_cents"]} for r in receipts]
+            total=sum(r["received_cents"] for r in items)
+            return send({"period":q["period"][0],"method":q["method"][0],"offset":int(q["offset"][0]),"timezone":"America/Campo_Grande","start_date":"2026-11-29","end_date":"2026-11-29","total_cents":total,"order_count":len(items),"filtered_count":len(items),"unreceived_count":0,"totals":{"cash":total},"items":items,"has_more":False})
         if path==API+"/history":
             return send({"items":receipts,"totals":{"cash":sum(r["total_cents"] for r in receipts)},"has_more":False})
         if path==API+"/location":
@@ -113,7 +119,7 @@ def scenario(browser,width,height,dark):
     expect(page.get_by_role("heading",name="Cliente 1",exact=True)).to_be_visible()
     page.get_by_role("button",name="Voltar à rota").click()
     page.get_by_role("navigation").get_by_role("button",name="Caixa").click()
-    expect(page.get_by_text("Recebimentos registrados nos últimos 7 dias",exact=True)).to_be_visible()
+    expect(page.get_by_text("Total recebido",exact=True)).to_be_visible()
     expect(page.locator("#cash-content").get_by_text("R$ 12,50",exact=True).first).to_be_visible()
     page.get_by_role("navigation").get_by_role("button",name="Mais").click()
     page.get_by_role("button",name="Escuro",exact=True).click()

@@ -164,3 +164,27 @@ async def test_reserve_batch_exclusive_loading_and_legacy_stock(onboarding_db,mo
         assert (await d1.post(root+"/orders/"+route[1]["id"]+"/actions",json=split)).json()==response.json()
         assert await stock(admin,base)==(3,0)
         assert (await d1.get(root+"/history")).json()["totals"]=={"cash":1750,"debit_card":750}
+        report=(await d1.get(root+"/cash?period=all")).json()
+        assert report["total_cents"]==2500 and report["order_count"]==2,report
+        assert report["totals"]=={"cash":1750,"debit_card":750}
+        assert report["unreceived_count"]==0 and report["filtered_count"]==2
+        assert sum(o["received_cents"] for o in report["items"])==2500
+        assert all("customer_name" not in o and "phone" not in o and "address" not in o for o in report["items"])
+        mixed=(await d1.get(root+"/cash?period=all&method=mixed")).json()
+        assert mixed["filtered_count"]==1 and len(mixed["items"][0]["payments"])==2
+        assert mixed["total_cents"]==2500
+        debit=(await d1.get(root+"/cash?period=all&method=debit_card")).json()
+        assert debit["filtered_count"]==1 and debit["items"][0]["received_cents"]==1250
+        page=(await d1.get(root+"/cash?period=all&offset=1")).json()
+        assert page["total_cents"]==2500 and len(page["items"])==1
+        empty=(await d2.get(root+"/cash?period=all")).json()
+        assert empty["total_cents"]==0 and empty["order_count"]==0 and empty["items"]==[]
+        assert (await d1.get(root+"/cash?period=bad")).status_code==422
+        assert (await d1.get(root+"/cash?method=bad")).status_code==422
+        assert (await d1.get(root+"/cash?offset=-1")).status_code==422
+        async with ctx.migration.begin() as db:
+            await db.execute(text("UPDATE delivery_driver_assignments SET updated_at=now()-interval '8 days' WHERE tenant_id=:t AND order_id=:o"),{"t":tenant,"o":UUID(route[0]["id"])})
+        recent=(await d1.get(root+"/cash?period=7d")).json()
+        assert recent["order_count"]==1 and recent["total_cents"]==1250
+        month=(await d1.get(root+"/cash?period=30d")).json()
+        assert month["order_count"]==2 and month["total_cents"]==2500
