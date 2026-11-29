@@ -1,0 +1,6 @@
+# Patch only the two lifecycle modules in the exact running production image.
+FROM ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:b7e1a1d00cc7b473f5cd0e68c9c06c0cd35db58346030fb81094e98922bb1e22
+ARG RELEASE_REVISION
+LABEL org.opencontainers.image.revision=$RELEASE_REVISION
+COPY deploy/patch-whatsapp-recovery-20261129.mjs /tmp/orion-recovery-patch.mjs
+RUN node /tmp/orion-recovery-patch.mjs && node --check /srv/qr/src/connection-health.mjs && node --check /srv/qr/src/channel-manager.mjs && rm /tmp/orion-recovery-patch.mjs

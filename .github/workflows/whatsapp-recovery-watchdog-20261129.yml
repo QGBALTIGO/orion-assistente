@@ -1,0 +1,32 @@
+name: Orion - WhatsApp recovery watchdog 20261129
+on:
+  pull_request:
+    branches: [codex/orion-baltigoflix-groups-20261126]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/whatsapp-recovery-watchdog-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build immutable bridge and run lifecycle regressions offline
+        env:
+          RELEASE_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/qgbaltigo/orion-assistente-qr-bridge:watchdog-$RELEASE_REVISION"
+          docker build --platform linux/amd64 --build-arg RELEASE_REVISION="$RELEASE_REVISION" -f deploy/Dockerfile.whatsapp-recovery-20261129 -t "$image" .
+          docker run --rm --network none -v "$PWD/qr-bridge/test:/srv/qr/test:ro" -v "$PWD/tests/fixtures:/srv/tests/fixtures:ro" --entrypoint node "$image" --test test/connection-health.test.mjs test/channel-manager.test.mjs
+          docker push "$image"
+          echo "Tested immutable revision: $RELEASE_REVISION"

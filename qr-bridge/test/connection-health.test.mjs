@@ -121,3 +121,21 @@ test('real pinned event buffer can hide inbound messages while WS stays alive; d
   // Only simulate the SDK receiving its missing completion, after diagnosis.
   ev.flush();assert.equal(messages.length,1);assert.equal(messages[0].messages[0].key.id,'buffered-fixture');
 });
+
+test('buffering after hours of healthy transport must last the full timeout; short separated episodes do not add up',()=>{
+  let buffering=false;
+  const f=fixture({isSyncPending:()=>buffering});
+  const step=()=>{f.socket.emit('message');f.step();};
+  for(let i=0;i<120;i++)step();
+  for(let episode=0;episode<12;episode++){
+    buffering=true;for(let i=0;i<3;i++)step();
+    buffering=false;for(let i=0;i<2;i++)step();
+    assert.deepEqual(f.stale,[],'short sync on old socket must not close it');
+  }
+  buffering=true;
+  for(let i=0;i<25;i++)step();
+  assert.deepEqual(f.stale,[],'full continuous sync timeout plus confirmation required');
+  step();assert.deepEqual(f.stale,[]);
+  step();assert.deepEqual(f.stale,['sync_stalled']);
+  f.health.stop();
+});

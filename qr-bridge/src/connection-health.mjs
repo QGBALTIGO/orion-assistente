@@ -32,7 +32,7 @@ export function makeConnectionHealth({now=Date.now,emit=()=>{},scope={},onStale=
   isSyncPending=()=>false,identity=runtimeIdentity(),previous,readiness=value=>value}={}){
   let state='starting',lastActivityAt=null,interruptedAt=Number.isFinite(previous?.interrupted_at)?previous.interrupted_at:null,recoveredAt=null,connectedAt=null,
     disconnectCode=null,disconnectDetails=null,reason=null,reconnectAt=null,attempts=previous?.reconnect_attempts||0,action=null,stopped=false,
-    socket=null,timer=null,lastTick=null,lastSampleAt=null,staleSamples=0,syncSamples=0,observedFrames=0,webVersion=null,webVersionSource=null;
+    socket=null,timer=null,lastTick=null,lastSampleAt=null,staleSamples=0,syncSamples=0,syncPendingSince=null,observedFrames=0,webVersion=null,webVersionSource=null;
   const context={...identity,...Object.fromEntries(Object.entries(scope).filter(([name,value])=>
     ['channel_id','tenant_id','owner','generation','fence'].includes(name)&&
     (uuid(value)||Number.isSafeInteger(value)&&value>=0)))};
@@ -47,11 +47,16 @@ export function makeConnectionHealth({now=Date.now,emit=()=>{},scope={},onStale=
     timer=null;if(stopped||!socket)return;
     const at=now(),lag=lastTick===null?0:Math.max(0,at-lastTick-sampleMs),delayed=lag>sampleMs*2;lastTick=at;
     if(state==='connected'||state==='degraded'){
+      // Measure the current uninterrupted buffering episode, not socket age.
+      // A completed sync or delayed sampling turn cannot contribute to a later episode.
+      const buffering=isSyncPending()===true;
+      if(!buffering){syncPendingSince=null;syncSamples=0;}
+      else if(syncPendingSince===null||delayed){syncPendingSince=at;syncSamples=0;}
       if(socket.isOpen===false){state='degraded';reason='socket_not_open';record('transport_stale',{reason});onStale(reason);return;}
       // Ignore one late sampling turn after an event-loop stall: queued
       // keepalive responses must get a chance to run before deciding stale.
       if(delayed){state='degraded';reason='event_loop_delayed';staleSamples=0;syncSamples=0;record('sampling_delayed');}
-      else if(Number.isFinite(connectedAt)&&at-connectedAt>syncTimeoutMs&&isSyncPending()===true){
+      else if(buffering&&syncPendingSince!==null&&at-syncPendingSince>syncTimeoutMs){
         if(++syncSamples>=2){state='degraded';reason='sync_stalled';record('transport_stale',{reason});onStale(reason);return;}
       }
       else if(observedFrames>0&&lastActivityAt!==null&&at-lastActivityAt>staleMs){
@@ -81,8 +86,8 @@ export function makeConnectionHealth({now=Date.now,emit=()=>{},scope={},onStale=
     protocolVersion(value,source){if(Array.isArray(value)&&value.length===3&&value.every(item=>Number.isSafeInteger(item)&&item>0)){
       webVersion=[...value];webVersionSource=['latest_web','bundled_disabled','bundled_fallback'].includes(source)?source:null;record('protocol_selected');}},
     connecting(){unwatch();stopped=false;observedFrames=0;lastActivityAt=null;lastTick=null;staleSamples=0;
-      state='connecting';reconnectAt=null;action=null;syncSamples=0;record('connecting');},
-    connected(){state='connected';connectedAt=now();lastSampleAt=now();recoveredAt=interruptedAt===null?null:now();
+      state='connecting';reconnectAt=null;action=null;syncSamples=0;syncPendingSince=null;record('connecting');},
+    connected(){state='connected';connectedAt=now();syncSamples=0;syncPendingSince=isSyncPending()===true?connectedAt:null;lastSampleAt=now();recoveredAt=interruptedAt===null?null:now();
       const outageMs=interruptedAt===null?null:Math.max(0,now()-interruptedAt);interruptedAt=null;reason=null;action=null;reconnectAt=null;attempts=0;
       record('connected',{outage_ms:outageMs});},
     disconnected(policy,attempt,evidence){if(interruptedAt===null)interruptedAt=now();disconnectCode=policy.code??null;

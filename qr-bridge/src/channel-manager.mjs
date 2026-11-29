@@ -106,8 +106,19 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
     if(!current(c)||generation!==c.generation)return;
     if(sustainedRecovery(c.health)){c.attempts=0;c.sessionRecoveryAttempts=0;}
     const original=typeof reason==='object'&&reason?reason:null;
-    const policy=original?original.retry===false?original:disconnectPolicy(original.code,c.attempts,{random,sessionAttempts:c.sessionRecoveryAttempts}):
+    let policy=original?original.retry===false?original:disconnectPolicy(original.code,c.attempts,{random,sessionAttempts:c.sessionRecoveryAttempts}):
       reason==='logged_out'?disconnectPolicy(401):disconnectPolicy(null,c.attempts,{random});
+    // A finite fast retry budget is not permission to discard an already paired,
+    // explicitly remembered subscription device on a transient transport failure.
+    // Slow retries still use the same encrypted intent and fresh broker lease.
+    // Logout, ownership conflicts, auth/storage faults and bad sessions stay terminal.
+    if(policy.reason==='reconnect_exhausted'&&original?.retry!==false&&c.device&&
+        [null,408,428,503].includes(policy.code)){
+      let remembered=false;
+      try{remembered=resumeStore?.list().some(row=>row.id===c.id&&row.key===c.key&&row.tenant===c.tenant&&
+        row.device_id===c.device.id&&row.generation===c.device.generation&&row.device_proxy_fingerprint===proxyFingerprint(c.device))===true;}catch{}
+      if(remembered)policy={...policy,retry:true,reason:original?.reason||'transport_interrupted',action:null,delayMs:Math.round(300000*(.9+.2*random()))};
+    }
     if(policy.code===500)c.sessionRecoveryAttempts++;
     c.health={...(c.health||{}),state:policy.retry?'reconnecting':'needs_attention',
       disconnect_code:policy.code??null,reason:original?.reason||policy.reason,action:policy.action??null,
@@ -160,7 +171,11 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
       const session=await createSession({channelId:c.id,tenantId:c.tenant,owner,fence:c.fence,
         directory:c.directory,secret:c.key,assertCurrent,isCurrent,
         previousConnectionHealth:c.health,
-        onConnectionHealth:value=>{if(isCurrent())c.health=value;},
+        onConnectionHealth:value=>{if(!isCurrent())return;c.health=value;
+          // Reset on proven healthy samples BEFORE a later buffer/stale event
+          // changes sync_pending. A brief socket open never resets the budget.
+          if(value?.state==='connected'&&sustainedRecovery(value)){c.attempts=0;c.sessionRecoveryAttempts=0;}
+        },
         retryCounterCache:c.retryCounterCache||(c.retryCounterCache=makeBoundedCache({max:10000,ttlMs:600000})),resumeOnly:c.resumeOnly,
         notifySelf:!c.device&&!c.resumeOnly&&!c.legacyTransport&&process.env.ORION_NOTIFY_SELF_ON_LINK!=='0',
         newLinkNotice:c.newLinkNotice,
