@@ -22,7 +22,7 @@
     const number=(value,min,max)=>window.OrionFields.parseDecimal(value,{required:true,scale:0,min,max});
     let policy,couriers,version=0,monitorTimer,monitorRead=0,courierSearchTimer;
     let fleetLive=null,fleetTimer=null,fleetGuard=null,fleetGeneration=0,lastSnapshot=null,lastReceived=0,fleetMode='connecting',fleetMap=null;
-    const stopFleet=()=>{fleetGeneration++;fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);clearInterval(fleetGuard);fleetTimer=null;fleetGuard=null;lastSnapshot=null;fleetMap?.destroy();fleetMap=null;};
+    const stopFleet=()=>{fleetGeneration++;fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);clearInterval(fleetGuard);fleetTimer=null;fleetGuard=null;lastSnapshot=null;lastReceived=0;fleetMap?.destroy();fleetMap=null;};
     const stopMonitor=()=>{clearTimeout(monitorTimer);monitorRead++;};
     filters.search ??= '';
     filters.offset ??= 0;

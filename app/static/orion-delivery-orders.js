@@ -663,6 +663,7 @@
           if(controls)secondary+=command(button,'Conferir Pix','delivery-order-pix','wallet',actions);
           else controls+=primary('Conferir Pix','delivery-order-pix','wallet');
         }
+        if(order.mode==='delivery'&&canManagePolicy())secondary+=command(button,'Link de rastreamento','delivery-order-tracking','external',actions)+command(button,'Ponto de entrega','delivery-order-destination','pin',actions);
         if(order.mode==='delivery')secondary+=order.status==='dispatched'
           ?command(button,'Cliente ausente','delivery-order-absent','users',actions)
           :command(button,'Reagendar','delivery-order-reschedule','calendar',actions);
@@ -912,6 +913,15 @@
       if (!order) return;
       if (action==='delivery-order-detail') {
         await showOrderDetail({id:order.id,call,current,openDetails,ui});
+      } else if(action==='delivery-order-tracking'&&canManagePolicy()&&order.mode==='delivery'){
+        el.disabled=true;
+        try{const result=await call('/orders/'+encodeURIComponent(order.id)+'/tracking-link','POST',{});if(current())openDetails('Link de acompanhamento','<p>Envie este link privado ao cliente. Válido por 48 horas. Compartilhe somente com quem fez o pedido.</p><label class="os-field"><span>Link do pedido</span><input type="url" readonly value="'+esc(result.url)+'"></label><a class="os-button os-outline" href="'+esc(result.url)+'" target="_blank" rel="noopener noreferrer">Abrir acompanhamento</a>');}catch(error){if(current())openDetails('Link de acompanhamento',err(error));}finally{el.disabled=false;}
+      } else if(action==='delivery-order-destination'&&canManagePolicy()&&order.mode==='delivery'){
+        openEditor('Ponto de entrega','<p>Confirme as coordenadas do endereço do cliente (por exemplo, copiadas do mapa). Não use a posição do entregador como destino.</p>'+field('Latitude','tracking_lat','text','','required inputmode="decimal" placeholder="-20.123456"')+field('Longitude','tracking_lon','text','','required inputmode="decimal" placeholder="-54.123456"')+checkField('Confirmei que este é o ponto de entrega do cliente','tracking_confirm'),async(form)=>{
+          const latitude=Number(form.elements.tracking_lat.value.trim().replace(',','.')),longitude=Number(form.elements.tracking_lon.value.trim().replace(',','.'));
+          if(!form.elements.tracking_confirm.checked||!form.elements.tracking_lat.value.trim()||!form.elements.tracking_lon.value.trim()||!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180)throw Error('Informe e confirme coordenadas válidas.');
+          await call('/orders/'+encodeURIComponent(order.id)+'/tracking-destination','PUT',{latitude,longitude});
+        },'Ponto de entrega confirmado.',{label:'Salvar ponto'});
       } else if(action==='delivery-order-pix'&&canManagePolicy()&&order.pix_state==='pending'){
         openEditor('Conferir Pix','<p>Pedido '+esc(code(order))+' · '+money(order.total_cents)+'</p>'+
           checkField('Conferi no extrato que o valor integral entrou na conta da distribuidora','pix_received'),
