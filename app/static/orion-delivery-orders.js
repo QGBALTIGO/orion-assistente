@@ -537,75 +537,53 @@
     } catch(error) {if (current()) openDetails('Pedido '+code({id}),orderError(error,esc));}
   }
 
-  async function salesReport({host,filters,call,allowed,ui,exportPath}) {
-    const {esc,loading,field,selectField,title,metric,money,fmtDate,dateKey,timeLabel,query,button}=ui;
-    if (!host||!allowed()) return;
-    filters.start ??= '';
-    filters.end ??= '';
-    filters.mode ??= 'all';
-    filters.state ??= 'all';
-    filters.receipt ??= 'all';
-    filters.channel ??= 'all';
-    filters.offset ??= 0;
+  async function salesReport({host,filters,call,allowed,ui,presentation,exportPath}) {
+    const {esc,loading,selectField,money,fmtDate,dateKey,timeLabel,query}=ui;
+    if(!host||!allowed())return;
+    const defaults={start:'',end:'',mode:'all',state:'all',receipt:'all',channel:'all'};
+    for(const [key,value] of Object.entries(defaults))filters[key]??=value;
+    filters.offset??=0;
+    const options=(offset=false)=>query({...Object.fromEntries(Object.keys(defaults).map(key=>[key,filters[key]])),...(offset?{offset:filters.offset}:{})});
     const paymentsByStatus={pending:'A receber',paid:'Recebido',refunded:'Estornado',cancelled:'Cancelado'};
     host.innerHTML='<div class="od-report-heading"><h2>Relatório de vendas</h2><p>Pedidos criados no período</p></div>'+
-      '<form id="osDeliverySalesFilters" class="os-filter-row">'+
-      field('De','start','date',filters.start)+field('Até','end','date',filters.end)+
-      selectField('Atendimento','mode',[['all','Todos'],...modes],filters.mode)+
-      selectField('Origem','channel',[['all','Todas'],...Object.entries(salesChannels)],filters.channel)+
-      selectField('Status','state',[['all','Todos'],...Object.entries(statusLabels)],filters.state)+
-      selectField('Recebimento','receipt',[['all','Todos'],['paid','Recebidos'],['pending','A receber'],['refunded','Estornados'],['none','Sem recebimento']],filters.receipt)+
-      '<button type="submit" class="os-button os-outline">Filtrar</button></form>'+
-      '<div data-delivery-report aria-live="polite"></div>';
+      presentation.filterForm({id:'osDeliverySalesFilters',label:'Filtrar vendas',values:filters,dated:true,
+        fields:selectField('Atendimento','mode',[['all','Todos'],...modes],filters.mode)+
+        selectField('Origem','channel',[['all','Todas'],...Object.entries(salesChannels)],filters.channel)+
+        selectField('Status','state',[['all','Todos'],...Object.entries(statusLabels)],filters.state)+
+        selectField('Recebimento','receipt',[['all','Todos'],['paid','Recebidos'],['pending','A receber'],['refunded','Estornados'],['none','Sem recebimento']],filters.receipt)})+
+      '<div class="od-report-results" data-delivery-report aria-live="polite"></div>';
     window.OrionFields.refresh(host);
-    const form=host.querySelector('form'), panel=host.querySelector('[data-delivery-report]');
-    let version=0, result;
-    function rows(items) {
-      const columns=['Pedido','Data','Cliente','Atendimento','Origem','Status','Recebimento','Total'];
-      return '<div class="os-table-scroll" tabindex="0" role="region" aria-label="Tabela de dados"><table class="os-table"><thead><tr>'+
-        columns.map(column=>'<th>'+column+'</th>').join('')+'</tr></thead><tbody>'+items.map(order=>'<tr>'+
-        [code(order),fmtDate(dateKey(new Date(order.created_at)))+' '+timeLabel(order.created_at),
+    const form=host.querySelector('form'),panel=host.querySelector('[data-delivery-report]');
+    const valid=()=>allowed()&&host.isConnected;
+    const controls=presentation.bindFilters(form,filters,{dated:true,defaults,valid,read});
+    let version=0,result;
+    async function read(){
+      const attempt=++version,current=()=>valid()&&attempt===version,sent={start:filters.start,end:filters.end};
+      result=null;panel.setAttribute('aria-busy','true');panel.innerHTML=loading('Carregando vendas…');
+      try{
+        const data=await call('/reports/sales?'+options(true));
+        if(!current())return;
+        result=data;controls.sync(data.period,sent);
+        const {offset,limit,summary}=data,csv=exportPath+'?'+options();
+        const metrics=presentation.metrics([
+          {label:'Pedidos',value:Number(summary.orders).toLocaleString('pt-BR'),symbol:'deliveryReceipt'},
+          {label:'Cancelados',value:Number(summary.cancelled).toLocaleString('pt-BR'),symbol:'close',tone:'warning'},
+          {label:'Recebido',value:money(summary.paid_cents),symbol:'wallet',tone:'revenue'},
+          {label:'A receber',value:money(summary.pending_cents),symbol:'clock',tone:'primary'}]);
+        const columns=['Pedido','Data','Cliente','Atendimento','Origem','Status','Recebimento','Total'];
+        const rows=data.items.map(order=>[code(order),fmtDate(dateKey(new Date(order.created_at)))+' '+timeLabel(order.created_at),
           order.customer_name||'Venda avulsa',modeLabel(order),salesChannels[order.sales_channel]||'Painel',statusLabels[order.status],
-          paymentsByStatus[order.receipt_status]||'Sem recebimento',money(order.total_cents)]
-          .map((value,i)=>'<td data-label="'+columns[i]+'">'+esc(value)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+          paymentsByStatus[order.receipt_status]||'Sem recebimento',money(order.total_cents)].map(esc));
+        panel.innerHTML=metrics+presentation.result({heading:'Vendas',items:data.items,columns,rows,csv,offset,limit,hasMore:data.has_more,prev:'delivery-report-prev',next:'delivery-report-next'});
+      }catch(error){if(current())panel.innerHTML=presentation.failure(error);}
+      finally{if(current())panel.removeAttribute('aria-busy');}
     }
-    async function read() {
-      const attempt=++version;
-      const current=()=>allowed()&&host.isConnected&&attempt===version;
-      panel.innerHTML=loading('Carregando vendas…');
-      try {
-        const data=await call('/reports/sales?'+query(filters));
-        if (!current()) return;
-        result=data;
-        form.elements.start.value=filters.start=data.period.start_date;
-        form.elements.end.value=filters.end=data.period.end_date;
-        const {offset,limit,summary}=data;
-        const csv=exportPath+'?'+query({start:filters.start,end:filters.end,mode:filters.mode,state:filters.state,receipt:filters.receipt,channel:filters.channel});
-        panel.innerHTML='<div class="os-metrics">'+metric('Pedidos',summary.orders,'deliveryReceipt')+
-          metric('Cancelados',summary.cancelled,'close')+metric('Recebido',money(summary.paid_cents),'wallet')+
-          metric('A receber',money(summary.pending_cents),'clock')+'</div>'+
-          '<section class="os-card os-section-gap"><div class="os-card-header"><h2>Vendas</h2>'+
-          '<a class="os-button os-outline os-small" href="'+esc(csv)+'" download>Exportar CSV</a></div>'+
-          (data.items.length?rows(data.items):'<p class="os-help">Nenhuma venda encontrada para esses filtros.</p>')+
-          '</section>'+
-          (offset||data.has_more?'<div class="os-pagination"><span>Página '+(offset/limit+1)+'</span><div class="os-actions">'+
-            command(button,'Anterior','delivery-report-prev','left',offset?'':'disabled')+
-            command(button,'Próxima','delivery-report-next','chevron',data.has_more?'':'disabled')+'</div></div>':'');
-      } catch (error) {
-        if (current()) panel.innerHTML='<div class="os-notice os-error" role="alert"><p>'+esc(error.message)+'</p></div>';
-      }
-    }
-    form.addEventListener('submit',event=>{
-      event.preventDefault();
-      Object.assign(filters,Object.fromEntries(new FormData(form)),{offset:0});
-      void read();
-    });
     panel.addEventListener('click',event=>{
-      const action=event.target.closest('button')?.dataset.osAction;
-      if (!['delivery-report-prev','delivery-report-next'].includes(action)||!allowed()) return;
-      event.stopPropagation();
-      filters.offset=Math.max(0,result.offset+(action==='delivery-report-next'?result.limit:-result.limit));
-      void read();
+      const target=event.target.closest('button');if(!target||!valid())return;
+      if(target.hasAttribute('data-report-retry')){void read();return;}
+      const action=target.dataset.osAction;
+      if(!['delivery-report-prev','delivery-report-next'].includes(action)||!result||target.disabled)return;
+      event.stopPropagation();filters.offset=Math.max(0,result.offset+(action==='delivery-report-next'?result.limit:-result.limit));void read();
     });
     await read();
   }
