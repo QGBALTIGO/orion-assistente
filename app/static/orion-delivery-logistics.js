@@ -320,8 +320,10 @@
         if(valid()&&!fleetLive)fleetTimer=setTimeout(poll,5000);
       }
       function fallback(){fleetLive?.close();fleetLive=null;clearTimeout(fleetTimer);void poll();}
-      if(livePath&&typeof EventSource==='function'){
-        try{fleetLive=new EventSource(livePath);fleetLive.addEventListener('positions',event=>{try{accept(JSON.parse(event.data),'sse')}catch{fallback();}});fleetLive.addEventListener('access-ended',()=>{stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';section.querySelector('[data-live-list]').replaceChildren();section.querySelector('[data-live-metrics]').replaceChildren();output.querySelectorAll('[data-live-status]').forEach(n=>n.textContent='GPS indisponível');});fleetLive.onerror=()=>{if(valid())fallback();};fleetTimer=setTimeout(()=>{if(valid()&&!lastReceived)fallback();},6000);}catch{fallback();}
+      const tenantMatch=String(couriers?.portal_path||'').match(/^\/entregador\/([0-9a-f-]{36})\/?$/i);
+      const streamPath=livePath||(tenantMatch?'/api/v1/tenants/'+encodeURIComponent(tenantMatch[1])+'/delivery/logistics/positions/stream':null);
+      if(streamPath&&typeof EventSource==='function'){
+        try{fleetLive=new EventSource(streamPath);fleetLive.addEventListener('positions',event=>{try{accept(JSON.parse(event.data),'sse')}catch{fallback();}});fleetLive.addEventListener('access-ended',()=>{stopFleet();section.querySelector('[data-live-connection]').textContent='Acesso encerrado';section.querySelector('[data-live-list]').replaceChildren();section.querySelector('[data-live-metrics]').replaceChildren();output.querySelectorAll('[data-live-status]').forEach(n=>n.textContent='GPS indisponível');});fleetLive.onerror=()=>{if(valid())fallback();};fleetTimer=setTimeout(()=>{if(valid()&&!lastReceived)fallback();},6000);}catch{fallback();}
       }else void poll();
       fleetGuard=setInterval(()=>{if(!valid()){stopFleet();return;}if(fleetLive&&lastReceived&&Date.now()-lastReceived>15000)fallback();paint();},5000);
     }
