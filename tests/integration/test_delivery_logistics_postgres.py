@@ -100,6 +100,12 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         assert operations["summary"]["available"]==1
         assert operations["summary"]["fresh_positions"]==1
         assert operations["summary"]["on_route"]==0
+        assert (await driver.put(driver_base+"/shift",json={"state":"unavailable"})).status_code==200
+        assert (await driver.put(driver_base+"/location",json=point)).status_code==409
+        assert (await driver.post(driver_base+"/location")).status_code==409
+        paused=(await admin.get(base+"/logistics/positions")).json()["items"][0]
+        assert paused["latitude"] is None and paused["longitude"] is None
+        assert (await driver.put(driver_base+"/shift",json={"state":"available"})).status_code==200
         await driver.delete(driver_base+"/location")
         assert (await driver.put(driver_base+"/location",json=point)).status_code==409
         first=await admin.post(route,json=offr)
@@ -132,6 +138,18 @@ async def test_driver_offer_refusal_retry_delivery_and_location_visibility(onboa
         assert operations["summary"]["waiting_acceptance"]==0
         queue=(await driver.get(driver_base+"/queue")).json()["orders"]
         assert queue[0]["address"]["street"]==ADDRESS["street"] and queue[0]["change_for_cents"]==draft["change_for_cents"]
+        live_track={**tracking,"include_live_position":True}
+        assert (await admin.post(shop+"/status",json=live_track)).json()["live_position"] is None
+        newkey=(await driver.post(driver_base+"/location")).json()["sharing_key"]
+        fresh={**point,"sharing_key":newkey,"latitude":-20.456789,"observed_at":datetime.now(timezone.utc).isoformat()}
+        assert (await driver.put(driver_base+"/location",json=fresh)).status_code==200
+        live=(await admin.post(shop+"/status",json=live_track)).json()["live_position"]
+        assert live["latitude"]==-20.457 and live["longitude"]==-54.6 and set(live)=={"latitude","longitude","observed_at"}
+        assert "live_position" not in (await admin.post(shop+"/status",json=tracking)).json()
+        assert (await admin.post(shop+"/status",json={**live_track,"tracking_code":"X"*43})).status_code==404
+        assert (await driver.put(driver_base+"/shift",json={"state":"unavailable"})).status_code==200
+        assert (await admin.post(shop+"/status",json=live_track)).json()["live_position"] is None
+        assert (await driver.put(driver_base+"/shift",json={"state":"available"})).status_code==200
         reached=await driver.post(actions,json={"action":"arrive","expected_revision":5,"idempotency_key":uuid4().hex})
         assert reached.status_code==200,reached.text
         assert (await admin.post(shop+"/status",json=tracking)).json()["delivery_stage"]=="arrived"

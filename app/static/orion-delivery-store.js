@@ -381,36 +381,60 @@
     window.OrionFields.refresh(checkoutForm);
   }
 
+  let trackingTimer, trackingEpoch=0, trackingBusy=false, trackingCode='';
+  const liveNode=byId('store-tracking-live');
+  function stopTracking(){clearTimeout(trackingTimer);trackingEpoch++;trackingCode='';liveNode.replaceChildren();liveNode.hidden=true;}
+  function renderLive(result){
+    liveNode.replaceChildren();liveNode.hidden=false;
+    if(result.delivery_stage==='arrived'){liveNode.append(element('p','','O entregador chegou ao endereço.'));return;}
+    if(result.delivery_stage!=='in_transit'){liveNode.hidden=true;return;}
+    const point=result.live_position;
+    if(!point||!Number.isFinite(point.latitude)||!Number.isFinite(point.longitude)||Date.now()-Date.parse(point.observed_at)>30000){
+      liveNode.append(element('p','','Aguardando posição da sua entrega. O mapa será disponibilizado quando for a sua vez na rota.'));return;
+    }
+    liveNode.append(element('p','','Localização aproximada do entregador · atualizada às '+new Date(point.observed_at).toLocaleTimeString('pt-BR')));
+    const link=element('a','store-button','Ver posição no mapa');
+    link.href='https://www.openstreetmap.org/?mlat='+encodeURIComponent(point.latitude)+'&mlon='+encodeURIComponent(point.longitude)+'#map=16/'+encodeURIComponent(point.latitude)+'/'+encodeURIComponent(point.longitude);
+    link.target='_blank';link.rel='noopener noreferrer';liveNode.append(link);
+    liveNode.append(element('p','','O mapa externo mostra o ponto da última atualização, não uma previsão de chegada.'));
+  }
   function openTracking(code = '') {
-    showPix('store-tracking-pix',null);
+    stopTracking();showPix('store-tracking-pix',null);
     if (preview) return;
     trackingForm.elements.tracking_code.value = code;
     message(trackingFeedback, '');
     if (!tracking.open) tracking.showModal();
     if (code) trackingForm.requestSubmit();
   }
-
-  trackingForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    const submit = trackingForm.querySelector('button[type=submit]');
-    if (submit.disabled) return;
-    submit.disabled = true;
-    message(trackingFeedback, 'Consultando pedido…');
-    showPix('store-tracking-pix',null);
+  async function refreshTracking(epoch,manual=false){
+    if(epoch!==trackingEpoch||!tracking.open||trackingBusy)return;
+    if(document.hidden&&!manual){trackingTimer=setTimeout(()=>void refreshTracking(epoch),8000);return;}
+    const submit=trackingForm.querySelector('button[type=submit]');trackingBusy=true;submit.disabled=true;
+    if(manual)message(trackingFeedback,'Consultando pedido…');
+    let next=true,delay=8000;
     try {
-      const result = await request('/status', {tracking_code: trackingForm.elements.tracking_code.value.trim(),include_delivery:true});
+      const result=await request('/status',{tracking_code:trackingCode,include_delivery:true,include_live_position:true});
+      if(epoch!==trackingEpoch||!tracking.open)return;
       showPix('store-tracking-pix',result);
-      const progress={awaiting_dispatch:'Aguardando despacho',awaiting_acceptance:'Aguardando aceite do entregador',
-        in_transit:'Em rota',arrived:'Entregador no endereço',delivered:'Entregue',cancelled:'Cancelada'};
-      message(trackingFeedback, 'Pedido ' + result.order_code + ' · ' + flow[result.status] +
-        '\nTotal ' + money(result.total_cents) + '\nPagamento: ' + paymentStatus[result.payment_status]+
-        (result.delivery_stage?'\nEntrega: '+progress[result.delivery_stage]:''));
-    } catch (error) {
-      message(trackingFeedback, error.message, true);
-    } finally {
-      submit.disabled = false;
+      const progress={awaiting_dispatch:'Aguardando despacho',awaiting_acceptance:'Aguardando aceite do entregador',in_transit:'Em rota',arrived:'Entregador no endereço',delivered:'Entregue',cancelled:'Cancelada'};
+      message(trackingFeedback,'Pedido '+result.order_code+' · '+flow[result.status]+'\nTotal '+money(result.total_cents)+'\nPagamento: '+paymentStatus[result.payment_status]+(result.delivery_stage?'\nEntrega: '+progress[result.delivery_stage]:''));
+      renderLive(result);
+      next=!['fulfilled','cancelled'].includes(result.status);
+    }catch(error){
+      if(epoch===trackingEpoch){liveNode.replaceChildren();liveNode.hidden=true;message(trackingFeedback,error.message,true);next=![404,422].includes(error.status);delay=error.status===429?300000:15000;}
+    }finally{
+      trackingBusy=false;submit.disabled=false;
+      if(epoch===trackingEpoch&&tracking.open&&next)trackingTimer=setTimeout(()=>void refreshTracking(epoch),delay);
     }
+  }
+  trackingForm.addEventListener('submit',event=>{
+    event.preventDefault();if(trackingBusy)return;
+    stopTracking();trackingCode=trackingForm.elements.tracking_code.value.trim();showPix('store-tracking-pix',null);void refreshTracking(trackingEpoch,true);
   });
+  tracking.addEventListener('close',stopTracking);
+  trackingForm.elements.tracking_code.addEventListener('input',stopTracking);
+  window.addEventListener('offline',()=>{liveNode.replaceChildren();liveNode.hidden=true;});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tracking.open&&trackingCode&&!trackingBusy){clearTimeout(trackingTimer);void refreshTracking(trackingEpoch);}});
 
   function options(target, entries) {
     target.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));

@@ -1,7 +1,7 @@
 """Verify opt-in store visibility, delivery quotes and atomic checkout in Postgres."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import socket
@@ -485,6 +485,29 @@ async def test_public_store_at_required_widths_and_checkout_in_browser(storefron
                 await expect(page.get_by_role("dialog").get_by_label("Chave Pix da loja")).to_have_value(pix_key)
                 assert await page.evaluate("() => document.querySelector('dialog[open]').scrollWidth <= innerWidth")
                 await page.screenshot(path=evidence / "loja-delivery-390-pix-manual.png",animations="disabled")
+            if method=="cash":
+                # Simulate delivery transitions after a real checkout. Keep all browser traffic local.
+                state={"order_code":"LIVE1234","status":"dispatched","total_cents":1250,
+                    "payment_status":"not_verified","delivery_stage":"in_transit",
+                    "live_position":{"latitude":-20.45,"longitude":-54.6,
+                                     "observed_at":datetime.now(timezone.utc).isoformat()}}
+                updates=[]
+                async def live_status(route):
+                    body=route.request.post_data_json
+                    assert body["include_live_position"] is True
+                    updates.append(body)
+                    await route.fulfill(json=state)
+                await page.route("**/status",live_status)
+                await expect(page.locator("#store-tracking-live").get_by_text("Ver posição no mapa")).to_be_visible(timeout=15000)
+                assert updates
+                assert "-20.45" in await page.locator("#store-tracking-live a").get_attribute("href")
+                state["live_position"]=None
+                await expect(page.locator("#store-tracking-live a")).to_have_count(0,timeout=15000)
+                assert len(updates)>=2
+                state.update(status="fulfilled",delivery_stage="delivered")
+                await expect(page.locator("#store-tracking-feedback")).to_contain_text("Entregue",timeout=15000)
+                await expect(page.locator("#store-tracking-live")).to_be_hidden()
+                await page.unroute("**/status",live_status)
             await page.get_by_role("dialog").get_by_role("button", name="Fechar").click()
             await page.get_by_role("button", name="Ativar modo escuro", exact=False).click()
             await expect(page.locator("html")).to_have_attribute("data-theme", "dark")
