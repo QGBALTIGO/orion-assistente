@@ -17,7 +17,10 @@ const snapshot={id:randomUUID(),generation:randomUUID(),settings_revision:1,
  capabilities:{proxy:true,webhook:true,delivery_connection_only:true,transcription_available:false},chatbot:null};
 let alive=true,session,timeout,closed=null,linked=false,stage='initialize',result={status:'unavailable'};
 const allowedErrors=new Set(['channel_auth_unavailable','invalid_bundled_web_version','invalid_ingress_journal_options','invalid_device_auth_epoch','invalid_device_snapshot','invalid_device_proxy','invalid_device_proxy_config','channel_owner_superseded','channel_socket_replaced','invalid_ingress_journal','ingress_journal_corrupt']);
-const fail=e=>({status:'error',stage,kind:allowedErrors.has(e?.message)?e.message:e?.name||'Error'});
+const fail=e=>({status:'error',stage,kind:allowedErrors.has(e?.message)?e.message:e?.name||'Error',
+  // Only a short symbolic failure identifier and source line, never payload.
+  reason:typeof e?.message==='string'&&/^[a-zA-Z_][a-zA-Z_0-9 -]{0,100}$/.test(e.message)?e.message:null,
+  source:String(e?.stack||'').split('\n').slice(1,4).map(line=>line.match(/(?:\/srv\/qr\/|file:\/\/\/srv\/qr\/)([a-zA-Z0-9_./@-]+:\d+:\d+)/)?.[1]||null)});
 async function smoke(){
   stage='create_device_socket';
   session=await createBaileysChannelSession({channelId:randomUUID(),tenantId:randomUUID(),owner:randomUUID(),fence:1,

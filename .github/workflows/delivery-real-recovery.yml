@@ -27,8 +27,8 @@ jobs:
     env:
       API_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:c019e919e00585bc06378e97dc29caef854c413dc3c20cf5f3603fc9e49702f4
       API_BEFORE: db5a12cf94fd11ee30fb5ddc165bdbdbbc83d676
-      BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4033c0932d855581dbce96c10894c55a90c8e1503b0c424993c5b1246921512e
-      BRIDGE_BEFORE: 9ba767d3dfde3394efd35c6ba5ef494f13fdc928
+      BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:d91b97aa4b685a42faeb46abf44fe7eee7818e0521567dfa069359c54bce2a42
+      BRIDGE_BEFORE: 64d68e69da763681a2045fcf68531fdcf0c5cdf6
       API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-real-recovery-${{ github.sha }}
       BRIDGE_IMAGE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge:delivery-real-recovery-${{ github.sha }}
       APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas_e2e
