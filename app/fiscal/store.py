@@ -358,6 +358,9 @@ async def workspace(db, tenant, period, offset):
     }
     if not est:
         return result
+    if "58" in est["data"]["models"]:
+        from app.fiscal.open_manifests import latest
+        result["open_manifests"] = await latest(db, tenant, est)
     tenant_tz = (
         await db.execute(text("SELECT timezone FROM tenants WHERE id=:t"), {"t": tenant})
     ).scalar_one()

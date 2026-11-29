@@ -18,13 +18,16 @@ PAYLOAD = """    if(path.includes('/delivery/fiscal')){
         return {settings:window.fiscalStore,configured:!!window.fiscalStore.revision,profiles:[],series:[],vault_ready:false};
       }
       const id='20000000-0000-4000-8000-000000000002';
+      const check={requested_at:'2026-11-29T10:00:00-04:00',recorded_at:'2026-11-29T10:00:01-04:00',quantity:1,code:'111'};
+      if(path.endsWith('/open-manifests'))return {...check,documents:[{access_key:'7'.repeat(44),protocol:'143000000000001'}]};
       const sale={id,model:'55',order_id:id,total_cents:100,homologation_state:'authorized',cancelled_homologation:true};
       if(path.endsWith('/drafts/'+id))return {...sale,snapshot:{sales_channel:'counter',items:[]},
         homologation:{state:'authorized',access_key:'5'.repeat(44),events:[
           {kind:'cancel',state:'registered',sequence:1,code:'135',reason:'Evento de teste registrado'}]}};
       if(path.includes('period=7&'))return {draft_count:2,received_count:0,drafts:[sale],received:[],
         homologation_metrics:[{state:'authorized',quantity:1,total_cents:9876543210},{state:'cancelled',quantity:1,total_cents:100}],configured:true};
-      return {draft_count:0,received_count:0,drafts:[],received:[],configured:!!window.fiscalStore.revision};
+      return {draft_count:0,received_count:0,drafts:[],received:[],configured:!!window.fiscalStore.revision,
+        open_manifests:window.fiscalStore.models.includes('58')?check:null};
     }
     return [];"""
 
@@ -124,8 +127,15 @@ def test_fiscal_workspace(engine, width, theme):
             ws.get_by_role("button", name="Editar cadastro").wait_for(timeout=5000)
             ws.get_by_role("button", name="Selecionar modelos").click()
             form.get_by_label("NF-e", exact=True).check()
+            form.get_by_label("MDF-e", exact=True).check()
             form.get_by_role("button", name="Salvar", exact=True).click()
             ws.get_by_role("button", name="Cadastrar série").wait_for(timeout=5000)
+            ws.get_by_role("button", name="Ver consulta da SVRS").click()
+            manifest_detail = page.locator("#osDialog")
+            manifest_detail.get_by_text("7" * 44, exact=True).wait_for()
+            assert manifest_detail.get_by_text("143000000000001", exact=True).is_visible()
+            assert manifest_detail.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
+            manifest_detail.get_by_role("button", name="Fechar", exact=True).click()
             assert page.evaluate("document.documentElement.scrollWidth") <= width + 2
             assert not issues, issues
         finally:

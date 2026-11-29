@@ -16,6 +16,27 @@ BUYER = "12ABC34501DE35"
 ISSUER = "12345678000195"
 
 
+def manifest_inquiry_reply(code="111", issuer=ISSUER, environment="2", count=1):
+    from lxml import etree
+    from app.fiscal import authorizer, open_manifests
+    from app.fiscal.domain import check_digit
+
+    ns = open_manifests.NS
+    payload = etree.Element(ns + "retConsMDFeNaoEnc", nsmap={None: ns[1:-1]}, versao="3.00")
+    for name, value in (("tpAmb", environment), ("verAplic", "TESTE"), ("cStat", code),
+                        ("xMotivo", "Resposta de teste controlado"), ("cUF", "43")):
+        etree.SubElement(payload, ns + name).text = value
+    for number in range(1, count + 1):
+        base = f"502611{issuer}580010000000011{number:08d}"
+        item = etree.SubElement(payload, ns + "infMDFe")
+        etree.SubElement(item, ns + "chMDFe").text = base + check_digit(base)
+        etree.SubElement(item, ns + "nProt").text = "143000000000001"
+    envelope = etree.Element(etree.QName(authorizer.SOAP, "Envelope"))
+    body = etree.SubElement(envelope, etree.QName(authorizer.SOAP, "Body"))
+    etree.SubElement(body, etree.QName(open_manifests.SERVICE.namespace, "mdfeConsNaoEncResult")).append(payload)
+    return etree.tostring(envelope)
+
+
 def certificate(holder=ISSUER, expired=False):
     now = datetime.now(timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

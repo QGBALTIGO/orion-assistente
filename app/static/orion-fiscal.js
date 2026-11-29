@@ -68,10 +68,12 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
         (r.state==='authorized'?metric('Valor autorizado · Homologação',money(r.total_cents),'fileCheck','revenue'):'')).join('');
       const days=setup.certificate?Math.floor((Date.parse(setup.certificate.expires_at)-Date.now())/86400000):null;
       const certNotice=days!==null&&days<=30?metric(days<0?'A1 vencido':'A1 vence em',days<0?fmtDate(setup.certificate.expires_at.slice(0,10)):days+' dias','shield','primary'):'';
+      const manifest=overview.open_manifests;
+      const openCount=manifest&&Number.isInteger(manifest.quantity)?metric('Manifestos abertos · Homologação',manifest.quantity,'fileCheck','primary'):'';
       const pager=count>25?'<div class="os-actions">'+action('previous','Anterior','os-outline os-small','',filters.offset?'':'disabled')+
         action('next','Próxima','os-outline os-small','',filters.offset+25<count?'':'disabled')+'</div>':'';
       return '<section class="os-card">'+periodBar()+'</section><div class="os-delivery-dashboard-metrics">'+
-        metric('Rascunhos',Math.max(0,overview.draft_count-reserved),'fileCheck','primary')+metric('XMLs recebidos',overview.received_count,'download','revenue')+totals+certNotice+
+        metric('Rascunhos',Math.max(0,overview.draft_count-reserved),'fileCheck','primary')+metric('XMLs recebidos',overview.received_count,'download','revenue')+totals+certNotice+openCount+
         '</div><section class="os-card"><div class="os-title-row"><h2>'+(incoming?'Notas de fornecedores':'Documentos de venda')+
         '</h2>'+buttons+'</div>'+table+pager+'</section>';
     }
@@ -90,6 +92,13 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
         ' · Série '+row.series+' · Próximo '+row.next_number)+'</p>').join('')+(activeModels().length?action('series','Cadastrar série','os-outline','list'):info('Selecione um modelo para configurar a série.')));
       content+=card('Perfis de produtos',setup.profiles.map(p=>'<p>'+esc(p.name+' · NCM '+p.data.ncm)+'</p>').join('')+
         action('profile','Novo perfil','os-outline','box'));
+      if(s.models.includes('58')){
+        const last=overview.open_manifests;
+        content+=card('Manifestos abertos · Homologação',last?
+          info('Consulta solicitada em '+new Date(last.requested_at).toLocaleString('pt-BR'))+
+          action('manifests','Ver consulta da SVRS','os-outline','fileCheck'):
+          info('A primeira consulta depende do credenciamento e do A1 do estabelecimento.'));
+      }
       content+=card('Classificação de IBS e CBS', '<form data-fiscal-classification>'+formGrid(
         field('cClassTrib','code','text','','required inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+
         selectField('Modelo de documento','model',[['55','NF-e'],['65','NFC-e'],['57','CT-e']])+
@@ -263,6 +272,15 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
       if(op==='profile')return createProfile();
       if(op==='certificate'||op==='removeCert')return editCertificate(op==='removeCert');
       if(op==='detail')return show(id);
+      if(op==='manifests'){
+        const last=await api('/open-manifests');
+        if(!current())return;
+        const summary=Number.isInteger(last.quantity)?pair('Manifestos abertos',last.quantity):
+          info('A quantidade de manifestos está pendente de confirmação.');
+        const details=(last.documents||[]).map(entry=>formGrid(pair('Chave de acesso',entry.access_key)+pair('Protocolo',entry.protocol))).join('');
+        return openDetails('Consulta de MDF-e em homologação',summary+pair('Solicitada em',new Date(last.requested_at).toLocaleString('pt-BR'))+
+          (last.code?pair('Código da SVRS',last.code):'')+details);
+      }
       if(op==='review')return reviewPurchase(id);
       if(op==='import')return openEditor('Importar NF-e',field('XML do fornecedor','xmlfile','file','','accept=".xml,application/xml,text/xml" required')+
         info('Até 512 KiB. O arquivo ficará disponível para conferência.'),async form=>{

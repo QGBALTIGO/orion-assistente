@@ -6,8 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
-BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:396aed031d137fe7b93db843a40f25747b7ef105dee0695112c7abae25db226e"
-PREDECESSOR = "1bac164a154e2929b858914aeecda60b6f97d022"
+BASE = "ghcr.io/qgbaltigo/orion-assistente-api@sha256:6a252cd24983b5e510f4860e582f1b8b4372da891086d6399174f390c4d52403"
+PREDECESSOR = "2ead886526e546ba47755aa4ae1e5e239814194d"
 SHARED = [
     "alembic.ini",
     "app/main.py",

@@ -59,6 +59,20 @@ async def setup(tenant_id: UUID, actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, store.setup, publish=True)
 
 
+@router.get("/open-manifests")
+async def last_manifest_check(tenant_id: UUID, actor: Actor = Depends(authenticate)):
+    from app.fiscal.open_manifests import latest
+
+    async def fetch(db, tenant):
+        est = await store.establishment(db, tenant)
+        result = await latest(db, tenant, est, include_documents=True)
+        if result is None:
+            raise HTTPException(404, "Nenhuma consulta de MDF-e disponível.")
+        return result
+
+    return await run(actor, tenant_id, fetch, publish=True)
+
+
 @router.put("/setup")
 async def save_setup(tenant_id: UUID, payload: Establishment, actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, store.save_setup, payload, write=True, publish=True)

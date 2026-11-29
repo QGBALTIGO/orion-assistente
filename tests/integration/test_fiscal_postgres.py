@@ -51,6 +51,8 @@ async def fiscal(onboarding_db, monkeypatch):
         finally:
             async with ctx.migration.begin() as db:
                 for table in (
+                    "fiscal_manifest_results",
+                    "fiscal_manifest_checks",
                     "fiscal_sale_event_attempts",
                     "fiscal_sale_events",
                     "fiscal_submission_evidence",
@@ -78,6 +80,41 @@ def company():
         "uf": "MS",
         "models": ["55", "65"],
     }
+
+
+async def test_open_manifest_inquiry_cooldown_failure_and_tenant_scope(fiscal, monkeypatch):
+    from app.fiscal import authorizer, open_manifests, submissions
+    from fiscal_fixtures import ISSUER, manifest_inquiry_reply
+
+    ctx, tenant, http, root = fiscal
+    path = root + "/fiscal"
+    assert (await http.put(path + "/setup", json={**company(), "cnpj": ISSUER, "models": ["58"]})).status_code == 200
+    assert (await http.get(path + "/open-manifests")).status_code == 404
+    _, cert, _, _ = certificate()
+    monkeypatch.setattr(submissions, "get_session_factory", lambda: ctx.runtime)
+    with pytest.raises(PermissionError):
+        await open_manifests.consult(tenant, cert, None)
+    monkeypatch.setenv("ORION_FISCAL_HOMOLOGATION_TENANTS", str(tenant))
+    calls = []
+    def respond(*args):
+        calls.append(args[0].url)
+        return manifest_inquiry_reply()
+    monkeypatch.setattr(authorizer, "exchange", respond)
+    results = await asyncio.gather(*(open_manifests.consult(tenant, cert, None) for _ in range(4)), return_exceptions=True)
+    assert len(calls) == 1 and sum(isinstance(i, ValueError) for i in results) == 3
+    current = (await http.get(path + "/open-manifests")).json()
+    assert current["quantity"] == len(current["documents"]) == 1 and current["code"] == "111"
+    assert "documents" not in (await http.get(path)).json()["open_manifests"]
+    async with http_for(Actor("member", account_id=ctx.other)) as other:
+        assert (await other.get(path + "/open-manifests")).status_code == 403
+    async with ctx.migration.begin() as db:
+        await db.execute(text("UPDATE fiscal_manifest_checks SET requested_at=requested_at-interval '2 hours' WHERE tenant_id=:t"), {"t":tenant})
+    def offline(*args):
+        raise ConnectionError("ensaio controlado")
+    monkeypatch.setattr(authorizer, "exchange", offline)
+    await open_manifests.consult(tenant, cert, None)
+    last = (await http.get(path + "/open-manifests")).json()
+    assert last["recorded_at"] and last["quantity"] is None and last["documents"] == []
 
 
 async def test_setup_draft_stock_payments_and_isolation(fiscal):

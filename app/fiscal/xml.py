@@ -60,6 +60,8 @@ def schema(model: str, operation: str):
         "query": "consSit" + prefix,
         "response": "retConsSit" + prefix,
         "service_response": "retConsStatServ" + service,
+        "open_manifests": "consMDFeNaoEnc",
+        "open_manifest_result": "retConsMDFeNaoEnc",
     }
     event_names = {"cancel_request":"envEventoCancNFe","cancel_reply":"retEnvEventoCancNFe","cancel_processed":"procEventoCancNFe",
                    "correction_request":"envCCe","correction_reply":"retEnvCCe","correction_processed":"procCCeNFe"}

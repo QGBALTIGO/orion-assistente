@@ -16,7 +16,7 @@ from scripts.backup_and_migrate_delivery import main as delivery_predeploy
 from scripts.backup_and_migrate_exceptional_overlap import release_lock
 
 CORE = "0119_delivery_invite_email"
-TARGET = "0124_fiscal_sale_event"
+TARGET = "0125_fiscal_open_mdfe"
 
 
 def fiscal_revision(raw):
@@ -53,7 +53,7 @@ def main():
         if current == TARGET:
             print(f"orion_fiscal_schema_ready core={CORE} fiscal={TARGET}", flush=True)
             return
-        if current not in {None, "0121_fiscal_certificates", "0122_fiscal_receipts", "0123_fiscal_submission"}:
+        if current not in {None, "0121_fiscal_certificates", "0122_fiscal_receipts", "0123_fiscal_submission", "0124_fiscal_sale_event"}:
             raise RuntimeError("Revisão fiscal de origem inesperada.")
         with TemporaryDirectory() as folder:
             perform_backup(

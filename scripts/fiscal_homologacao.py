@@ -22,6 +22,7 @@ def main():
         "--acao",
         choices=(
             "status",
+            "manifestos-abertos",
             "preparar",
             "processar",
             "preparar-evento",
@@ -38,7 +39,9 @@ def main():
     parser.add_argument("--circulacao-nao-ocorreu", action="store_true")
     parser.add_argument("--correcao-permitida", action="store_true")
     args = parser.parse_args()
-    if args.acao != "status" and (
+    if args.acao == "manifestos-abertos" and (args.modelo != "58" or not args.empresa):
+        parser.error("A consulta de manifestos exige o modelo 58 e a empresa.")
+    if args.acao not in {"status", "manifestos-abertos"} and (
         args.modelo not in {"55", "65"} or not args.empresa or not args.rascunho
     ):
         parser.error("Vendas de homologação exigem modelo 55/65, empresa e rascunho.")
@@ -47,6 +50,11 @@ def main():
     with args.a1.open("rb") as handle:
         raw = handle.read(65537)
     key, cert, chain, _ = inspect_a1(raw, getpass("Senha do A1: "), cnpj(args.cnpj))
+    if args.acao == "manifestos-abertos":
+        from app.fiscal.open_manifests import consult as consult_open
+
+        print(asyncio.run(consult_open(args.empresa, cert, tls_context(key, cert, chain))))
+        return
     if args.acao != "status":
         from app.fiscal import submissions, xml
 

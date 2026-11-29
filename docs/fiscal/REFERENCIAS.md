@@ -76,3 +76,5 @@ O executável oficial 1.7.3, base V0074, foi aquecido antes das medições. Fora
 | 1.000 | 4.000 | 2,84 s | 20,1 ms |
 
 O pico residente do processo filho foi de aproximadamente 569 MiB. O JAR tem aproximadamente 88 MiB. Uma instância residente com recursos equivalentes teria custo de memória e CPU próprio. O caminho publicado consulta classificações localmente e não ativa esse custo fixo no Railway.
+
+O portal da SVRS lista MDFeConsNaoEnc v3.00 em homologação. O MOC associa 111 à localização de manifestos abertos e 112 à pesquisa sem manifestos encontrados. A operação fechada da Orion consulta apenas o CNPJ comprovado pelo A1, valida os XMLs de pedido e resposta e confere o emitente de cada chave. Consulta e encerramento são operações independentes. [Serviços MDF-e da SVRS](https://dfe-portal.svrs.rs.gov.br/MDFE/Servicos) · [MOC MDF-e, projeto SPED](https://sped.rfb.gov.br/estatico/8A/16CC5375F0AC1A0B7666221FC2116325133C01/MOC_MDFe_VisaoGeral_v3.00a.pdf)
