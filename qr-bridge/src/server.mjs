@@ -232,7 +232,7 @@ function stats(){
     capabilities:{pair:typeof socket?.requestPairingCode==='function'},
     connectionType:"unofficial_linked_device",messagesEnabled:status==="connected",
     retainedMessages:messages.length,paired:!!pairingCode,
-    connectionNotice:process.env.ORION_NOTIFY_SELF_ON_LINK==="1" ? noticeState(authDir) : "disabled",
+    connectionNotice:process.env.ORION_NOTIFY_SELF_ON_LINK!=="0" ? noticeState(authDir) : "disabled",
     deliveryDiagnostics:{...retryDiagnostics},
     transportDiagnostics:transport.snapshot(),
     transportVersion:"verified-lid-pilot-v1",
@@ -950,7 +950,7 @@ function installListeners(client,mine,saveCreds,notifyNewLink=false,authRegistra
           }).catch(()=>console.warn('Orion Live QA: gate_or_storage_unavailable'));
         },1800).unref();
       }
-      if(notifyNewLink && process.env.ORION_NOTIFY_SELF_ON_LINK==="1" && notifiedGeneration!==mine){
+      if(notifyNewLink && process.env.ORION_NOTIFY_SELF_ON_LINK!=="0" && notifiedGeneration!==mine){
         notifiedGeneration=mine;
         // Only the authenticated account receives a one-time confirmation.
         // Never send on QR creation, intermediate pairing or failed login.
@@ -959,7 +959,7 @@ function installListeners(client,mine,saveCreds,notifyNewLink=false,authRegistra
           try{
             await saveQueue;
             if(mine!==generation || status!=="connected")return;
-            if(newLinkNoticeAuthDir===authDir)newLinkNoticeAuthDir=null;
+            const noticeAuthDir=authDir;
             const result=await sendConnectionNoticeOnce({
               authDir,
               client,
@@ -989,6 +989,7 @@ function installListeners(client,mine,saveCreds,notifyNewLink=false,authRegistra
                   direction:"out",at:Date.now(),delivery:"pending"});
               },
             });
+            if(mine===generation&&newLinkNoticeAuthDir===noticeAuthDir&&['sent','already_attempted','delivery_uncertain'].includes(result.state))newLinkNoticeAuthDir=null;
             console.info("Orion QR: confirmação para a própria conta: "+result.state);
           }catch{
             console.warn("Orion QR: confirmação não concluída; estado preservado para análise");
@@ -1125,7 +1126,7 @@ async function connect(){
     // QR pairing leaves registered=false in the pinned SDK. Only genuinely
     // unlinked auth arms a new notice; restoring a signed account stays silent.
     // The memory-only intent survives Baileys' post-pairing restartRequired.
-    if(classifyPairedAuth(state.creds,{Curve,proto})==='unlinked'&&process.env.ORION_NOTIFY_SELF_ON_LINK==="1")newLinkNoticeAuthDir=selectedAuthDir;
+    if(classifyPairedAuth(state.creds,{Curve,proto})==='unlinked'&&process.env.ORION_NOTIFY_SELF_ON_LINK!=="0")newLinkNoticeAuthDir=selectedAuthDir;
     const notifyNewLink=newLinkNoticeAuthDir===selectedAuthDir;
     socket=client;installListeners(client,mine,saveCreds,notifyNewLink,state.creds.registrationId);
     // A provider 401 can arrive before connection.open. Load the existing

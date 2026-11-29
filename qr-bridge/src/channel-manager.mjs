@@ -198,7 +198,7 @@ export function createChannelManager({broker,createSession,root='/data/orion-cha
           if(value?.state==='connected'&&sustainedRecovery(value)){c.attempts=0;c.sessionRecoveryAttempts=0;}
         },
         retryCounterCache:c.retryCounterCache||(c.retryCounterCache=makeBoundedCache({max:10000,ttlMs:600000})),resumeOnly:restoreOnly,
-        notifySelf:!c.device&&!c.resumeOnly&&!c.legacyTransport&&process.env.ORION_NOTIFY_SELF_ON_LINK!=='0',
+        notifySelf:!c.resumeOnly&&!c.legacyTransport&&process.env.ORION_NOTIFY_SELF_ON_LINK!=='0',
         newLinkNotice:c.newLinkNotice,
         legacyTransport:c.legacyTransport,
         deviceDirectory:c.deviceStore?.directory,

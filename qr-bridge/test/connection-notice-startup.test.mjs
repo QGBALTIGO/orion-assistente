@@ -123,11 +123,11 @@ test('provisional or incomplete primary auth never invents a new-link notice int
   }
 });
 
-for(const flag of [undefined,'0','1'])test(`a fresh global link preserves the existing confirmation opt-in ${flag??'default'}`,async()=>{
+for(const flag of [undefined,'0','1'])test(`a fresh global link enables self confirmation by default ${flag??'default'}`,async()=>{
   const h=harness({registered:false,flag});await h.connect();h.auth.creds.registered=true;
   h.sockets[0].ev.emit('connection.update',{connection:'open'});await flush();await h.runTimers(2500);
-  assert.equal(h.notices.length,flag==='1'?1:0);
-  if(flag==='1')assert.equal(h.context.newLinkNoticeAuthDir,null);
+  assert.equal(h.notices.length,flag==='0'?0:1);
+  if(flag!=='0')assert.equal(h.context.newLinkNoticeAuthDir,null);
 });
 
 test('a fresh global pairing retains its one notice across restartRequired, then ordinary reconnect stays silent',async()=>{

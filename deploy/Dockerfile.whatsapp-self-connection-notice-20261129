@@ -1,0 +1,5 @@
+FROM ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:05dbe69e594cbe0d755134266ccc83839f70a4719c4f65a4d37169a5ea050877
+ARG RELEASE_REVISION
+LABEL org.opencontainers.image.revision=$RELEASE_REVISION
+COPY deploy/patch-whatsapp-self-connection-notice-20261129.mjs /tmp/orion-connection-notice.mjs
+RUN node /tmp/orion-connection-notice.mjs && node --check /srv/qr/src/connection-alert.mjs && node --check /srv/qr/src/channel-session.mjs && node --check /srv/qr/src/channel-manager.mjs && node --check /srv/qr/src/server.mjs && rm /tmp/orion-connection-notice.mjs

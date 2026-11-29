@@ -24,7 +24,7 @@ function snapshot(){return {id:randomUUID(),generation:randomUUID(),settings_rev
   capabilities:{proxy:true,webhook:true,transcription_available:true,transcription_max_bytes:25_000_000,transcription_max_seconds:1800,transcription_max_text_chars:120000}};}
 function temp(t,prefix){const dir=fs.mkdtempSync(path.join(os.tmpdir(),prefix));fs.chmodSync(dir,0o700);t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
 
-async function fixture(t){
+async function fixture(t,{notifySelf=false}={}){
   const root=temp(t,'orion-device-runtime-'),directory=path.join(root,randomUUID()),deviceDirectory=path.join(root,'device');
   fs.mkdirSync(directory,{mode:0o700});fs.mkdirSync(deviceDirectory,{mode:0o700});
   let state=snapshot(),alive=true,serial=0,current,client,config,clock=1000000;
@@ -33,7 +33,7 @@ async function fixture(t){
     pending:async()=>({effects:[],reconcile:[]}),webhook:async()=>{},lookupCall:async()=>null,prepare:async()=>{},admission:async()=>null,capacity:async()=>{}};
   const context={channelId:randomUUID(),tenantId:randomUUID(),directory,deviceDirectory,secret:'synthetic-device-secret-'.repeat(3),
     deviceSnapshot:()=>state,isCurrent:()=>alive,assertCurrent:async()=>{if(!alive)throw Error('revoked');},
-    allowedSender:()=>false,assistantEnabled:()=>false,audioEnabled:()=>false,notifySelf:false,
+    allowedSender:()=>false,assistantEnabled:()=>false,audioEnabled:()=>false,notifySelf,newLinkNotice:{pending:false},
     onInbound:()=>assert.fail('Device must not reach interaction/journal'),onMessage:()=>assert.fail('Device must not reach AI'),
     onReceipt:()=>assert.fail('Device must not reach legacy receipts'),transcribe:()=>assert.fail('Device must not reach legacy audio'),
     onConnected(){},onDisconnected(policy){disconnections.push(policy);},
@@ -71,6 +71,28 @@ async function fixture(t){
     advance(ms){clock+=ms;for(const [id,task]of [...tasks])if(task.at<=clock){tasks.delete(id);void Promise.resolve().then(task.fn).catch(()=>{});}},
     revoke(){alive=false;current.close();},async poll(){const task=[...tasks.values()].find(item=>item.ms===5000);assert.ok(task);await task.fn();}};
 }
+
+test('a freshly linked managed device sends one fixed self notice and no business effects',async t=>{
+  const f=await fixture(t,{notifySelf:true});
+  assert.equal(f.sends.length,0);
+  f.client.ev.emit('connection.update',{connection:'open'});
+  f.advance(2500);
+  await until(()=>f.sends.length===1);
+  await until(()=>!f.context.newLinkNotice.pending);
+  assert.deepEqual(f.sends,[{jid:self+'@s.whatsapp.net',text:'🎉 Orion Conectado com Sucesso'}]);
+  assert.equal(f.authorizations.length,0);
+  assert.equal(f.finished.length,0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.directory,'auth','orion_link_notification.v1.json'),'utf8')).state,'sent');
+  f.client.ev.emit('connection.update',{connection:'open'});
+  f.advance(3000);await tick();await tick();
+  assert.equal(f.sends.length,1);
+});
+
+test('a revoked managed device cannot deliver a delayed self notice',async t=>{
+  const f=await fixture(t,{notifySelf:true});
+  f.revoke();f.advance(2500);await tick();await tick();
+  assert.equal(f.sends.length,0);
+});
 
 test('generic send_text negotiates new pacing/recheck without breaking an old API or changing effect IDs',async t=>{
   for(const capable of [false,true]){
@@ -516,6 +538,16 @@ function managerFixture(t){
   function action(name){const operation_id=randomUUID();operations.set(operation_id,name);return {operation_id,device_id:device.id,generation:device.generation,settings_revision:device.settings_revision,...(name==='pair'?{phone}:{})};}
   return {root,id,tenant,key,device,made,finishes,leases,stored,manager,action,block:()=>{block=true;},get removed(){return removed;}};
 }
+
+test('managed device fresh-link confirmation is enabled by default without enabling the assistant',async t=>{
+  const previous=process.env.ORION_NOTIFY_SELF_ON_LINK;
+  t.after(()=>{if(previous===undefined)delete process.env.ORION_NOTIFY_SELF_ON_LINK;else process.env.ORION_NOTIFY_SELF_ON_LINK=previous;});
+  delete process.env.ORION_NOTIFY_SELF_ON_LINK;
+  const f=managerFixture(t),m=f.manager();
+  assert.equal((await m.deviceControl(f.id,f.key,'connect',f.action('connect'))).status,'succeeded');
+  assert.equal(f.made[0].context.notifySelf,true);
+  assert.equal(f.made[0].context.assistantEnabled(),false);
+});
 
 test('device restart preserves auth epoch, relink rotates it, and remove uses exclusive control even after normal lease revocation',async t=>{
   const f=managerFixture(t),m=f.manager();

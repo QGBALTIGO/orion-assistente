@@ -9,12 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const CONNECTION_CONFIRMATION_TEXT =
-  "🎉 Dispositivo Conectado com Sucesso\n\n" +
-  "O Orion foi conectado ao seu WhatsApp! ✅\n\n" +
-  "Você já pode acompanhar o estado da conexão e testar as conversas no painel. " +
-  "Se o WhatsApp desconectar temporariamente, o Orion tentará se reconectar automaticamente.\n\n" +
-  "Esta é uma mensagem de confirmação enviada pelo dispositivo vinculado.";
+export const CONNECTION_CONFIRMATION_TEXT = "🎉 Orion Conectado com Sucesso";
 
 export function ownAccountJid(userId) {
   const matched=String(userId||"").match(/^([1-9]\d{7,14})(?::\d+)?@s\.whatsapp\.net$/);

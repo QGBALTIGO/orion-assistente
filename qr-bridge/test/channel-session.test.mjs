@@ -373,7 +373,7 @@ test('managed connection notice goes only to socket self, caches its exact proto
   assert.equal(s.sent.length,0);s.client.ev.emit('connection.update',{connection:'open'});await flush();
   s.client.ev.emit('connection.update',{connection:'open'});await flush();assert.equal(timers.length,1);
   await timers.shift()();assert.equal(s.sent.length,1);assert.equal(s.sent[0].jid,self+'@s.whatsapp.net');
-  assert.match(s.sent[0].body.conversation,/Dispositivo Conectado/);
+  assert.equal(s.sent[0].body.conversation,'🎉 Orion Conectado com Sucesso');
   assert.deepEqual(await s.config.getMessage({id:'provider-id',remoteJid:self+'@s.whatsapp.net',fromMe:true}),s.sent[0].body);
   await assert.rejects(s.result.send(self,'cannot send arbitrary self message'));
   s.result.close();const reopened=await s.open();t.after(()=>reopened.close());

@@ -1,0 +1,34 @@
+name: Orion - global self connection confirmation
+on:
+  pull_request:
+    branches: [codex/whatsapp-self-healing-20261129]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/whatsapp-self-connection-notice-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build immutable production overlay and test without network
+        env:
+          RELEASE_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/qgbaltigo/orion-assistente-qr-bridge:selfnotice-$RELEASE_REVISION"
+          docker build --platform linux/amd64 --build-arg RELEASE_REVISION="$RELEASE_REVISION" -f deploy/Dockerfile.whatsapp-self-connection-notice-20261129 -t "$image" .
+          docker run --rm --network none -v "$PWD/qr-bridge/test:/srv/qr/test:ro" -v "$PWD/tests/fixtures:/srv/tests/fixtures:ro" --entrypoint node "$image" --test test/connection-alert.test.mjs test/connection-notice-startup.test.mjs test/channel-session.test.mjs test/channel-manager.test.mjs test/device-runtime.test.mjs test/connection-health.test.mjs
+          docker push "$image"
+          digest="$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-qr-bridge@sha256:[a-f0-9]{64}$ ]]
+          printf 'RepoDigest=%s\n' "$digest" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -114,7 +114,7 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
   // only this process's new-link intent; restored paired auth never arms it.
   const newLinkNotice=context.newLinkNotice||{pending:false};
   if(context.notifySelf===true&&context.resumeOnly!==true&&restoredState==='unlinked')newLinkNotice.pending=true;
-  const notifyNewLink=context.notifySelf===true&&context.resumeOnly!==true&&newLinkNotice.pending===true;
+  const notifyNewLink=context.notifySelf===true&&newLinkNotice.pending===true;
   let state='connecting',qrValue=null,qrAt=0,closed=false,queue=Promise.resolve(),identityQueue=Promise.resolve(),pending=0,noticeTimer=null,opened=false,pairAttempt=null,pairTimer=null;
   const seen=new Set(),metadata=new Map(),typingLeases=new Set(),abort=new AbortController();
   const retryStore=makeEncryptedRetryStore({directory:privateDirectory(path.join(context.directory,'retry-proto')),secret:context.secret,
@@ -551,23 +551,25 @@ export async function createBaileysChannelSession(context,{loadBaileys=()=>impor
       state='connected';qrValue=null;pairAttempt=null;cancel(pairTimer);pairTimer=null;
       if(!opened){opened=true;
         void Promise.resolve().then(()=>context.onConnected()).then(()=>{
-          if(deviceRuntime){void deviceRuntime.onConnected().catch(()=>{});return;}
-          if(assistantIngress)void replayAssistantIngress();
+          if(deviceRuntime)void deviceRuntime.onConnected().catch(()=>{});
+          else if(assistantIngress)void replayAssistantIngress();
           if(!notifyNewLink||!current())return;
           noticeTimer=schedule(async()=>{
             try{
-              await queue;await guarded();newLinkNotice.pending=false;
-              await sendConnectionNoticeOnce({authDir:path.join(context.directory,'auth'),client,isCurrent:current,
+              await queue;await guarded();
+              const result=await sendConnectionNoticeOnce({authDir:path.join(context.directory,'auth'),client,isCurrent:()=>current()&&state==='connected',
                 sendText:async(jid,text)=>{
                   await guarded();
-                  const phone=normalizeFromJid(jid),ownCurrent=()=>current()&&normalizeFromJid(client.user?.id)===phone;
+                  const phone=normalizeFromJid(jid),ownCurrent=()=>current()&&state==='connected'&&normalizeFromJid(client.user?.id)===phone;
                   return outgoingPresence.run({phone,chatJid:jid,isCurrent:ownCurrent,assertAuthorized:guarded,action:{type:'text',text}},async({beforeSend})=>{
                   await beforeSend();return sendStoredText({jid,text,store:retryStore,freshDevices:true,isCurrent:ownCurrent,assertAuthorized:guarded,
                     makeMessage:(to,body)=>mod.generateWAMessage(to,{text:body},{userJid:client.user.id,logger:silent,messageId:mod.generateMessageIDV2(client.user.id)}),
-                    relay:async(to,body,options)=>{await guarded();return client.relayMessage(to,body,options);}});
+                    relay:async(to,body,options)=>{await guarded();if(!ownCurrent())throw Error('connection_notice_revoked');return client.relayMessage(to,body,options);}});
                   });
                 }});
-            }catch{/* Preserve the receipt; never retry an ambiguous notice. */}
+              if(current()&&['sent','already_attempted','delivery_uncertain'].includes(result.state))newLinkNotice.pending=false;
+              console.info(JSON.stringify({component:'orion-connection-notice',state:result.state}));
+            }catch{console.warn(JSON.stringify({component:'orion-connection-notice',state:'unavailable'}));}
           },2500);noticeTimer?.unref?.();
         }).catch(()=>{close();context.onDisconnected('disconnected');});
       }

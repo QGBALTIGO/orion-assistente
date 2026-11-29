@@ -24,7 +24,7 @@ function fakeSocket(id="5521997557364:12@s.whatsapp.net"){
 }
 
 test("mensagem usa texto de confirmação e não inclui dados secretos",()=>{
-  assert.match(CONNECTION_CONFIRMATION_TEXT,/🎉 Dispositivo Conectado com Sucesso/);
+  assert.equal(CONNECTION_CONFIRMATION_TEXT,'🎉 Orion Conectado com Sucesso');
   assert.match(CONNECTION_CONFIRMATION_TEXT,/Orion/);
   assert.doesNotMatch(CONNECTION_CONFIRMATION_TEXT,/SUPPORT_API_TOKEN|QR_BRIDGE_TOKEN|senha/i);
 });
