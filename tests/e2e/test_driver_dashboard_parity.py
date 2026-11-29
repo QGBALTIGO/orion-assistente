@@ -226,9 +226,16 @@ def test_unified_gps_reload_offline_pause_and_permission(engine):
         assert page.evaluate("qaGPS.clear")==1
         assert data["state"]=="available"
         assert page.evaluate("localStorage.getItem('orion-driver-pause:"+TENANT+":synthetic')")=="unavailable"
+        server["fail_shift"]=True
+        page.evaluate("qaOnline(true)")
+        page.wait_for_timeout(250)
+        assert calls==[("shift","unavailable")],calls
+        assert data["state"]=="available"
+        assert page.evaluate("qaGPS.clear")==1
+        server["fail_shift"]=False
         page.evaluate("qaOnline(true)")
         expect(home.locator("#shift-state")).to_have_text("Indisponível para novos pedidos")
-        assert calls==[("shift","unavailable")],calls
+        assert calls==[("shift","unavailable"),("shift","unavailable")],calls
         expect(home.locator("#home-geo-status")).to_be_hidden()
         calls.clear()
         home.get_by_role("button",name="Ficar disponível").click()

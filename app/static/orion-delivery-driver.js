@@ -37,7 +37,7 @@
   }
   function clearLocalKey(){try{sessionStorage.removeItem(keyPreference())}catch{}}
   function requestKey(){
-    try{const existing=sessionStorage.getItem(keyPreference());if(existing)return existing;}catch{}
+    try{const existing=sessionStorage.getItem(keyPreference());if(existing&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existing))return existing;}catch{}
     const key=crypto.randomUUID();
     try{sessionStorage.setItem(keyPreference(),key)}catch{}
     return key;
@@ -55,7 +55,7 @@
   }
   function localPause(state='unavailable',message=''){
     rememberPause(state);networkReady=false;sequence++;stopWatch({forget:true});
-    if(model){if(model.state!=='off')model={...model,state:'unavailable',available_orders:[]};lastShape='';renderOrders();renderBatch();renderHome();renderShiftActions();}
+    if(model){if(model.state!=='off')model={...model,state:'unavailable',available_orders:[]};lastShape='';renderOrders();renderBatch();renderHome();renderShiftActions();syncHomeActions();}
     geoStatus(message||(navigator.onLine?'Sincronizando pausa…':'Pausa aguardando conexão'));
   }
   async function flushPause(){
@@ -515,7 +515,7 @@
       const key=await ensureKey(epoch);
       if(!key||epoch!==sharing||!transmitAllowed())return;
       lastUpload=Date.now();
-      const response=await request(api+'/location','PUT',{sharing_key:key,latitude:fix.latitude,longitude:fix.longitude,observed_at:new Date(fix.stamp).toISOString()},10000);
+      await request(api+'/location','PUT',{sharing_key:key,latitude:fix.latitude,longitude:fix.longitude,observed_at:new Date(fix.stamp).toISOString()},10000);
       if(epoch!==sharing||!transmitAllowed())return;
       lastSentStamp=fix.stamp;lastAck=Date.now();geoBackoff=2000;geoRetryAt=0;geoStatus('');
     }catch(error){
@@ -531,7 +531,7 @@
     if(!nativeBridge&&!navigator.geolocation){pauseForPermission('Localização indisponível neste navegador.');return;}
     if(nativeBridge&&!transmitAllowed())return;
     geoActive=true;
-    const epoch=++sharing;
+    const epoch=++sharing,startedAt=Date.now();
     if(nativeBridge){
       const key=await ensureKey(epoch);
       if(epoch!==sharing||!trackingAllowed())return;
@@ -564,7 +564,7 @@
         if(epoch!==sharing||!trackingAllowed())return;
         if(!document.hidden&&Date.now()-lastFix>=10000)geoRead?.();
         if(navigator.onLine)void sendLatest(epoch);
-        if(navigator.onLine&&Date.now()-(lastAck||nativeSince||lastFix||Date.now())>20000)geoStatus('GPS · Aguardando sinal');
+        if(navigator.onLine&&geoKey&&Date.now()-(lastAck||startedAt)>20000)geoStatus('GPS · Aguardando sinal');
       },3000);
     }catch(error){stopWatch();pauseForPermission('Localização indisponível neste navegador.');}
   }
