@@ -107,7 +107,7 @@
     periodontal:'periodontia-odonto',exams:'exames-odonto',budget:'orcamentos-odonto',insurance:'convenios-odonto'};
   const routeNames={'verificador-numeros':'Verificador de números WhatsApp','link-whatsapp':'Link e QR do WhatsApp',contatos:'Contatos','grupos-contatos':'Grupos de Contatos',...Object.fromEntries(Object.entries(dentalViews).map(([route,{label}])=>[route,label])),dispositivos:'Dispositivos',chatbot:'Chatbot','testar-chatbot':'Testar Chatbot',templates:'Templates','mensagens-enviadas':'Mensagens Enviadas',diagnosticos:'Diagnósticos',campanhas:'Campanhas',programadas:'Mensagens Programadas',massa:'Mensagem em Massa','enviar-mensagem':'Enviar Mensagem',aquecimento:'Aquecimento','evitar-banimento':'Evitar Banimento','resolver-banimento':'Resolver Banimento','extrator-contatos':'Extrator de contatos de grupos','adicionar-ao-grupo':'Adicionar contatos ao grupo',inbox:'Central de atendimento',dashboard:'Dashboard',perfil:'Perfil',agenda:'Agenda',clientes:'Clientes','pacientes-odonto':'Pacientes','vendas-odonto':'Vendas','ajustes-odonto':'Ajustes da clínica',servicos:'Serviços',funcionarios:'Funcionários',financeiro:'Financeiro',desempenho:'Meu desempenho',marketing:'Marketing IA',site:'Meu site',fidelizacao:'Fidelização',consultor:'Consultor IA',plano:'Plano',configuracoes:'Configurações',novidades:'Novidades',ajuda:'Base de conhecimento',dispositivo:'Conectar WhatsApp',conversas:'Conversas',ai:'Testar atendimento',empresa:'Configurar atendimento',catalogo:'Catálogo e pedidos',cadastros:'Administração do atendimento',member:'Minha conta'};
   const affiliateNavigation=[
-    ['Gestão',[['dashboard','Início','home'],['afiliados-ofertas','Ofertas','box']]],
+    ['Gestão',[['dashboard',routeNames.dashboard,'dashboard'],['afiliados-ofertas','Ofertas','box'],['afiliados-links','Encurtador de links','link']]],
     ['Publicação',[['afiliados-automacoes','Automações','repeat'],['afiliados-fila','Fila e histórico','fileCheck']]],
     ['Configuração',[['afiliados-plataformas','Plataformas','layers'],['afiliados-conexoes','Conexões e destinos','link'],['afiliados-templates','Templates','list']]],
   ];
@@ -156,7 +156,7 @@
     ['Administração',['diagnosticos']],
   ];
   const appShortcutChoices=[
-    ['dashboard','home','Início'],['agenda','calendar','Agenda'],['servicos','scissors','Serviços'],
+    ['dashboard','dashboard',routeNames.dashboard],['agenda','calendar','Agenda'],['servicos','scissors','Serviços'],
     ['hours','clock','Horários'],['clientes','users','Clientes'],['financeiro','wallet','Financeiro'],
     ['inbox','chat','Conversas'],['funcionarios','badgeUser','Equipe'],['desempenho','chart','Desempenho'],
     ['site','globe','Meu site'],['fidelizacao','gift','Fidelização'],
@@ -201,7 +201,7 @@
   }
   const homePreviewEnabled=()=>platformWorkspace()||barbershopHomeEligible();
   const dedicatedPatients=()=>dentalWorkspace()&&state.entitlements?.dental_clinical_enabled===true;
-  const routeLabel=route=>route==='afiliados-whatsapp'?'Conectar WhatsApp':affiliateWorkspace()&&affiliateTitles[route]?affiliateTitles[route]:route==='dashboard'&&homePreviewEnabled()?'Início':dentalWorkspace()?({clientes:dedicatedPatients()?'Contatos da agenda':'Pacientes',servicos:'Procedimentos',funcionarios:'Profissionais',desempenho:'Relatórios',inbox:'Conversas',site:'Agendamento online'})[route]||routeNames[route]:subscriptionWorkspace()&&route==='dashboard'?'Início':routeNames[route];
+  const routeLabel=route=>route==='dashboard'?routeNames.dashboard:route==='afiliados-whatsapp'?'Conectar WhatsApp':affiliateWorkspace()&&affiliateTitles[route]?affiliateTitles[route]:dentalWorkspace()?({clientes:dedicatedPatients()?'Contatos da agenda':'Pacientes',servicos:'Procedimentos',funcionarios:'Profissionais',desempenho:'Relatórios',inbox:'Conversas',site:'Agendamento online'})[route]||routeNames[route]:routeNames[route];
   const fallbackRoute=()=>{
     if(deliveryPreview())return deliveryDashboardRoute;
     return affiliateWorkspace()||subscriptionWorkspace()||dentalWorkspace()&&permitted('dashboard.basic')?'dashboard':'plano';
@@ -324,7 +324,7 @@
       finally{if(state.permissionPending===pending)state.permissionPending=null;}
     })();state.permissionPending=pending;return pending;
   }
-  const defaultFilters=()=>({dentalSalesQuery:'',dentalSalesStart:'',dentalSalesEnd:'',customerQuery:'',customerStatus:'active',customerRisk:30,customerOffset:0,agendaMode:'list',agendaPeriod:'day',agendaRangeList:false,agendaFocusDay:'',agendaFocusOffset:0,agendaDay:'',agendaTablet:false,agendaProfessional:'',agendaStatus:'all',agendaQuery:'',agendaOffset:0,financeKind:'',financeStatus:'',financeFiltersOpen:false,financeReceivables:false,financeTab:'entries',performancePeriod:'month',performanceDay:'',performanceGroup:'day',performanceTab:'overview',performanceMetric:'revenue_cents',performanceProfessional:'',performancePoint:'',performanceRange:null,staffTab:'professionals',staffStatus:'active',marketingTab:'overview',marketingQueueStatus:'all',loyaltyTab:'ranking',loyaltyOffset:0,couponStatus:'all',periodStart:'',periodEnd:'',settingsTab:'general',appHoursView:'hours',siteRequestStatus:'all',siteRequestIntent:'all',siteRequestQuery:'',siteRequestOffset:0,siteTab:'dashboard',helpQuery:'',helpCategory:'all',helpArticle:'',newsFilter:'all',notificationsUnread:false});
+  const defaultFilters=()=>({dentalSalesQuery:'',dentalSalesStart:'',dentalSalesEnd:'',customerQuery:'',customerStatus:'active',customerRisk:30,customerOffset:0,agendaMode:'list',agendaPeriod:'day',agendaRangeList:false,agendaFocusDay:'',agendaFocusOffset:0,agendaDay:'',agendaTablet:false,agendaProfessional:'',agendaStatus:'all',agendaQuery:'',agendaOffset:0,financeKind:'',financeStatus:'',financeFiltersOpen:false,financeReceivables:false,financeTab:'entries',performancePeriod:'month',performanceDay:'',performanceGroup:'day',performanceTab:'overview',performanceMetric:'revenue_cents',performanceProfessional:'',performancePoint:'',performanceRange:null,staffTab:'professionals',staffStatus:'active',marketingTab:'overview',marketingQueueStatus:'all',loyaltyTab:'ranking',loyaltyOffset:0,couponStatus:'all',periodStart:'',periodEnd:'',settingsTab:'general',accountTab:'profile',appHoursView:'hours',siteRequestStatus:'all',siteRequestIntent:'all',siteRequestQuery:'',siteRequestOffset:0,siteTab:'dashboard',helpQuery:'',helpCategory:'all',helpArticle:'',newsFilter:'all',notificationsUnread:false});
   const state={bridge:{},mounted:false,epoch:0,load:0,route:'dashboard',tenantId:'',layoutMode:'classic',appShortcutDraft:null,data:{},filters:defaultFilters(),dialog:null,busy:false,imageUploading:false,searchTimer:null,drawerTrigger:null,observer:null};
   const rows = value => Array.isArray(value)?value:Array.isArray(value?.items)?value.items:[];
   const number = value => Number.isFinite(Number(value))?Number(value):0;
@@ -528,13 +528,13 @@
     if(window.OrionAffiliateWorkspace)return Promise.resolve(window.OrionAffiliateWorkspace);
     if(!affiliateAssets){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/api/v1/afiliados-assets/workspace.css';
+      css.rel='stylesheet';css.href='/api/v1/afiliados-assets/workspace.css?v=affiliate-image-editor-20261126';
       const styled=new Promise((resolve,reject)=>{
         css.onload=resolve;
         css.onerror=()=>reject(Error('O estilo de Afiliados não pôde ser carregado.'));
       });
       document.head.append(css);
-      affiliateAssets=Promise.all([import('/api/v1/afiliados-assets/workspace.js'),styled])
+      affiliateAssets=Promise.all([import('/api/v1/afiliados-assets/workspace.js?v=affiliate-image-editor-20261126'),styled])
         .then(([workspace])=>workspace).catch(error=>{affiliateAssets=null;css.remove();throw error;});
     }
     return affiliateAssets;
@@ -543,19 +543,22 @@
     const c=context(),view=affiliatePages[c.route],whatsappAvailable=affiliateDevices();
     let host=$('osAffiliateView');
     if(affiliateMounted&&affiliateMounted.host===host&&affiliateMounted.tenantId===c.tenantId&&
-        affiliateMounted.whatsappAvailable===whatsappAvailable){
+        affiliateMounted.whatsappAvailable===whatsappAvailable&&
+        (affiliateMounted.view==='links')===(view==='links')){
       affiliateMounted.controller.setView(view);
+      affiliateMounted.view=view;
       return;
     }
     pageHTML('<section id="osAffiliateView" aria-label="Gestão de afiliados">'+loading('Carregando Afiliados…')+'</section>');
     host=$('osAffiliateView');
     try{
-      const workspace=await loadAffiliateAssets();
+      const nativeWorkspace=await loadAffiliateAssets();
+      const workspace=view==='links'?await import('/api/v1/afiliados-assets/shortener.js?v=1'):nativeWorkspace;
       if(!current(c)||host!==$('osAffiliateView'))return;
       const controller=workspace.mount({host,tenantId:c.tenantId,view,request,icon,
         open:target=>open(target==='dashboard'?'dashboard':'afiliados-'+target),
         showNotice:toast,whatsappAvailable});
-      affiliateMounted={host,controller,tenantId:c.tenantId,whatsappAvailable};
+      affiliateMounted={host,controller,tenantId:c.tenantId,whatsappAvailable,view};
     }catch(error){
       if(current(c)&&host===$('osAffiliateView'))host.innerHTML='<section class="os-card"><p class="os-notice os-error" role="alert">Não foi possível abrir Afiliados.</p>'+routeButton('Tentar novamente',c.route,'os-outline','refresh')+'</section>';
     }
@@ -632,6 +635,70 @@
     });
     return title('Ajustes da clínica','')+'<div id="osPageBody" class="os-app-profile-groups">'+groups.join('')+'</div>';
   }
+  // Personal preferences are shared across business niches, not a business setting.
+  const accountSections=[
+    ['profile','user','Dados pessoais','Nome e e-mail da conta'],
+    ['business','building','Dados da empresa','Nome e WhatsApp comercial'],
+    ['security','shield','Segurança','Senha e proteção do acesso'],
+    ['appearance','sun','Aparência','Tema, layout e atalhos']
+  ];
+  const personalAccount=()=>state.bridge.user?.role==='member';
+  const personalSettingsTab=tab=>['appearance','account'].includes(tab);
+  const businessSettingsAvailable=()=>!subscriptionWorkspace()&&!affiliateWorkspace()&&settingsSections.some(([key])=>!personalSettingsTab(key)&&settingsTabAllowed(key));
+  const appearanceView=()=>state.route==='member'&&personalAccount()&&state.filters.accountTab==='appearance'||state.route==='configuracoes'&&state.filters.settingsTab==='appearance';
+  const appearanceRoot=()=>state.route==='member'&&personalAccount()?$('osMemberAppearance'):$('osPageBody');
+  function refreshAppearanceView(){
+    if(state.route==='member'&&personalAccount())renderMemberAccount();
+    else renderSettings();
+  }
+  function accountSection(tab){
+    if(!personalAccount()||!accountSections.some(([key])=>key===tab))return;
+    state.filters.accountTab=tab;
+    if(state.route==='member'){renderMemberAccount();document.querySelector('#osMemberAccount [data-os-account-tab="'+tab+'"]')?.focus({preventScroll:true});}
+    else void open('member');
+  }
+  function renderMemberAccount(){
+    if(!personalAccount()||state.route!=='member')return;
+    const root=$('page-member'),overview=root?.querySelector('.member-overview'),settings=root?.querySelector('.member-settings');
+    if(!root||!overview||!settings)return;
+    const business=settings.querySelector('#memberBusinessForm')?.closest('.member-settings-card');
+    const security=settings.querySelector('#memberPasswordForm')?.closest('.member-settings-card');
+    if(!business||!security)return;
+    let layout=$('osMemberAccount');
+    if(!layout){
+      layout=document.createElement('div');layout.id='osMemberAccount';layout.className='os-account-layout os-settings-layout';
+      layout.innerHTML='<nav class="os-settings-menu os-account-menu" aria-label="Seções de Minha conta"></nav><section class="os-settings-panel os-account-panel" aria-labelledby="osAccountSectionTitle"><div class="os-account-section-heading"><h2 id="osAccountSectionTitle"></h2><p id="osAccountSectionDescription"></p></div><div id="osAccountSections"></div><div class="os-account-footer">'+button('Sair da conta','logout','os-outline','logout')+'</div></section>';
+      overview.before(layout);
+      const content=layout.querySelector('#osAccountSections');
+      content.append(overview,settings);
+      const appearance=document.createElement('div');appearance.id='osMemberAppearance';content.append(appearance);
+      overview.classList.add('os-card','os-account-overview');business.classList.add('os-card');security.classList.add('os-card');
+      settings.setAttribute('aria-label','Dados da conta e empresa');
+      business.querySelector('.member-settings-actions button')?.classList.add('os-button');
+      security.querySelector('.member-settings-actions button')?.classList.add('os-button');
+      const logo=overview.querySelector('.member-overview-top');if(logo)logo.hidden=true;
+    }
+    root.classList.add('os-member-account');
+    const heading=root.querySelector('#memberWelcome');if(heading)heading.textContent='Minha conta';
+    const breadcrumb=root.querySelector('.header .eyebrow');if(breadcrumb)breadcrumb.textContent='Orion / Minha conta';
+    const subtitle=root.querySelector('.header .subhead');if(subtitle)subtitle.textContent='Gerencie seus dados, segurança e preferências do painel.';
+    const profileHeading=$('memberProfileHeading');if(profileHeading)profileHeading.textContent='Informações pessoais';
+    const tab=accountSections.some(([key])=>key===state.filters.accountTab)?state.filters.accountTab:'profile';
+    state.filters.accountTab=tab;
+    const definition=accountSections.find(([key])=>key===tab);
+    $('osAccountSectionTitle').textContent=definition[2];
+    $('osAccountSectionDescription').textContent=definition[3];
+    const menu=layout.querySelector('.os-account-menu');
+    if(!menu.firstElementChild)menu.innerHTML=accountSections.map(([key,symbol,label,description])=>'<button type="button" data-os-account-tab="'+key+'" aria-current="false"><span class="os-settings-icon">'+icon(symbol)+'</span><span><strong>'+label+'</strong><small>'+description+'</small></span></button>').join('');
+    menu.querySelectorAll('[data-os-account-tab]').forEach(el=>el.setAttribute('aria-current',String(el.dataset.osAccountTab===tab)));
+    overview.hidden=tab!=='profile';
+    settings.hidden=tab!=='business'&&tab!=='security';
+    business.hidden=tab!=='business';security.hidden=tab!=='security';
+    const appearance=$('osMemberAppearance');appearance.hidden=tab!=='appearance';
+    if(tab==='appearance')appearance.innerHTML=appearancePanel();else appearance.replaceChildren();
+    window.OrionFields?.refresh(layout);
+  }
+
   function renderSidebar(){
     const focused=document.activeElement,previousFocus=focused?.closest?.('#osNav')?{route:focused.dataset.osRoute,action:focused.dataset.osAction}:null;
     const t=tenant(),isAdmin=['support','admin'].includes(state.bridge.user?.role);
@@ -639,6 +706,7 @@
     const barbershop=!platformWorkspace()&&barbershopHomeEligible();
     const delivery=deliveryPreview();
     const structured=barbershop||dental||subscription||affiliate||delivery;
+    $('appView')?.classList.toggle('os-personal-account',personalAccount());
     $('appView')?.classList.toggle('os-dental-workspace',dental);
     $('appView')?.classList.toggle('os-delivery-workspace',delivery);
     $('appView')?.classList.toggle('os-structured-workspace',structured);
@@ -678,7 +746,6 @@
       const label=route==='member'&&state.bridge.user?.role==='admin'&&!subscriptionWorkspace()?'Administração de clientes':routeNames[route];
       return '<button type="button" class="os-nav-link os-nav-utility" data-os-route="'+route+'" title="'+esc(label)+'">'+icon(symbol)+'<span>'+esc(label)+'</span></button>';
     }).join('');
-    if((subscription||affiliate)&&routePermitted('configuracoes'))nav+='<button type="button" class="os-nav-link os-nav-utility" data-os-app-settings="appearance" title="Aparência">'+icon('sun')+'<span>Aparência</span></button>';
     $('osNav').innerHTML=nav;selectedNav();applyPermissionDOM();
     if(previousFocus){const target=previousFocus.route?$('osNav').querySelector('[data-os-route="'+previousFocus.route+'"]'):$('osNav').querySelector('[data-os-action="'+previousFocus.action+'"]');(target||$('osNav').querySelector('[data-os-route="'+fallbackRoute()+'"]'))?.focus({preventScroll:true});}
   }
@@ -796,12 +863,12 @@
     if(previous===route)return;
     if(collision>=0&&collision!==index)draft[collision]=previous;
     draft[index]=route;
-    if(state.route==='configuracoes'&&state.filters.settingsTab==='appearance'){
-      renderSettings();$('osAppShortcut'+index)?.focus({preventScroll:true});
+    if(appearanceView()){
+      refreshAppearanceView();$('osAppShortcut'+index)?.focus({preventScroll:true});
     }
   }
   function saveAppShortcuts(){
-    if(!appLayoutEligible()||state.route!=='configuracoes'||state.filters.settingsTab!=='appearance')return;
+    if(!appLayoutEligible()||!appearanceView())return;
     const selected=appShortcutDraft().filter(Boolean);
     if(selected.length>4||new Set(selected).size!==selected.length||selected.some(name=>!appTabAllowed(name))){
       toast('Confira os atalhos antes de salvar.',true);return;
@@ -811,8 +878,8 @@
     try{localStorage.setItem(key,JSON.stringify(selected));}
     catch{toast('Não foi possível salvar os atalhos neste dispositivo.',true);return;}
     state.appShortcutDraft=null;
-    renderAppDock();renderSettings();
-    $('osPageBody')?.querySelector('[data-os-action=app-shortcuts-save]')?.focus({preventScroll:true});
+    renderAppDock();refreshAppearanceView();
+    appearanceRoot()?.querySelector('[data-os-action=app-shortcuts-save]')?.focus({preventScroll:true});
     toast('Atalhos salvos. A navegação foi atualizada.');
   }
   function applyAppLayout(preference=null){
@@ -832,9 +899,9 @@
     let stored=false;
     try{const key=appLayoutKey();if(key){localStorage.setItem(key,mode);stored=true;}}catch{}
     applyAppLayout(mode);
-    if(state.route==='configuracoes'&&state.filters.settingsTab==='appearance'){
-      renderSettings();
-      $('osPageBody')?.querySelector('[data-os-layout="'+mode+'"]')?.focus({preventScroll:true});
+    if(appearanceView()){
+      refreshAppearanceView();
+      appearanceRoot()?.querySelector('[data-os-layout="'+mode+'"]')?.focus({preventScroll:true});
     }
     toast('Layout '+(mode==='app'?'Aplicativo':'Clássico')+' ativado.'+(stored?'':' Esta escolha não pôde ser salva neste navegador.'));
   }
@@ -844,13 +911,13 @@
       ...affiliateNavigation.map(([heading,items])=>[heading,items.map(([route,,symbol])=>[route,symbol])]),
       ['Ajuda e conta',[['novidades','bell'],['ajuda','book'],['member','user']]],
     ]:subscriptionWorkspace()?[
-      ['Visão geral',[['dashboard','home']]],
+      ['Visão geral',[['dashboard','dashboard']]],
       ['Atendimento e chatbot',[['dispositivos','phone'],['chatbot','bot'],['testar-chatbot','flask'],['templates','layers'],['mensagens-enviadas','fileCheck'],['diagnosticos','activity']]],
       ['Envios e campanhas',[['enviar-mensagem','send'],['programadas','calendarClock'],['campanhas','megaphone'],['massa','broadcast']]],
       ['Ferramentas',[['aquecimento','flame'],['evitar-banimento','shieldCheck'],['resolver-banimento','shieldAlert'],['extrator-contatos','usersSearch'],['adicionar-ao-grupo','userPlus']]],
-      ['Configurações e conta',[['configuracoes','settings'],['novidades','bell'],['ajuda','book'],['member','user']]]
+      ['Ajuda e conta',[['novidades','bell'],['ajuda','book'],['member','user']]]
     ]:[
-      ['Agenda e operação',[['dashboard','home'],['agenda','calendar'],['servicos','scissors'],['hours','clock'],['clientes','users'],['funcionarios','badgeUser']]],
+      ['Agenda e operação',[['dashboard','dashboard'],['agenda','calendar'],['servicos','scissors'],['hours','clock'],['clientes','users'],['funcionarios','badgeUser']]],
       ['Gestão do negócio',[['financeiro','wallet'],['desempenho','chart']]],
       ['Atendimento e relacionamento',[['inbox','chat'],['fidelizacao','gift'],['marketing','sparkles'],['consultor','bot']]],
       ['Site e configurações',[['site','globe'],['configuracoes','settings'],['plano','credit']]],
@@ -860,7 +927,7 @@
       const allowed=items.filter(([route])=>route==='hours'?appTabAllowed('hours'):routePermitted(route));if(!allowed.length)return '';
       const rows=allowed.map(([route,symbol])=>
         '<button type="button" class="os-app-profile-item" '+(route==='hours'?'data-os-app-tab="hours"':'data-os-route="'+route+'"')+'><span class="os-app-profile-item-icon">'+icon(symbol)+'</span><span>'+esc(route==='hours'?'Horários':isAffiliate?routeLabel(route):routeNames[route])+'</span>'+icon('chevron')+'</button>').join('');
-      const appearance=(['Site e configurações','Configurações e conta'].includes(heading)||isAffiliate&&heading==='Configuração')&&settingsTabAllowed('appearance')?
+      const appearance=!personalAccount()&&(['Site e configurações','Configurações e conta'].includes(heading)||isAffiliate&&heading==='Configuração')&&settingsTabAllowed('appearance')?
         '<button type="button" class="os-app-profile-item" data-os-app-settings="appearance"><span class="os-app-profile-item-icon">'+icon('sun')+'</span><span>Aparência</span>'+icon('chevron')+'</button>':'';
       const logout=isAffiliate&&heading==='Ajuda e conta'?
         '<button type="button" class="os-app-profile-item" data-os-action="logout"><span class="os-app-profile-item-icon">'+icon('logout')+'</span><span>Sair com segurança</span>'+icon('chevron')+'</button>':'';
@@ -891,7 +958,21 @@
       '</div><div class="os-app-hours-panel" role="tabpanel">'+(mode==='blocks'?appBlocksView():settingsHours())+'</div></section>';
   }
 
-  function drawer(open){const app=$('appView'),side=$('osSidebar');if(!app||!side)return;app.classList.toggle('os-menu-open',open);$('osMenu').setAttribute('aria-expanded',String(open));if(open){state.drawerTrigger=document.activeElement;side.querySelector('button')?.focus();}else state.drawerTrigger?.focus?.();}
+  function drawer(open){
+    const app=$('appView'),side=$('osSidebar');if(!app||!side)return;
+    const wasOpen=app.classList.contains('os-menu-open');
+    if(open){
+      if(wasOpen)return;
+      state.drawerTrigger=document.activeElement;
+      app.classList.add('os-menu-open');$('osMenu').setAttribute('aria-expanded','true');
+      side.querySelector('button')?.focus();
+      return;
+    }
+    const trigger=state.drawerTrigger;state.drawerTrigger=null;
+    if(!wasOpen)return;
+    app.classList.remove('os-menu-open');$('osMenu').setAttribute('aria-expanded','false');
+    if(trigger?.isConnected)trigger.focus?.({preventScroll:true});
+  }
   function resetPeriod(){const today=dateKey(),d=dayDate(today);d.setUTCMonth(d.getUTCMonth()+1,0);state.filters.periodStart=today.slice(0,8)+'01';state.filters.periodEnd=d.toISOString().slice(0,10);state.filters.performancePeriod='month';state.filters.performanceDay=today;}
   function preservePerformancePeriod(nextRoute){
     const f=state.filters;
@@ -901,7 +982,7 @@
       else setPerformancePeriod(f.performancePeriod||'month');
     }
   }
-  function legacyOpened(route){stopHomeLive();if(state.mounted&&subscriptionWorkspace()&&!routePermitted(route)){void open(fallbackRoute(),{force:true});return;}if(route==='cadastros'){void open(subscriptionWorkspace()?'dashboard':'configuracoes',{force:true});return;}if(!state.mounted||!legacyPages.has(route))return;if(platformAdminOnlyPages.has(route)&&state.bridge.user?.role!=='admin'){void open('dashboard',{force:true});return;}clearSiteLookups();preservePerformancePeriod(route);state.route=route;state.load++;state.filters.agendaTablet=false;clearInterval(state.clockTimer);$('appView')?.classList.remove('os-tablet-mode');closeNotifications();closeDialog();selectedNav();$('page-suite').classList.add('hidden');$('osConsultantFab')?.classList.add('hidden');drawer(false);document.title=routeLabel(route)+' · Orion';}
+  function legacyOpened(route){disposeAffiliate();stopHomeLive();if(state.mounted&&subscriptionWorkspace()&&!routePermitted(route)){void open(fallbackRoute(),{force:true});return;}if(route==='cadastros'){void open(subscriptionWorkspace()?'dashboard':'configuracoes',{force:true});return;}if(!state.mounted||!legacyPages.has(route))return;if(platformAdminOnlyPages.has(route)&&state.bridge.user?.role!=='admin'){void open('dashboard',{force:true});return;}clearSiteLookups();preservePerformancePeriod(route);state.route=route;state.load++;state.filters.agendaTablet=false;clearInterval(state.clockTimer);$('appView')?.classList.remove('os-tablet-mode');closeNotifications();closeDialog();selectedNav();$('page-suite').classList.add('hidden');$('osConsultantFab')?.classList.add('hidden');drawer(false);document.title=routeLabel(route)+' · Orion';if(route==='member')renderMemberAccount();}
   async function open(route,options={}){
     if(route!=='dashboard')stopHomeLive();
     route=routeAliases.get(route)||route;
@@ -941,6 +1022,10 @@
        }
       await refreshPermissions();
       if(!state.mounted||permissionEpoch!==state.epoch||permissionTenant!==state.tenantId||navigationRead!==state.navigationRead)return;
+    }
+    if(route==='configuracoes'&&personalAccount()&&(personalSettingsTab(state.filters.settingsTab)||!businessSettingsAvailable())){
+      state.filters.accountTab=state.filters.settingsTab==='account'?'profile':'appearance';
+      state.filters.settingsTab='general';route='member';
     }
     if(deliveryPreview()&&route==='dashboard')route=deliveryDashboardRoute;
     if(!routePermitted(route))route=fallbackRoute();
@@ -1274,16 +1359,17 @@
       const status=connection.dataset.deliveryConnectionStatus||'loading';
       const pending=connection.dataset.deliveryConnectionPending==='true';
       const attention=connection.dataset.deliveryConnectionAttention==='true';
-      const linked=status==='connected'&&!pending;
+      const repliesFailed=connection.dataset.deliveryRepliesFailed==='true';
+      const linked=(status==='connected'||connection.dataset.deliveryTransportLinked==='true')&&!pending;
       const deviceLabel=!item.device_id?'Não cadastrado':linked?'Conectado':pending?'Conectando':status==='loading'?'Consultando':status==='unavailable'?'A conferir':'Não conectado';
-      const ready=item.enabled&&linked&&count>0&&!attention;
-      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':attention?'Precisa de atenção':!linked?'Aguardando conexão':'Sem produtos';
+      const ready=item.enabled&&status==='connected'&&linked&&count>0&&!attention;
+      const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':repliesFailed?'Falha nas respostas':attention?'Precisa de atenção':!linked?'Aguardando conexão':count===0?'Sem produtos':'Recuperando atendimento';
       const fact=(symbol,name,value,detail)=>'<div class="od-assistant-fact"><span class="od-assistant-icon">'+icon(symbol)+'</span><div><small>'+esc(name)+'</small><strong>'+esc(value)+'</strong>'+(detail?'<span>'+esc(detail)+'</span>':'')+'</div></div>';
       const help=host.querySelector('.od-assistant-help')?.open;
       const html='<header class="od-assistant-header"><div><h2>Atendente virtual</h2><p>Pedidos de água pelo WhatsApp.</p></div>'+badge(ready?'completed':'pending',label)+'</header>'+
         '<div class="od-assistant-facts">'+fact('phone','WhatsApp',deviceLabel,'')+fact('box','Catálogo',count+' '+(count===1?'produto':'produtos'),'Elegíveis')+fact('wallet','Pix','Manual','Conferência pelo responsável')+'</div>'+
         (!count?'<p class="od-assistant-notice">Selecione produtos de água na Loja rápida. Não é necessário publicar a loja.</p>':'')+
-        (item.enabled&&attention?'<p class="od-assistant-notice">Confira a situação da conexão antes de retomar o atendimento.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
+        (item.enabled&&attention&&!repliesFailed?'<p class="od-assistant-notice">Confira o aviso da conexão acima.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
         '<div class="od-assistant-actions">'+(item.device_id?'<button type="button" class="os-button '+(item.enabled?'os-outline':'')+'" data-delivery-assistant-toggle aria-label="'+(item.enabled?'Pausar atendente':'Ativar atendente')+'" '+(busy||pending||!item.enabled&&!count?'disabled':'')+'>'+(item.enabled?pauseIcon:icon('check'))+(item.enabled?'Pausar':'Ativar')+'</button>':'')+
         routeButton('Catálogo',deliveryStoreRoute,'os-outline','deliveryStorefront')+routeButton('Pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div>'+
         '<details class="od-assistant-help"><summary>'+icon('info')+'<span>Como funciona</span></summary><p>Para pedidos de água por texto, o atendente consulta catálogo, estoque e frete, confirma os dados e registra o pedido. Para falar com uma pessoa, o cliente pode escrever “atendente”.</p></details>'+
@@ -1433,7 +1519,7 @@
       case 'dashboard':{
          if(!homePreviewEnabled())stopHomeLive();
          if(subscriptionWorkspace()){
-           if(!window.OrionSubscriptionDashboard)throw Error('Não foi possível abrir o Início. Atualize o painel.');
+           if(!window.OrionSubscriptionDashboard)throw Error('Não foi possível abrir o Dashboard. Atualize o painel.');
            await window.OrionSubscriptionDashboard.mount({host:$('osSubscriptionDashboard'),request,tenantId:state.tenantId,
              allowed:{devices:routePermitted('dispositivos'),chatbot:routePermitted('chatbot'),
                messages:routePermitted('mensagens-enviadas'),schedules:routePermitted('programadas'),
@@ -1709,7 +1795,7 @@
       quickActions=(writable()&&routePermitted('agenda')?quick('Novo agendamento','calendarPlus','data-os-action="new-appointment"'):'')+
         (writable()&&routePermitted('clientes')?quick('Novo cliente','userPlus','data-os-action="new-customer"'):'')+
         (routePermitted('site')?quick('Meu site','globe','data-os-route="site"'):'');
-    bodyHTML('<section class="os-home-preview" aria-label="Início do negócio"><header class="os-home-heading">'+
+    bodyHTML('<section class="os-home-preview" aria-label="Dashboard do negócio"><header class="os-home-heading">'+
       '<div class="os-home-greeting">'+
       (company||pilot?'<div class="os-home-identity">'+(company?'<p class="os-home-company">'+esc(company)+'</p>':'')+pilot+'</div>':'')+
       '<h1>'+greeting+(first?', '+esc(first):'')+'<span>.</span></h1><p class="os-home-date">'+esc(longDay(range.today))+'</p></div>'+
@@ -3476,7 +3562,7 @@
   }
   const settingsSections=[['finance','wallet','Financeiro','Recebimentos de atendimentos'],['general','settings','Negócio','Dados operacionais e fiscais'],['hours','clock','Horários','Jornada de trabalho da equipe'],['dental-chairs','tooth','Cadeiras','Consultórios e cadeiras da clínica'],['dental-intake','book','Anamnese','Modelos de perguntas para a clínica'],['dental-sales-stages','layers','Etapas de vendas','Organização do funil da clínica'],['site-requests','mail','Solicitações do site','Contatos e testes solicitados'],['appearance','sun','Aparência','Tema e visual do painel'],['ai','sparkles','Uso de IA','Gerações e limite diário'],['notifications','bell','Notificações','Avisos de agendamentos'],['whatsapp','phone','WhatsApp por empresa','Conexão e atendimento'],['calendar','calendar','Google Agenda','Sincronização dos horários'],['account','shield','Minha conta','Dados de acesso ao Orion']];
   async function loadSettings(c){
-    if(!settingsTabAllowed(state.filters.settingsTab))state.filters.settingsTab='account';
+    if(!settingsTabAllowed(state.filters.settingsTab))state.filters.settingsTab=personalAccount()?(settingsSections.find(([key])=>!personalSettingsTab(key)&&settingsTabAllowed(key))?.[0]||'general'):'account';
     // Old bookmarks and persisted settings must not reopen the retired
     // Administration section, regardless of account role.
     if(state.filters.settingsTab==='administration')
@@ -3517,10 +3603,20 @@
     if(tab==='ai'&&(permitted('marketing.ai')||permitted('consultant.ai'))){const [status,history]=await Promise.all([request(mgmt('/ai/status')),request(mgmt('/ai/history'))]);if(!current(c))return;Object.assign(state.data,{aiStatus:status,aiHistory:history});}
     if(current(c))renderSettings();
   }
+  function appearancePanel(){
+    const tab='appearance';let panel='';
+    if(tab==='appearance')panel='<section class="os-card"><div class="os-card-header"><div><h2>Aparência</h2><p>Escolha como o painel será exibido neste dispositivo.</p></div></div><div class="os-appearance-options">'+[['light','sun','Claro','Painel claro, com fundo suave.'],['dark','moon','Escuro','Painel escuro, com menos luminosidade.'],['auto','monitor','Sistema','Acompanha a aparência do dispositivo.']].map(([value,symbol,label,description])=>'<button type="button" class="os-appearance-option" data-os-theme="'+value+'" aria-pressed="'+((document.documentElement.dataset.themePreference||'auto')===value)+'"><span class="os-theme-preview os-preview-'+value+'"><i></i><span><b></b><em></em><em></em><em></em></span></span><span class="os-theme-caption">'+icon(symbol)+'<strong>'+label+'</strong></span><small>'+description+'</small></button>').join('')+'</div></section>';
+    if(tab==='appearance'&&appLayoutEligible())panel+='<section class="os-card os-section-gap"><div class="os-card-header"><div><h2>Layout de navegação</h2><p>Escolha como deseja usar o Orion neste navegador.</p></div></div><div class="os-app-layout-choices">'+
+      [['classic','menu','Clássico','Menu lateral, como você já utiliza.'],['app','home','Aplicativo','Cinco atalhos e demais funções em Perfil.']].map(([value,symbol,label,description])=>
+        '<button type="button" class="os-app-layout-option" data-os-layout="'+value+'" aria-pressed="'+(state.layoutMode===value)+'"><span class="os-app-layout-preview os-app-layout-preview-'+value+'"><i></i><b></b><b></b><b></b></span><span class="os-theme-caption">'+icon(symbol)+'<strong>'+label+'</strong></span><small>'+description+'</small></button>').join('')+'</div></section>';
+    if(tab==='appearance'&&appLayoutEligible())panel+=appShortcutEditor();
+    return panel;
+  }
   function renderSettings(){
+    if(personalAccount()&&!businessSettingsAvailable()){accountSection('profile');return;}
     const t=tenant(),isAdmin=['support','admin'].includes(state.bridge.user?.role),
-      sections=settingsSections.filter(([key])=>subscriptionWorkspace()||affiliateWorkspace()?['appearance','account'].includes(key):key==='account'||key==='appearance'||key==='finance'&&permitted('finance.basic')||key==='general'&&(permitted('business.setup')||permitted('settings.manage'))||key==='site-requests'&&isAdmin||key==='ai'&&(permitted('marketing.ai')||permitted('consultant.ai'))||key==='hours'&&permitted('agenda.manage')||key==='calendar'&&permitted('calendar.manage')||['dental-chairs','dental-intake','dental-sales-stages'].includes(key)&&dentalSettingsAllowed()||key==='notifications'&&permitted('notifications.basic')||key==='whatsapp'&&permitted('conversations.manual')),
-      tab=sections.some(item=>item[0]===state.filters.settingsTab)?state.filters.settingsTab:'general',
+      sections=settingsSections.filter(([key])=>subscriptionWorkspace()||affiliateWorkspace()?['appearance','account'].includes(key):key==='account'||key==='appearance'||key==='finance'&&permitted('finance.basic')||key==='general'&&(permitted('business.setup')||permitted('settings.manage'))||key==='site-requests'&&isAdmin||key==='ai'&&(permitted('marketing.ai')||permitted('consultant.ai'))||key==='hours'&&permitted('agenda.manage')||key==='calendar'&&permitted('calendar.manage')||['dental-chairs','dental-intake','dental-sales-stages'].includes(key)&&dentalSettingsAllowed()||key==='notifications'&&permitted('notifications.basic')||key==='whatsapp'&&permitted('conversations.manual')).filter(([key])=>!personalAccount()||!personalSettingsTab(key)),
+      tab=sections.some(item=>item[0]===state.filters.settingsTab)?state.filters.settingsTab:sections[0]?.[0]||'general',
       definition=sections.find(item=>item[0]===tab)||sections[0];let panel='';
     if(tab==='finance')panel=receiptSettingsForm(state.data.receiptSettings);
     if(tab==='site-requests')panel=renderSiteRequests();
@@ -3531,11 +3627,7 @@
     if(tab==='dental-sales-stages')panel=renderDentalSalesStages();
     if(tab==='calendar')panel='<section class="os-card"><div class="os-card-header"><div><h2>Google Agenda</h2><p>Sincronize os agendamentos com a agenda do seu negócio.</p></div></div><div id="osGoogleStatus">'+loading('Consultando integração…')+'</div></section>';
     if(tab==='whatsapp')panel='<section id="osManagedChannels"></section>';
-    if(tab==='appearance')panel='<section class="os-card"><div class="os-card-header"><div><h2>Aparência</h2><p>Escolha como o painel será exibido neste dispositivo.</p></div></div><div class="os-appearance-options">'+[['light','sun','Claro','Painel claro, com fundo suave.'],['dark','moon','Escuro','Painel escuro, com menos luminosidade.'],['auto','monitor','Sistema','Acompanha a aparência do dispositivo.']].map(([value,symbol,label,description])=>'<button type="button" class="os-appearance-option" data-os-theme="'+value+'" aria-pressed="'+((document.documentElement.dataset.themePreference||'auto')===value)+'"><span class="os-theme-preview os-preview-'+value+'"><i></i><span><b></b><em></em><em></em><em></em></span></span><span class="os-theme-caption">'+icon(symbol)+'<strong>'+label+'</strong></span><small>'+description+'</small></button>').join('')+'</div></section>';
-    if(tab==='appearance'&&appLayoutEligible())panel+='<section class="os-card os-section-gap"><div class="os-card-header"><div><h2>Layout de navegação</h2><p>Escolha como deseja usar o Orion neste navegador.</p></div></div><div class="os-app-layout-choices">'+
-      [['classic','menu','Clássico','Menu lateral, como você já utiliza.'],['app','home','Aplicativo','Cinco atalhos e demais funções em Perfil.']].map(([value,symbol,label,description])=>
-        '<button type="button" class="os-app-layout-option" data-os-layout="'+value+'" aria-pressed="'+(state.layoutMode===value)+'"><span class="os-app-layout-preview os-app-layout-preview-'+value+'"><i></i><b></b><b></b><b></b></span><span class="os-theme-caption">'+icon(symbol)+'<strong>'+label+'</strong></span><small>'+description+'</small></button>').join('')+'</div></section>';
-    if(tab==='appearance'&&appLayoutEligible())panel+=appShortcutEditor();
+    if(tab==='appearance')panel=appearancePanel();
     if(tab==='ai'){const status=state.data.aiStatus;panel='<section class="os-card"><div class="os-card-header"><div><h2>Uso de IA</h2><p>Consulte suas gerações e a disponibilidade de hoje.</p></div></div>'+aiAvailability(status)+'<div class="os-stats">'+[[status?.used_today,'Utilizadas'],[status?.remaining_today,'Disponíveis'],[status?.daily_limit,'Limite diário']].map(([value,label])=>'<div class="os-stat"><strong>'+(status?number(value):'—')+'</strong><small>'+label+'</small></div>').join('')+'</div><p class="os-help os-section-gap">O limite é compartilhado pelas ferramentas de IA desta empresa e é renovado à meia-noite UTC. Consultar esta tela não consome gerações.</p><div class="os-form-actions">'+routeButton('Criar campanha','marketing','os-outline','sparkles')+routeButton('Conversar com o consultor','consultor','','bot')+'</div></section>';}
     if(tab==='notifications')panel='<section class="os-card"><div class="os-card-header"><div><h2>Notificações</h2><p>Acompanhe as mudanças nos agendamentos.</p></div>'+icon('bell')+'</div><p class="os-help">Confirmações, reagendamentos, cancelamentos, conclusões e ausências aparecem no sino do painel. A marcação de leitura é individual para cada conta.</p><div class="os-form-actions">'+button('Ver notificações','notifications','','bell',t?'':'disabled')+'</div></section><section class="os-card os-section-gap"><h3>Notificações no aplicativo</h3>'+ (state.bridge.user?.role==='admin'&&!state.bridge.user?.maintenance?.active?'<div id="orionPwaPushHost"></div>':'<p class="os-help">Em teste na conta de administrador. O sino do painel continua disponível.</p>')+'</section>';
     if(tab==='account')panel='<section class="os-card"><div class="os-card-header"><div><h2>Minha conta</h2><p>Seu acesso ao Orion.</p></div></div><div class="os-summary-row"><span>Nome</span><strong>'+esc(state.bridge.user?.name||$('sidebarAccountName')?.textContent||'Administrador')+'</strong></div><div class="os-summary-row"><span>E-mail</span><strong>'+esc(state.bridge.user?.email||'—')+'</strong></div><div class="os-summary-row"><span>Acesso</span><strong>'+esc(['support','admin'].includes(state.bridge.user?.role)?'Administração':t?.role==='viewer'?'Leitor':t?.role==='editor'?'Editor':'Proprietário')+'</strong></div><div class="os-form-actions">'+(!['support','admin'].includes(state.bridge.user?.role)?routeButton('Ver minha conta','member','os-outline','edit'):'')+button('Sair da conta','logout','os-outline','logout')+'</div></section>';
@@ -3870,20 +3962,20 @@
       'Ao salvar, a Orion testa se a conta consegue consultar ofertas. Se a validação falhar, confira as credenciais no Portal de Afiliados da Shopee e tente novamente.',
       'Com a plataforma conectada, abra Ofertas para buscar produtos e preparar o link de afiliado.'
     ]],
-    ['af-oferta','ofertas','Como preparar uma oferta com card e link','Busque um produto ou cole o link da Shopee e revise a publicação.','afiliados-ofertas',[
-      'Em Ofertas, cole um link da Shopee ou use a busca por categoria, palavra-chave e ordenação.',
-      'Abra a prévia, escolha o template e confira a foto, o valor, o desconto e o link de afiliado. A frase da oferta pode ser revisada na própria tela.',
-      'Copie a legenda e baixe o card para publicar manualmente. Se houver um destino autorizado na prévia, use a fila para preparar a publicação.'
+    ['af-oferta','ofertas','Como preparar uma oferta com card e link','Cole o link do produto, revise a oferta e escolha onde enviar.','afiliados-ofertas',[
+      'Em Ofertas, cole o link de uma das lojas disponíveis ou busque um produto no Catálogo Shopee. Confira o nome, o preço e a imagem; complete os campos que a loja não informou.',
+      'Escolha o template e uma sugestão de frase ou escreva a sua. A Shopee conectada gera seu link de afiliado; para outras lojas, informe o link próprio do seu programa de afiliados.',
+      'Selecione um, vários ou todos os destinos habilitados e clique em Enviar. Acompanhe o resultado de cada publicação na própria tela ou em Fila e histórico. Você também pode copiar a legenda e baixar o card.'
     ]],
     ['af-whatsapp','canais','Como vincular um aparelho do WhatsApp','Use o mesmo fluxo de conexão da Orion, por QR Code ou código.','afiliados-whatsapp',[
       'Abra Conexões e destinos, escolha Gerenciar WhatsApp e crie o dispositivo da empresa. Abra a conexão e escolha QR Code ou código, conforme as opções mostradas.',
       'No celular, abra Aparelhos conectados no WhatsApp e conclua o vínculo. Volte à Orion e confira se a conexão aparece como Conectado.',
-      'O aparelho fica vinculado à empresa selecionada. Adicionar um canal em Destinos é uma etapa separada. A tela informa quando o destino ainda exige publicação assistida.'
+      'O aparelho fica vinculado à empresa selecionada. Em Destinos, escolha um grupo administrado por essa conta ou informe o link do canal e verifique a administração para habilitar os envios.'
     ]],
     ['af-destino','canais','Como cadastrar um canal ou grupo','Configure o destino e confira o estado da administração.','afiliados-conexoes',[
       'Em Conexões e destinos, informe o nome do destino, selecione a plataforma e preencha a identificação ou o link solicitado.',
       'Para Telegram, conecte um bot dedicado e torne a conta e o bot administradores do destino. Use o identificador exibido pelo canal ou grupo.',
-      'Confira o estado do destino após salvar. Em Publicação assistida, copie a legenda e baixe o card em Ofertas para postar no próprio canal ou grupo.'
+      'Para WhatsApp, consulte os grupos da conta conectada ou informe o link do canal e verifique a administração. Depois de salvar e verificar o destino, ele fica disponível para seleção em Ofertas.'
     ]],
     ['af-template','templates','Como editar a legenda e o card','Altere o texto, o formato e a identidade visual da oferta.','afiliados-templates',[
       'Abra Templates e edite um modelo existente ou crie um novo. Use as variáveis disponíveis para inserir título, preços, vendas e link da oferta.',
@@ -3900,8 +3992,8 @@
       'Confira o destino, o horário e o detalhe de cada ocorrência. Use a revisão quando a publicação estiver aguardando aprovação.',
       'Se um envio estiver sem confirmação, confira o canal antes de tentar publicar novamente.'
     ]],
-    ['af-layout','conta','Como personalizar o painel de Afiliados','Escolha o tema, o layout e os atalhos desta conta.','configuracoes',[
-      'Abra Aparência para escolher Claro, Escuro ou Sistema. Em Layout de navegação, selecione Clássico ou Aplicativo.',
+    ['af-layout','conta','Como personalizar o painel de Afiliados','Escolha o tema, o layout e os atalhos desta conta.','member',[
+      'Abra Minha conta > Aparência para escolher Claro, Escuro ou Sistema. Em Layout de navegação, selecione Clássico ou Aplicativo.',
       'No Aplicativo, personalize quatro atalhos e salve. Abra Perfil para encontrar as demais áreas, Minha conta e Sair com segurança.'
     ]]
   ];
@@ -5969,10 +6061,10 @@
       return;
     }
     if(name==='app-shortcuts-default'){
-      if(!appLayoutEligible()||state.route!=='configuracoes'||state.filters.settingsTab!=='appearance')return;
+      if(!appLayoutEligible()||!appearanceView())return;
       state.appShortcutDraft=appDefaultShortcuts().filter(tab=>appTabAllowed(tab));
       while(state.appShortcutDraft.length<4)state.appShortcutDraft.push('');
-      renderSettings();$('osAppShortcut0')?.focus({preventScroll:true});return;
+      refreshAppearanceView();$('osAppShortcut0')?.focus({preventScroll:true});return;
     }
     if(name==='app-shortcuts-save'){saveAppShortcuts();return;}
     if(name==='menu'){drawer(true);return;}if(name==='close-menu'){drawer(false);return;}if(name==='collapse'){if(matchMedia('(max-width:767px)').matches){drawer(false);return;}const app=$('appView');app.classList.toggle('os-rail-collapsed');element.innerHTML=icon(app.classList.contains('os-rail-collapsed')?'chevron':'left');element.setAttribute('aria-label',app.classList.contains('os-rail-collapsed')?'Expandir menu':'Recolher menu');return;}
@@ -6301,6 +6393,7 @@
     if(state.notificationsOpen&&!event.target.closest('.os-notifications')&&!event.target.closest('[data-os-action=notifications]'))closeNotifications();let el=event.target.closest('button,[role=button],a[data-os-route]');if(el&&!Object.keys(el.dataset).some(key=>key.startsWith('os')))el=null;
     if(!el){if(!$('osThemeMenu')?.classList.contains('hidden')&&!event.target.closest('.os-theme')){$('osThemeMenu').classList.add('hidden');$('osThemeToggle').setAttribute('aria-expanded','false');}return;}if(el.disabled)return;
     event.preventDefault();try{
+      if(el.dataset.osAccountTab){accountSection(el.dataset.osAccountTab);return;}
       if(el.dataset.osLayout){chooseAppLayout(el.dataset.osLayout);return;}
       if(el.dataset.osTheme){setTheme(el.dataset.osTheme);return;}
       if(el.dataset.osAppTab){
@@ -6322,7 +6415,7 @@
       if(el.dataset.osNotificationFilter){state.filters.notificationsUnread=el.dataset.osNotificationFilter==='true';await loadNotifications();return;}
       if(el.dataset.osNotification){const item=rows(state.data.notifications).find(item=>item.id===el.dataset.osNotification);if(!item)return;const c=context();if(!item.read_at&&state.data.notifications?.can_mark_read)await markNotificationsRead([item.id]);if(!stillAccount(c))return;closeNotifications();await showAppointmentDetail(item.appointment_id);return;}
       if(el.dataset.osAppHours){if(!appLayoutEnabled()||!settingsTabAllowed('hours')||!['hours','blocks'].includes(el.dataset.osAppHours))return;state.filters.appHoursView=el.dataset.osAppHours;await open('configuracoes',{keepScroll:true});return;}
-      if(el.dataset.osAppSettings){if(!(appLayoutEnabled()||subscriptionWorkspace()||affiliateWorkspace())||!settingsTabAllowed(el.dataset.osAppSettings))return;state.filters.settingsTab=el.dataset.osAppSettings;await open('configuracoes');return;}
+      if(el.dataset.osAppSettings){if(personalAccount()&&personalSettingsTab(el.dataset.osAppSettings)){accountSection(el.dataset.osAppSettings==='appearance'?'appearance':'profile');return;}if(!(appLayoutEnabled()||subscriptionWorkspace()||affiliateWorkspace())||!settingsTabAllowed(el.dataset.osAppSettings))return;state.filters.settingsTab=el.dataset.osAppSettings;await open('configuracoes');return;}
       if(el.dataset.osDentalSetting){
         const tab=el.dataset.osDentalSetting;
         if(tab==='dental-access'){
@@ -6353,7 +6446,7 @@
       if(el.dataset.osAgendaPeriod){const period=el.dataset.osAgendaPeriod;if(!['day','week','month'].includes(period)||period===agendaPeriod())return;state.filters.agendaPeriod=period;state.filters.agendaMode=period==='month'?'calendar':'list';state.filters.agendaOffset=0;state.filters.agendaFocusDay='';state.filters.agendaFocusOffset=0;state.filters.agendaRangeList=period!=='month';await open('agenda',{keepScroll:true});return;}
       if(el.dataset.osDay){state.filters.agendaDay=el.dataset.osDay;state.filters.agendaOffset=0;await open('agenda',{keepScroll:true});$('osAgendaDay-'+state.filters.agendaDay)?.focus();return;}
       if(el.dataset.osAgendaMode){const mode=el.dataset.osAgendaMode;if(!['list','calendar','professional'].includes(mode))return;state.filters.agendaMode=mode;state.filters.agendaOffset=0;state.filters.agendaFocusDay='';state.filters.agendaFocusOffset=0;if(agendaPeriod()!=='day')state.filters.agendaRangeList=mode!=='calendar';clearTimeout(state.agendaSearchTimer);await open('agenda',{keepScroll:true});return;}
-      if(el.dataset.osSettings){state.filters.settingsTab=el.dataset.osSettings;await open('configuracoes',{keepScroll:true});return;}
+      if(el.dataset.osSettings){if(personalAccount()&&personalSettingsTab(el.dataset.osSettings)){accountSection(el.dataset.osSettings==='appearance'?'appearance':'profile');return;}state.filters.settingsTab=el.dataset.osSettings;await open('configuracoes',{keepScroll:true});return;}
       if(el.dataset.osSiteRequestCopy){if(!canManageSiteRequests()||state.filters.settingsTab!=='site-requests')return;const item=rows(state.data.siteRequests).find(item=>item.id===el.dataset.requestId),key=el.dataset.osSiteRequestCopy;if(!item||!['email','phone'].includes(key)||typeof item[key]!=='string')return;const c=context();await navigator.clipboard.writeText(item[key]);if(current(c))toast(key==='email'?'E-mail copiado.':'WhatsApp copiado.');return;}
       if(el.dataset.osCustomerStatus){state.filters.customerStatus=el.dataset.osCustomerStatus;state.filters.customerOffset=0;await open('clientes',{keepScroll:true});return;}
       if(el.dataset.osCustomerRisk){state.filters.customerRisk=Number(el.dataset.osCustomerRisk);state.filters.customerOffset=0;await open('clientes',{keepScroll:true});return;}
@@ -6495,7 +6588,7 @@
     if(el.id==='osAgendaProfessional'||el.id==='osAgendaStatus'){state.filters[el.id==='osAgendaProfessional'?'agendaProfessional':'agendaStatus']=el.value;await applyAgendaFilters();return;}
     if(state.dialog?.action==='reschedule'&&el.name==='day'){await loadRescheduleAvailability();return;}
     if(el.dataset.osAppShortcut!==undefined){
-      if(appLayoutEligible()&&state.route==='configuracoes'&&state.filters.settingsTab==='appearance')changeAppShortcut(Number(el.dataset.osAppShortcut),el.value);
+      if(appLayoutEligible()&&appearanceView())changeAppShortcut(Number(el.dataset.osAppShortcut),el.value);
       return;
     }
     if(el.id==='osDentalChairFilter'&&dentalSettingsAllowed()){
@@ -6505,7 +6598,7 @@
       $('osDentalChairFilter')?.focus({preventScroll:true});
       return;
     }
-    if(el.id==='osSettingsSection'){state.filters.settingsTab=el.value;await open('configuracoes',{keepScroll:true});return;}
+    if(el.id==='osSettingsSection'){if(personalAccount()&&personalSettingsTab(el.value)){accountSection(el.value==='appearance'?'appearance':'profile');return;}state.filters.settingsTab=el.value;await open('configuracoes',{keepScroll:true});return;}
     if(['osSiteRequestStatus','osSiteRequestIntent'].includes(el.id)){await applySiteRequestFilters(el.closest('form'));return;}
     if(el.id==='osHoursProfessional'){
       const c=context(),id=el.value;state.filters.hoursProfessional=id;

@@ -2,6 +2,7 @@
  * This models an author-address transition; it does not establish which
  * address WhatsApp used on a physical customer's phone in an incident. */
 import test from 'node:test';
+import {makeInboundRecipientEvidence} from '../src/inbound-recipient.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import * as sdk from '@whiskeysockets/baileys';
@@ -81,9 +82,11 @@ test('a historical PN send fails against the new LID author branch while the est
   const priorAuthor=await bob.repository.decryptMessage({jid:alicePn,...auto});
   assert.deepEqual(Buffer.from(priorAuthor),message('synthetic numbered menu'));
   const phone=bobPn.split('@')[0];
-  const proof=await resolvePilotRecipient({phone,pilotPhone:phone,enabled:true,deviceCache:makePilotDeviceCache(),
-    socket:{user:{id:alicePn.replace('@',':4@'),lid:aliceLid.replace('@',':4@')},
-      onWhatsApp:async()=>[{jid:bobPn,lid:bobLid,exists:true}],getUSyncDevices:async()=>[]}});
+  const account=alicePn.replace('@',':4@'),inboundEvidence=makeInboundRecipientEvidence();
+  inboundEvidence.observe({key:{fromMe:false,remoteJid:bobLid,senderPn:bobPn},message:{conversation:'synthetic'},messageTimestamp:Date.now()/1000},account);
+  const proof=await resolvePilotRecipient({phone,pilotPhone:phone,enabled:true,deviceCache:makePilotDeviceCache(),inboundEvidence,
+    socket:{user:{id:account,lid:aliceLid},
+      onWhatsApp:async()=>[{jid:bobPn,exists:true}],getUSyncDevices:async()=>[]}});
   const canonical=await transmit(alice,bob,proof.jid,aliceLid,'synthetic numbered menu');
   assert.equal(canonical.type,'msg','The current LID branch works without refreshing or erasing any session');
 });

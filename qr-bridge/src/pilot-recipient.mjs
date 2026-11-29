@@ -1,84 +1,117 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {makeBoundedCache} from './bounded-cache.mjs';
 import {lookupRecipient} from './recipient-lookup.mjs';
-// Only a contemporary, exact PN lookup may authorize a LID for the pilot.
-// Keep the phone as application metadata; never derive it from an opaque LID.
-import {AsyncLocalStorage} from 'node:async_hooks';
-const proofs=new WeakMap();
-const caches=new WeakSet();
-const pn=/^[1-9]\d{7,14}$/;
-const primaryLid=/^\d{1,30}@lid$/;
-const ownLidWithDevice=/^\d{1,30}:\d{1,5}@lid$/;
-const identityError=()=>Error('Não foi possível confirmar a identidade do destinatário. Nenhuma mensagem foi enviada.');
 
-// Baileys does not cache empty USync results. Scope a checked snapshot to this
-// relay, including empty lists, without changing cache behavior for other work.
+const proofs=new WeakMap(),caches=new WeakSet(),errors=new WeakMap();
+const pn=/^[1-9]\d{7,14}$/,primaryLid=/^\d{1,30}@lid$/;
+const ownAddress=/^([1-9]\d{7,14}):(\d{1,5})@s\.whatsapp\.net$/;
+function fail(reason){
+  const error=Error('Não foi possível confirmar a identidade do destinatário. Nenhuma mensagem foi enviada.');
+  errors.set(error,reason);
+  return error;
+}
+export const recipientFailureReason=error=>errors.get(error);
+
+// A bare identifier is meaningful only in a field explicitly typed LID by
+// the provider. Never derive a phone number from it.
+function lookupLid(value){
+  if(typeof value!=='string')return null;
+  if(primaryLid.test(value))return value;
+  return /^\d{1,30}$/.test(value)?value+'@lid':null;
+}
+function registration(rows,phone){
+  if(!Array.isArray(rows)||rows.length!==1||rows[0]?.jid!==phone+'@s.whatsapp.net'||rows[0].exists!==true)
+    throw fail('registration_unconfirmed');
+  return rows[0];
+}
+
 export function makePilotDeviceCache(base=makeBoundedCache()){
   const scope=new AsyncLocalStorage();
   const cache={
-    get(key){const snapshot=scope.getStore();return snapshot?.has(key)?snapshot.get(key):base.get(key);},
+    get(key){const active=scope.getStore();active?.guard?.();const devices=active?.devices;return devices?.has(key)?devices.get(key):base.get(key);},
     set(key,value){return base.set(key,value);},
-    run(snapshot,work){return scope.run(snapshot,work);}
+    getVerifiedSelfLid(){const active=scope.getStore();active?.guard?.();return active?.selfUser;},
+    run(devices,work,selfUser,guard){return scope.run({devices,selfUser,guard},work);}
   };
   caches.add(cache);
   return cache;
 }
 
-export async function resolvePilotRecipient({phone,pilotPhone,enabled=false,socket,deviceCache,isCurrent=()=>true,
-  lookupResults,deviceLookupTimeoutMs=5000,schedule=setTimeout,cancel=clearTimeout}){
-  if(typeof phone!=='string'||!pn.test(phone))throw identityError();
-  const normal={jid:phone+'@s.whatsapp.net',phone,kind:'pn'};
-  if(!enabled||phone!==pilotPhone)return normal;
-  const ownAddress=typeof socket?.user?.id==='string'&&socket.user.id.match(/^([1-9]\d{7,14}):(\d{1,5})@s\.whatsapp\.net$/);
-  const ownPn=ownAddress?.[1],ownDevice=Number(ownAddress?.[2]);
-  const ownLid=socket?.user?.lid;
-  // Pinned Baileys 6.7.24 uses me.lid.split(':')[0] for its own LID fanout.
-  // A primary-only own LID would produce a malformed address in that version.
-  if(!ownPn||ownPn===phone||typeof ownLid!=='string'||!ownLidWithDevice.test(ownLid)||
-      typeof socket?.onWhatsApp!=='function'||typeof socket?.getUSyncDevices!=='function'||
-      !caches.has(deviceCache)||!isCurrent())throw identityError();
-  // The caller's fresh, bounded lookup belongs to this same authorized send.
-  // Standalone callers still make their own lookup; never use a shared cache.
-  let results=lookupResults;
-  if(results===undefined)try{results=await lookupRecipient(socket,phone,{isCurrent,schedule,cancel});}catch{throw identityError();}
-  if(!isCurrent()||!Array.isArray(results))throw identityError();
-  const matches=results.filter(row=>row?.jid===normal.jid);
-  if(matches.length!==1||matches[0].exists!==true||typeof matches[0].lid!=='string'||
-      !primaryLid.test(matches[0].lid))throw identityError();
-  const jid=matches[0].lid,ownLidPrimary=ownLid.replace(/:\d+(?=@)/,'');
-  if(jid===ownLidPrimary||jid.split('@')[0]===ownPn)throw identityError();
-  // Refresh and validate the exact cache the pinned relay will consume. Its
-  // extractor loses domains: an own-LID companion or recipient-PN companion
-  // cannot safely be reinterpreted by that relay. Stop before creating a message.
-  let devices;
-  try{
-    if(!Number.isSafeInteger(deviceLookupTimeoutMs)||deviceLookupTimeoutMs<1)throw identityError();
-    devices=await new Promise((resolve,reject)=>{
-      let settled=false;
-      const finish=(error,value)=>{if(settled)return;settled=true;cancel(timer);error?reject(error):resolve(value);};
-      const timer=schedule(()=>finish(identityError()),deviceLookupTimeoutMs);
-      Promise.resolve().then(()=>socket.getUSyncDevices([socket.user.id,jid],false,true))
-        .then(value=>finish(null,value),error=>finish(error));
-    });
-  }catch{throw identityError();}
-  if(!isCurrent()||!Array.isArray(devices)||devices.length>200)throw identityError();
-  const recipientUser=jid.split('@')[0];
-  for(const device of devices){
-    if(!device||![ownPn,recipientUser].includes(device.user)||
-        !Number.isSafeInteger(device.device)||device.device<=0||
-        (device.user===ownPn&&device.device===ownDevice))throw identityError();
+function checkedDevices(rows,{ownPn,selfUser,ownDevice,phone,recipientUser}){
+  if(!Array.isArray(rows)||rows.length>200)throw fail('device_list_invalid');
+  const snapshot=new Map([[ownPn,[]],[recipientUser,[]]]);
+  const seen=new Set();
+  for(const row of rows){
+    const user=row?.user,index=row?.device;
+    if(!Number.isSafeInteger(index)||index<=0||index>65535)throw fail('device_list_invalid');
+    // USync strips the domain. Both aliases must have been proved first and
+    // the two sets must be disjoint, before mapping to the SDK's cache keys.
+    const owner=user===ownPn||user===selfUser?ownPn:user===phone||user===recipientUser?recipientUser:null;
+    if(!owner)throw fail('device_owner_unconfirmed');
+    if(owner===ownPn&&index===ownDevice){
+      if(user===selfUser&&user!==ownPn)continue; // SDK filters own PN, not its LID alias.
+      throw fail('device_list_invalid');
+    }
+    const id=owner+':'+index;
+    if(!seen.has(id)){seen.add(id);snapshot.get(owner).push(Object.freeze({user:owner,device:index}));}
   }
-  const snapshot=new Map([ownPn,recipientUser].map(user=>[user,Object.freeze(devices
-    .filter(device=>device.user===user).map(device=>Object.freeze({user:device.user,device:device.device})))]));
-  const proof=Object.freeze({jid,phone,kind:'lid'});
-  proofs.set(proof,{deviceCache,snapshot});
-  return proof;
+  for(const list of snapshot.values())Object.freeze(list);
+  return snapshot;
 }
 
+export async function resolvePilotRecipient({phone,pilotPhone,enabled=false,socket,deviceCache,isCurrent=()=>true,
+  inboundEvidence,lookupResults,deviceLookupTimeoutMs=5000,schedule=setTimeout,cancel=clearTimeout}){
+  if(typeof phone!=='string'||!pn.test(phone))throw fail('recipient_invalid');
+  const normal={jid:phone+'@s.whatsapp.net',phone,kind:'pn'};
+  if(!enabled||phone!==pilotPhone)return normal;
+  const account=socket?.user?.id,initialLid=socket?.user?.lid,own=ownAddress.exec(account);
+  if(!own||own[1]===phone||typeof socket?.onWhatsApp!=='function'||typeof socket?.getUSyncDevices!=='function'||!caches.has(deviceCache))
+    throw fail('account_unconfirmed');
+  let ownLid=typeof initialLid==='string'?lookupLid(initialLid.replace(/:\d{1,5}(?=@lid$)/,'')):null;
+  if(initialLid!=null&&!ownLid)throw fail('account_lid_invalid');
+  const current=()=>isCurrent()&&socket.user?.id===account&&socket.user?.lid===initialLid;
+  const guard=()=>{if(!current())throw fail('scope_changed');};
+  const lookup=async number=>{
+    try{return await lookupRecipient(socket,number,{isCurrent:current,schedule,cancel});}
+    catch{guard();throw fail('registration_unavailable');}
+  };
+  guard();
+  const row=registration(lookupResults===undefined?await lookup(phone):lookupResults,phone);
+  guard();
+  const inbound=()=>inboundEvidence?.get(phone,account);
+  const observed=inbound(),listed=lookupLid(row.lid);
+  if((row.lid!=null&&!listed)||observed===false||(listed&&observed&&observed!==listed))throw fail('recipient_mapping_conflict');
+  const jid=listed||observed;
+  if(!jid||!primaryLid.test(jid))throw fail('recipient_mapping_missing');
+  const ownPn=own[1],ownDevice=Number(own[2]);
+  if(!ownLid){
+    ownLid=lookupLid(registration(await lookup(ownPn),ownPn).lid);guard();
+    if(!ownLid)throw fail('account_lid_missing');
+  }
+  const selfUser=ownLid.split('@')[0],recipientUser=jid.split('@')[0];
+  if([ownPn,selfUser].some(user=>user===phone||user===recipientUser))throw fail('identity_overlap');
+  if(!Number.isSafeInteger(deviceLookupTimeoutMs)||deviceLookupTimeoutMs<1)throw fail('device_list_invalid');
+  let timer,devices;
+  try{
+    devices=await Promise.race([
+      Promise.resolve().then(()=>socket.getUSyncDevices([account,jid],false,true)),
+      new Promise((_,reject)=>{timer=schedule(()=>reject(fail('device_lookup_timeout')),deviceLookupTimeoutMs);})
+    ]);
+  }catch(error){guard();throw errors.has(error)?error:fail('device_lookup_unavailable');}
+  finally{cancel(timer);}
+  const stillVerified=()=>{guard();const seen=inbound();if(seen===false||(seen&&seen!==jid)||(!listed&&seen!==jid))throw fail('recipient_mapping_changed');};
+  stillVerified();
+  const snapshot=checkedDevices(devices,{ownPn,selfUser,ownDevice,phone,recipientUser});
+  const proof=Object.freeze({jid,phone,kind:'lid'});
+  proofs.set(proof,{deviceCache,snapshot,selfUser,stillVerified});
+  return proof;
+}
 export function isVerifiedPilotLid(proof,jid){
   return !!proof&&proofs.has(proof)&&proof.jid===jid&&primaryLid.test(jid);
 }
-
 export function withVerifiedPilotDevices(proof,work){
   const verified=proofs.get(proof);
-  return verified?verified.deviceCache.run(verified.snapshot,work):work();
+  if(!verified)return work();
+  verified.stillVerified();
+  return verified.deviceCache.run(verified.snapshot,work,verified.selfUser,verified.stillVerified);
 }

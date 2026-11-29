@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {resolvePilotRecipient,isVerifiedPilotLid,makePilotDeviceCache} from '../src/pilot-recipient.mjs';
+import {resolvePilotRecipient,isVerifiedPilotLid,makePilotDeviceCache,withVerifiedPilotDevices,recipientFailureReason} from '../src/pilot-recipient.mjs';
+import {makeInboundRecipientEvidence} from '../src/inbound-recipient.mjs';
 import {sendStoredText} from '../src/reliable-send.mjs';
 import {makeMessageRetryStore} from '../src/message-retry-store.mjs';
 
@@ -66,8 +67,7 @@ test('invalid or ambiguous identity results stop before building, caching or rel
 
 test('own account, missing device identity, failed lookup or changed socket cannot authorize LID',async()=>{
   for(const user of [{id:phone+':4@s.whatsapp.net',lid:ownLid},
-    {id:ownPhone+':4@s.whatsapp.net',lid:'100000000000001@lid'},
-    {id:ownPhone+':4@s.whatsapp.net'}, {id:'malformed',lid:ownLid}]){
+    {id:ownPhone+':4@s.whatsapp.net',lid:'not-a-lid'}, {id:'malformed',lid:ownLid}]){
     const fixture=setup();fixture.socket.user=user;
     await assert.rejects(resolvePilotRecipient(fixture.options),/Nenhuma mensagem foi enviada/);
     assert.equal(fixture.lookups,0);
@@ -109,8 +109,8 @@ test('pinned relay receives only a checked fresh companion list with known names
   const fixture=setup();
   fixture.socket.getUSyncDevices=async()=>[{user:ownPhone,device:2},{user:lid.split('@')[0],device:3}];
   assert.equal((await resolvePilotRecipient(fixture.options)).jid,lid);
-  for(const devices of [null,{},[{user:'100000000000001',device:2}],
-    [{user:phone,device:2}],[{user:ownPhone,device:4}],
+  for(const devices of [null,{},[{user:'100000000000099',device:2}],
+    [{user:otherPhone,device:2}],[{user:ownPhone,device:4}],
     [{user:ownPhone,device:0}],[{user:ownPhone,device:'2'}]]){
     fixture.socket.getUSyncDevices=async()=>devices;
     await assert.rejects(resolvePilotRecipient(fixture.options),/Nenhuma mensagem foi enviada/);
@@ -216,4 +216,56 @@ test('a verified snapshot copies and freezes device records rather than retainin
       assert.equal(Object.isFrozen(recipient),true);assert.equal(Object.isFrozen(recipient[0]),true);
       assert.throws(()=>{own[0].device=5;},TypeError);
     }});
+});
+
+const me=ownPhone+':4@s.whatsapp.net',myLid=ownLid.replace(':4',''),user=lid.split('@')[0];
+const envelope=(time,overrides={})=>({key:{remoteJid:lid,senderPn:phone+'@s.whatsapp.net',fromMe:false,...overrides},
+  message:{conversation:'synthetic'},messageTimestamp:time/1000});
+
+test('recent incoming direct LID and an exact registered phone permit one encrypted route when USync omits its LID',async()=>{
+  let time=1000000;
+  const evidence=makeInboundRecipientEvidence({now:()=>time}),fixture=setup();
+  const options={...fixture.options,inboundEvidence:evidence,lookupResults:[{jid:phone+'@s.whatsapp.net',exists:true}]};
+  fixture.socket.user.lid=myLid;
+  evidence.observe(envelope(time),me);
+  fixture.socket.getUSyncDevices=async()=>[{user:phone,device:6},{user,device:6},{user:myLid.split('@')[0],device:5},{user:myLid.split('@')[0],device:4}];
+  const proof=await resolvePilotRecipient(options);
+  assert.equal(proof.jid,lid);
+  await withVerifiedPilotDevices(proof,async()=>{
+    assert.equal(options.deviceCache.getVerifiedSelfLid(),myLid.split('@')[0]);
+    assert.deepEqual(options.deviceCache.get(ownPhone),[{user:ownPhone,device:5}]);
+    assert.deepEqual(options.deviceCache.get(user),[{user,device:6}]);
+  });
+  assert.equal(options.deviceCache.getVerifiedSelfLid(),undefined);
+  time+=300001;
+  assert.throws(()=>withVerifiedPilotDevices(proof,()=>assert.fail()),e=>recipientFailureReason(e)==='recipient_mapping_changed');
+  await assert.rejects(resolvePilotRecipient(options),e=>recipientFailureReason(e)==='recipient_mapping_missing');
+});
+
+test('the typed provider LID may be a numeric string; a missing self LID is looked up separately',async()=>{
+  const fixture=setup();delete fixture.socket.user.lid;
+  const requested=[];fixture.socket.onWhatsApp=async number=>{requested.push(number);return [{jid:number+'@s.whatsapp.net',exists:true,lid:number===phone?user:myLid}];};
+  const proof=await resolvePilotRecipient(fixture.options);
+  assert.equal(proof.jid,lid);assert.deepEqual(requested,[phone,ownPhone]);
+  fixture.socket.user.id=otherPhone+':4@s.whatsapp.net';
+  assert.throws(()=>withVerifiedPilotDevices(proof,()=>assert.fail()),e=>recipientFailureReason(e)==='scope_changed');
+});
+
+test('history, groups, echoes, failed decryptions, quoted keys and other accounts cannot authorize a route',async()=>{
+  const time=1000000,evidence=makeInboundRecipientEvidence({now:()=>time}),fixture=setup();
+  for(const message of [envelope(time-91000),envelope(time+20000),envelope(time,{remoteJid:'123@g.us'}),
+    envelope(time,{fromMe:true}),envelope(time,{participant:phone+'@s.whatsapp.net'}),
+    {...envelope(time),messageStubType:2},{...envelope(time),message:null},
+    {...envelope(time,{senderPn:null}),message:{extendedTextMessage:{contextInfo:{quotedMessage:envelope(time)}}}}]){
+    evidence.observe(message,me);
+    assert.equal(evidence.get(phone,me),undefined);
+  }
+  evidence.observe(envelope(time),me);
+  assert.equal(evidence.get(phone,otherPhone),undefined);
+  const options={...fixture.options,inboundEvidence:evidence};
+  await assert.rejects(resolvePilotRecipient({...options,lookupResults:[{...match(),lid:'3@lid'}]}),e=>recipientFailureReason(e)==='recipient_mapping_conflict');
+  const proof=await resolvePilotRecipient(options);
+  evidence.observe(envelope(time,{senderPn:otherPhone+'@s.whatsapp.net'}),me);
+  assert.throws(()=>withVerifiedPilotDevices(proof,()=>assert.fail()),e=>recipientFailureReason(e)==='recipient_mapping_changed');
+  await assert.rejects(resolvePilotRecipient(options),e=>recipientFailureReason(e)==='recipient_mapping_conflict');
 });

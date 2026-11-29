@@ -201,8 +201,8 @@ for(const mode of ['missing_lid','normalized_pn','untrusted_devices','malformed_
   const f=await fixture(t);verifiedRecipient(f);
   if(mode==='missing_lid')f.behavior.onWhatsApp=async()=>[{exists:true,jid:phone+'@s.whatsapp.net'}];
   if(mode==='normalized_pn')f.behavior.onWhatsApp=async()=>[{exists:true,jid:other+'@s.whatsapp.net',lid:recipientLid}];
-  if(mode==='untrusted_devices')f.client.getUSyncDevices=async()=>[{user:phone,device:2}];
-  if(mode==='malformed_own_lid')f.client.user.lid='100000000000001@lid';
+  if(mode==='untrusted_devices')f.client.getUSyncDevices=async()=>[{user:'199999999999999',device:2}];
+  if(mode==='malformed_own_lid')f.client.user.lid='100000000000001@lid.invalid';
   if(mode==='revoked_after_usync')f.client.getUSyncDevices=async()=>{f.session.close();return [];};
   const item=f.effect({type:'text',text:'Não pode usar PN como fallback'});f.behavior.event=async row=>row.kind==='text'?[item]:[];
   f.receive('denied-'+mode);
