@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>Orion Entregas</string>
+<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+<key>UILaunchScreen</key><dict/>
+<key>UIBackgroundModes</key><array><string>location</string></array>
+<key>NSLocationWhenInUseUsageDescription</key><string>Durante a disponibilidade para entregas, compartilhe sua posição com a empresa e uma posição aproximada com o cliente da próxima entrega, inclusive em segundo plano. Você pode interromper a coleta a qualquer momento.</string>
+<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>A localização em segundo plano é usada apenas durante o expediente autorizado para acompanhar entregas.</string>
+</dict></plist>

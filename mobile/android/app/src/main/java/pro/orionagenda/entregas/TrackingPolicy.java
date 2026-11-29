@@ -1,9 +1,12 @@
 package pro.orionagenda.entregas;
 import java.net.URI;
 import java.util.Set;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Collections;
 import java.util.UUID;
 final class TrackingPolicy {
-    static final Set<String> ORIGINS=Set.of("https://orionagenda.pro","https://orion-assistente-production.up.railway.app");
+    static final Set<String> ORIGINS=Collections.unmodifiableSet(new HashSet<>(Arrays.asList("https://orionagenda.pro","https://orion-assistente-production.up.railway.app")));
     static final String PORTAL_PATTERN="/entregador/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/?";
     static String origin(String value) {
         try {
