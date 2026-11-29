@@ -18,3 +18,11 @@ O link de acompanhamento contém um código opaco. A consulta mostra número do 
 O arquivo `tests/integration/test_delivery_storefront_postgres.py` cobre liberação, produtos visíveis, verificação do resumo, reenvio concorrente, estoque, privacidade, recebimento, cobertura e taxa. Com `ORION_DELIVERY_BROWSER_TEST=1`, executa também o checkout e o acompanhamento no Chromium contra PostgreSQL e Redis isolados, nas larguras utilizadas pelo teste do painel. As imagens ficam no diretório `DELIVERY_EVIDENCE_DIR`.
 
 O checkout público coleta CEP quando preenchido pelo cliente. A seleção de bairro usa a cobertura cadastrada. As janelas de entrega agendada são aceitas pela API e validadas pela política logística. A escolha dessas janelas na vitrine ainda está pendente.
+
+## Catálogo do atendente WhatsApp
+
+Em Produtos, o controle **Disponível para a Loja rápida** habilita a variação no atendente da empresa. O catálogo usa o preço fixo vigente e exige que o produto e a variação estejam ativos, com entrega ou retirada compatível. O estoque reservado ou vencido impede a confirmação. A loja precisa ter as condições de atendimento salvas e pode permanecer em rascunho. A publicação da vitrine e a escolha de seus itens continuam sob controle do lojista.
+
+A etiqueta WhatsApp no produto informa a disponibilidade e a restrição do canal. O atendente aceita, por exemplo, água mineral, gelo e acessórios domésticos permitidos. Na solicitação de GLP junto de outro produto, pergunta se o cliente quer continuar com os itens disponíveis. O cliente ainda revisa o resumo e confirma a compra. Indícios de vazamento mantêm prioridade no atendimento. [Política de Mensagens do WhatsApp Business](https://business.whatsapp.com/policy?lang=pt_BR).
+
+Para verificar a integração, o teste de conexão e checkout em `tests/integration/test_subscription_devices_postgres.py` usa empresa, cliente e contatos sintéticos. Ele percorre o catálogo sem vitrine publicada, pedido misto, consentimento parcial, consulta de preço, revalidação depois da alteração de um produto e confirmação pelo broker com PostgreSQL. A qualificação de interface usa `tests/e2e/browser_delivery_inventory.py` e `tests/e2e/browser_delivery_simple_whatsapp.py`. A publicação envolve somente a API. O digest indicado em `BASE` no workflow do catálogo permite restaurar a versão anterior sem migration.

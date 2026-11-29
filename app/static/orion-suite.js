@@ -1366,13 +1366,13 @@
       const label=ready?'Ativo':!item.device_id?'Não configurado':!item.enabled?'Pausado':repliesFailed?'Falha nas respostas':attention?'Precisa de atenção':!linked?'Aguardando conexão':count===0?'Sem produtos':'Recuperando atendimento';
       const fact=(symbol,name,value,detail)=>'<div class="od-assistant-fact"><span class="od-assistant-icon">'+icon(symbol)+'</span><div><small>'+esc(name)+'</small><strong>'+esc(value)+'</strong>'+(detail?'<span>'+esc(detail)+'</span>':'')+'</div></div>';
       const help=host.querySelector('.od-assistant-help')?.open;
-      const html='<header class="od-assistant-header"><div><h2>Atendente virtual</h2><p>Pedidos de água pelo WhatsApp.</p></div>'+badge(ready?'completed':'pending',label)+'</header>'+
+      const html='<header class="od-assistant-header"><div><h2>Atendente virtual</h2><p>Pedidos pelo WhatsApp.</p></div>'+badge(ready?'completed':'pending',label)+'</header>'+
         '<div class="od-assistant-facts">'+fact('phone','WhatsApp',deviceLabel,'')+fact('box','Catálogo',count+' '+(count===1?'produto':'produtos'),'Elegíveis')+fact('wallet','Pix','Manual','Conferência pelo responsável')+'</div>'+
-        (!count?'<p class="od-assistant-notice">Selecione produtos de água na Loja rápida. Não é necessário publicar a loja.</p>':'')+
+        (!count?'<p class="od-assistant-notice">Em Produtos, marque as variações disponíveis para a Loja rápida. Confira as opções de entrega ou retirada da loja.</p>':'')+
         (item.enabled&&attention&&!repliesFailed?'<p class="od-assistant-notice">Confira o aviso da conexão acima.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
         '<div class="od-assistant-actions">'+(item.device_id?'<button type="button" class="os-button '+(item.enabled?'os-outline':'')+'" data-delivery-assistant-toggle aria-label="'+(item.enabled?'Pausar atendente':'Ativar atendente')+'" '+(busy||pending||!item.enabled&&!count?'disabled':'')+'>'+(item.enabled?pauseIcon:icon('check'))+(item.enabled?'Pausar':'Ativar')+'</button>':'')+
-        routeButton('Catálogo',deliveryStoreRoute,'os-outline','deliveryStorefront')+routeButton('Pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div>'+
-        '<details class="od-assistant-help"><summary>'+icon('info')+'<span>Como funciona</span></summary><p>Para pedidos de água por texto, o atendente consulta catálogo, estoque e frete, confirma os dados e registra o pedido. Para falar com uma pessoa, o cliente pode escrever “atendente”.</p></details>'+
+        routeButton('Produtos',deliveryCatalogRoute,'os-outline','box')+routeButton('Pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div>'+
+        '<details class="od-assistant-help"><summary>'+icon('info')+'<span>Como funciona</span></summary><p>O atendente consulta os produtos habilitados, o estoque e o frete. O cliente revisa e confirma o pedido. Para falar com uma pessoa, o cliente pode escrever “atendente”.</p></details>'+
         '<div class="od-assistant-feedback" data-delivery-assistant-feedback aria-live="polite">'+esc(message)+'</div>';
       if(html===lastHTML)return;
       const focused=host.contains(document.activeElement)?document.activeElement:null;

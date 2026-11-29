@@ -1,10 +1,10 @@
 """Delivery conversation on the existing authenticated device/effect broker.
 
-Only explicitly selected, eligible water items are admitted in this pilot.
 Reuse the reception's conservative product and confirmation interpreter and
 the exact same signed quote, stock reservation, and manual Pix as the store.
 No external send, language-model call or provider I/O runs in a transaction.
 """
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -18,6 +18,7 @@ from pydantic import StrictBool, StrictInt, Field, ValidationError
 from sqlalchemy import text
 
 from app import qr_channels as channels
+from app import delivery_whatsapp_catalog as channel_catalog
 from app.business_profile_schemas import ProfileModel
 from app.database import get_session_factory, tenant_transaction
 from app.management_schemas import normalize_phone, MAX_MONEY
@@ -92,24 +93,7 @@ async def previous_verified_name(db, tenant, phone):
     return names[0] if len(names)==1 else None
 
 
-def forbidden(body):
-    from app import delivery_storefront as store
-    value = re.sub(r"\baguas?(?:\s+miner(?:al|ais))?\s+(?:com|sem)\s+gas\b", "agua", norm(body))
-    return bool(store.RESTRICTED.search(value) or re.search(
-        r"\b(?:glp|buj[aã]o|botij\w*|gas(?:es)?|combustivel|querosene|gasolina|etanol|diesel|fogos|explosiv\w*|alcool|veneno|solvente|acido|sanitaria|oxigenada|cloro|desinfetante|detergente|limpeza|pesticida|inseticida)\b", value))
-
-
-def eligible_water(shop, row):
-    from app import delivery_storefront as store
-    # Explicit storefront approval plus positive, narrow classification.
-    # A label alone cannot make a fuel or another restricted item eligible.
-    names = " ".join(store.normalized_text(row.get(k)) for k in
-                     ("label", "description", "name", "variant_name", "product_description", "category", "brand"))
-    return (row["kind"] == "water" and bool(re.search(r"\bagua\b", names))
-            and store.available_item(shop, row) and not forbidden(names))
-
-
-async def shop_and_items(db, tenant, *, lock=False):
+async def shop_and_items(db, tenant, *, lock=False, ids=None):
     from app import delivery_storefront as store
     company = await store.business(db, tenant)
     if company["status"] != "active" or not delivery_preview_enabled(tenant, company["niche"]):
@@ -123,10 +107,7 @@ async def shop_and_items(db, tenant, *, lock=False):
     shop = {**store.STORE_OPTIONS, **record["settings"], **company,
             "slug":record["slug"], "revision":record["revision"], "enabled":record["enabled"],
             "title":record["settings"]["title"]}
-    rows = (await db.execute(text(store.ITEMS+" ORDER BY s.sort_order,s.variant_id"),
-                             {"tenant":tenant})).mappings().all()
-    items = [dict(row) for row in rows if eligible_water(shop, row)]
-    return shop, items
+    return shop, await channel_catalog.catalogue(db, tenant, shop, ids)
 
 
 async def catalogue_ready(tenant):
@@ -136,20 +117,68 @@ async def catalogue_ready(tenant):
             return len(items)
 
 
+def catalog_text(value):
+    value = re.sub(r"\baguas\b", "agua", clean(value))
+    value = re.sub(r"\bgarrafoes\b", "garrafao", value)
+    return re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg)\b",
+                  lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l") else "kg"),
+                  value)
+
+
 def selected_catalog(items):
-    # The existing interpreter understands product names, quantities and
-    # variant names. Keep ambiguous water sizes separate rather than guessing.
-    result = []
+    # Shared aliases have several candidate variants. The interpreter asks the
+    # customer to choose instead of adding every size with the same name.
+    owners = {}
+    variants = {}
     for row in items:
         identity = str(row["variant_id"])
-        aliases = []
-        if len(items) == 1:
-            aliases = ["agua", "garrafao", row["name"]]
-        elif sum(other["name"] == row["name"] for other in items) == 1:
-            aliases = [row["name"]]
-        result.append({"id":identity, "name":row["label"], "synonyms":aliases,
-                       "variants":[{"id":identity, "name":row["label"], "attributes":{}}]})
-    return result
+        variants[identity] = {"id": identity, "name": catalog_text(row["label"]), "attributes": {}}
+        names = {catalog_text(row["name"]), catalog_text(row["label"])}
+        aliases = names | {catalog_text(alias) for alias in row.get("synonyms") or []}
+        if any(re.match(r"^(?:agua|garrafao de agua)\b", name) for name in names):
+            aliases.update(["agua", "garrafao"])
+            modifiers = {m[0] for name in names for m in re.finditer(r"\b(?:com|sem) gas\b", name)}
+            sizes = {m[0] for name in names for m in re.finditer(r"\b\d+(?:[.,]\d+)?(?:ml|l)\b", name)}
+            for modifier in modifiers:
+                aliases.add("agua " + modifier)
+            for size in sizes:
+                aliases.update(["agua " + size, "agua de " + size, "garrafao de " + size, "garrafao " + size])
+                aliases.update("agua " + modifier + " " + size for modifier in modifiers)
+        for term in ("gelo", "mangueira", "regulador", "registro", "refrigerante", "suco"):
+            if any(re.match(r"^" + term + r"\b", name) for name in names):
+                aliases.add(term)
+        for alias in aliases:
+            owners.setdefault(alias, []).append(identity)
+    products = {identity: {"id": identity, "name": "", "synonyms": [], "variants": [variant]}
+                for identity, variant in variants.items()}
+    ambiguous = []
+    for alias, identities in owners.items():
+        if len(identities) == 1:
+            products[identities[0]]["synonyms"].append(alias)
+        else:
+            ambiguous.append({"id": "choice:" + alias, "name": alias, "synonyms": [],
+                              "variants": [variants[key] for key in identities]})
+    return [*products.values(), *ambiguous]
+
+
+def interpret_items(body, items, previous=None):
+    value = catalog_text(body)
+    catalog = [product for product in selected_catalog(items) if any(
+        alias and alias in value for alias in (product["name"], *product["synonyms"],
+                                               *(v["name"] for v in product["variants"])))]
+    plan = interpret(value, catalog, previous=previous)
+    # An unmatched size or carbonation is not permission to substitute another SKU.
+    selected = {line["variant_id"] for line in plan.items}
+    for match in re.finditer(r"\b(?:agua|garrafao)(?: mineral)?(?: de)?"
+                             r"(?: ((?:com|sem) gas))?(?: (\d+(?:[.,]\d+)?(?:ml|l)))?\b", value):
+        wanted = [qualifier for qualifier in match.groups() if qualifier]
+        if not wanted:
+            continue
+        labels = [catalog_text(row["name"] + " " + row["label"]) for row in items
+                  if str(row["variant_id"]) in selected]
+        if not any(all(re.search(r"\b" + re.escape(term) + r"\b", label) for term in wanted) for label in labels):
+            return replace(plan, ambiguous_products=[*plan.ambiguous_products, match[0]])
+    return plan
 
 
 def in_stock(row, now, quantity=1):
@@ -157,13 +186,13 @@ def in_stock(row, now, quantity=1):
             and row["quantity_on_hand"]-row["reserved_quantity"] >= quantity)
 
 
-def list_products(items, now):
+def list_products(items, now, offset=0):
     if not items:
         return "Ainda não há produtos liberados para este atendimento. " + HELP
     lines = [f"• {row['label']} — *{money(row['unit_price_cents'])}*" +
-             ("" if in_stock(row, now) else " _(indisponível no momento)_") for row in items[:10]]
-    suffix = "\nHá mais opções; pode me dizer o nome do produto." if len(items)>10 else ""
-    return "💧 *Nosso catálogo*\n\n" + "\n".join(lines) + suffix + "\n\nQual você gostaria de pedir?"
+             ("" if in_stock(row, now) else " _(indisponível no momento)_") for row in items[offset:offset + 10]]
+    suffix = "\nPara ver a próxima página, escreva *mais produtos*." if offset + 10 < len(items) else ""
+    return "*Nosso catálogo*\n\n" + "\n".join(lines) + suffix + "\n\nQual você gostaria de pedir?"
 
 
 def parse_address(body):
@@ -239,7 +268,7 @@ def confirmation_presentation(reply, state):
     """
     state.pop("delivery_presentation_id", None)
     summary = state.get("summary")
-    if (not isinstance(reply, str) or state.get("stage") != "confirm" or
+    if (not isinstance(reply, str) or state.get("partial_items") or state.get("stage") != "confirm" or
             not isinstance(summary, str) or not reply.endswith(summary) or
             not reply.endswith(CONFIRMATION_FALLBACK)):
         return None
@@ -263,18 +292,26 @@ def confirmation_selection(state, selection_id, quoted_message_id, accepted_prov
     becomes a new order.
     """
     identity = state.get("delivery_presentation_id")
-    if (state.get("stage") != "confirm" or not isinstance(identity, str) or
+    if (state.get("partial_items") or state.get("stage") != "confirm" or not isinstance(identity, str) or
             not re.fullmatch(r"[a-f0-9]{32}", identity) or not accepted_provider_id or
             quoted_message_id != accepted_provider_id):
         return None
     return {f"oa1_{identity}_0": "confirmo", f"oa1_{identity}_1": "nao"}.get(selection_id)
 
 
+def receiving_modes(shop, items, state):
+    identities = {line["variant_id"] for line in state.get("items", [])}
+    selected = [row for row in items if str(row["variant_id"]) in identities]
+    return [mode for mode in ("pickup", "delivery") if shop.get("allow_" + mode)
+            and all(row.get("allow_" + mode, True) for row in selected)]
+
+
 def state_question(stage, state, shop, items):
     if stage == "name":
         return "Combinado! 😊 Qual é o seu nome?"
     if stage == "mode":
-        choices = [label for key,label in (("pickup","retirada"),("delivery","entrega")) if shop.get("allow_"+key)]
+        labels = {"pickup":"retirada", "delivery":"entrega"}
+        choices = [labels[mode] for mode in receiving_modes(shop, items, state)]
         if choices == ["retirada"]:
             return "Por aqui, estamos atendendo com *retirada no local*. Você consegue retirar?"
         if choices == ["entrega"]:
@@ -351,13 +388,13 @@ def information_reply(body, shop, items, state, now):
         opened = is_open(shop, now)
         answers.append("Estamos *atendendo agora*. 😊" if opened else "Estamos fora do horário de atendimento no momento.")
     if (answers or state.get("items")) and re.search(r"\b(?:preco|valor|quanto custa|quanto fica|custa)\b", value) and not (delivery and fee):
-        plan = interpret(body, selected_catalog(items), previous=state.get("items", []))
+        plan = interpret_items(body, items, previous=state.get("items", []))
         selected = plan.items if not plan.invalid_quantity and not plan.ambiguous_products else []
         indexed = {str(row["variant_id"]): row for row in items}
         if not selected and not plan.ambiguous_products and not plan.invalid_quantity:
             selected = state.get("items", [])
         if selected and all(line["variant_id"] in indexed for line in selected):
-            answers.append("\n".join(f"💧 {indexed[line['variant_id']]['label']} — *{money(indexed[line['variant_id']]['unit_price_cents'])}* por unidade"
+            answers.append("\n".join(f"• {indexed[line['variant_id']]['label']} — *{money(indexed[line['variant_id']]['unit_price_cents'])}* por unidade"
                                      for line in selected))
     if not answers:
         return None
@@ -378,7 +415,7 @@ def revised_items(body, items, state, now):
     value = clean(body)
     if not re.search(r"\b(?:na verdade|melhor|troca|troque|muda|tira|retire|remove|remova|adiciona|adicione|inclui|inclua|coloca|coloque|so quero|apenas)\b", value):
         return None
-    plan = interpret(body, selected_catalog(items), previous=state["items"])
+    plan = interpret_items(body, items, previous=state["items"])
     if plan.invalid_quantity or plan.ambiguous_products:
         return "ambiguous"
     previous = {str(line["variant_id"]): dict(line) for line in state["items"]}
@@ -413,6 +450,11 @@ async def next_step(db, tenant, shop, items, state, phone):
     chosen = {str(row["variant_id"]):row for row in items}
     if not state.get("items") or any(line["variant_id"] not in chosen for line in state["items"]):
         return list_products(items, datetime.now(timezone.utc)), {}
+    modes = receiving_modes(shop, items, state)
+    if not modes:
+        return "Esses produtos não têm uma opção de entrega ou retirada em comum. Quais itens você quer manter?", {**state, "stage":"offer"}
+    if state.get("mode") not in modes:
+        state.pop("mode", None)
     if not state.get("customer_name"):
         customer = await customer_for_phone(db,tenant,phone)
         if customer is not None and (not customer["active"] or customer["deleted_at"] is not None):
@@ -466,10 +508,76 @@ async def next_step(db, tenant, shop, items, state, phone):
     return summary,state
 
 
+def channel_limit(body):
+    if re.search(r"\b(?:gas|glp|botij\w*|bujao|p[ -]?(?:13|20|45))\b", clean(body)):
+        return "A venda de botijões de gás não está disponível pelo WhatsApp."
+    return "Esse tipo de produto não está disponível para venda pelo WhatsApp."
+
+
+def partial_question(lines, indexed):
+    names = ", ".join(f"{line['quantity']} × {indexed[line['variant_id']]['label']}" for line in lines)
+    return f"Quer continuar só com *{names}*? Responda *sim* ou *não*."
+
+
+def partial_offer(message, plan, items, state, now):
+    pending = {k: v for k, v in state.items() if k != "partial_items"}
+    if not plan.items or plan.invalid_quantity or plan.ambiguous_products:
+        return message + "\n\n" + list_products(items, now), pending
+    indexed = {str(row["variant_id"]): row for row in items}
+    desired = {line["variant_id"]: dict(line) for line in pending.get("items", [])}
+    for line in plan.items:
+        desired[line["variant_id"]] = dict(line)
+    lines = list(desired.values())
+    if not available_lines(lines, indexed, now):
+        return message + " A quantidade solicitada dos demais itens também não está disponível.\n\n" + list_products(items, now), pending
+    return message + "\n\n" + partial_question(lines, indexed), {**pending, "partial_items": lines}
+
+
+def restricted_request(body, items, state, now):
+    # Interpret only unrestricted clauses. Phrases like "água sanitária" must
+    # never create an order for drinking water through a partial name match.
+    message = channel_limit(body)
+    clauses = re.split(r"\s+(?:e|mais)\s+|\s*[,+;]\s*", body, flags=re.IGNORECASE)
+    allowed = [clause for clause in clauses if not channel_catalog.restricted(clause)]
+    pending = {k: v for k, v in state.items() if k != "partial_items"}
+    if not allowed:
+        return message + (" O seu pedido anterior continua em aberto." if pending.get("items") else ""), pending
+    plan = interpret_items(" e ".join(allowed), items)
+    return partial_offer(message, plan, items, pending, now)
+
+
+def available_lines(lines, indexed, now):
+    return sum(line["quantity"] for line in lines) <= 100 and all(
+        line["variant_id"] in indexed and in_stock(indexed[line["variant_id"]], now, line["quantity"])
+        for line in lines)
+
+
+async def resolve_partial(db, tenant, phone, body, state, shop, items, now):
+    indexed = {str(row["variant_id"]): row for row in items}
+    lines = state["partial_items"]
+    original = {k: v for k, v in state.items() if k != "partial_items"}
+    if clean(body) in {"nao", "nao quero", "negativo", "deixa", "cancelar", "desistir"}:
+        if original.get("items"):
+            reply, restored = await next_step(db, tenant, shop, items, original, phone)
+            return "Mantive o pedido anterior.\n\n" + reply, restored
+        return "Tudo bem. Nenhum pedido foi registrado.", original
+    if not available_lines(lines, indexed, now):
+        return "A disponibilidade mudou. Confira os produtos antes de continuar.\n\n" + list_products(items, now), original
+    if not affirmative(body):
+        return partial_question(lines, indexed), state
+    from app.delivery_storefront import is_open
+    if not is_open(shop, now):
+        return shop.get("closed_message") or "Estamos fora do horário de atendimento.", state
+    draft = {k: v for k, v in original.items() if k not in
+             {"proposal", "summary", "stage", "change_for_cents", "accept_exchange", "delivery_presentation_id"}}
+    draft["items"] = lines
+    return await next_step(db, tenant, shop, items, draft, phone)
+
+
 async def answer(db, tenant, phone, body, state, summary_delivered):
     from app import delivery_storefront as store
     value = clean(body)
-    # Never process an emergency or a restricted sale as a water purchase.
+    # Emergency assistance takes precedence over every order stage.
     if emergency(body):
         return ("⚠️ *Sua segurança vem primeiro.*\n\n"
                 "Afaste-se da área de risco e mantenha outras pessoas afastadas. "
@@ -483,12 +591,7 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
         state = {}
     if value in {"atendente","humano","falar com atendente","falar com humano","parar","pare","sair","stop","cancelar atendimento"}:
         return "Pausei o atendimento automático. Aguarde uma pessoa da empresa responder. Para voltar, escreva retomar atendimento.",{"paused":True}
-    if forbidden(body):
-        return ("Por aqui, consigo ajudar com pedidos de água. Para consultar gás ou outros produtos, "
-                "precisamos da nossa equipe. Não registrei nenhum item novo. " + HELP),{}
     shop, items = await shop_and_items(db,tenant,lock=state.get("stage")=="confirm")
-    if not shop or not items:
-        return "Ainda não tenho o catálogo disponível por aqui. 😊\n\n"+HELP,{}
     if value in {"meu pedido","status do pedido","cadê meu pedido","cade meu pedido","acompanhar pedido"}:
         row = (await db.execute(text("""SELECT o.id,o.status FROM commercial_orders o
             JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id)
@@ -504,8 +607,24 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
         return "Entendi! Vou pausar as respostas automáticas para nossa equipe conferir seu pedido.\n\n⚠️ _O cancelamento ainda não foi efetuado._",{"paused":True}
     now = datetime.now(timezone.utc)
     stage = state.get("stage")
-    if stage and value in {"cancelar", "desistir", "nao quero mais", "deixa pra la", "cancela tudo", "nao vou querer"}:
+    if (stage or state.get("partial_items")) and value in {"cancelar", "desistir", "nao quero mais", "deixa pra la", "cancela tudo", "nao vou querer"}:
         return "Tudo bem! 😊 Cancelei o resumo. Nenhum novo pedido foi registrado.",{}
+    if not shop or not items:
+        if channel_catalog.restricted(body):
+            return channel_limit(body), state
+        return "Ainda não tenho o catálogo disponível por aqui. " + HELP, state
+    if channel_catalog.restricted(body) and not (stage == "address" and parse_address(body)):
+        return restricted_request(body, items, state, now)
+    if value in {"menu", "catalogo", "ver catalogo", "ver produtos", "quais produtos", "quais produtos voces tem",
+                 "quais produtos voces vendem", "o que voces vendem", "lista de produtos", "quais as opcoes"}:
+        return list_products(items, now), {**state, "catalog_offset": 0}
+    if value in {"mais produtos", "proxima pagina", "ver mais produtos"}:
+        offset = int(state.get("catalog_offset", -10)) + 10
+        if offset >= len(items):
+            return "Você chegou ao fim do catálogo. Escreva *catálogo* para voltar ao início.", state
+        return list_products(items, now, offset), {**state, "catalog_offset": offset}
+    if state.get("partial_items"):
+        return await resolve_partial(db, tenant, phone, body, state, shop, items, now)
     info = information_reply(body, shop, items, state, now)
     if not store.is_open(shop, now):
         closed = shop.get("closed_message") or "No momento estamos fora do horário de atendimento."
@@ -524,10 +643,10 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
         state["items"] = edits
         reply, state = await next_step(db,tenant,shop,items,state,phone)
         return "Combinado, ajustei o seu pedido!\n\n" + reply,state
-    if not stage and (value in {"menu","catalogo","retomar atendimento","voltar atendimento","voltar ao bot"} or
+    if not stage and (value in {"retomar atendimento","voltar atendimento","voltar ao bot"} or
                       re.fullmatch(r"(?:oi+|ola|opa|e ai|bom dia|boa tarde|boa noite)(?:[,! ]+(?:tudo bem|td bem|tudo bom|beleza))?", value)):
         return (f"Oi! Tudo bem? 😊\n\nSou a atendente virtual da *{shop['title']}*. "
-                "Posso te ajudar com valores, disponibilidade e pedidos de água.\n\n"
+                "Posso consultar os produtos, os preços e preparar seu pedido.\n\n"
                 "Me conta o que você precisa!"),{}
     if stage=="confirm":
         corrected_name = re.fullmatch(r"(?:meu nome (?:é|e)|me chamo|pode me chamar de)\s+([^?\n\r]{2,120})", body.strip(), re.IGNORECASE)
@@ -574,10 +693,10 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
         state["customer_name"]=name
     elif stage=="mode":
         mode = "delivery" if re.search(r"\b(?:entrega|entregar|em casa|a domicilio)\b",value) else "pickup" if re.search(r"\b(?:retirada|retirar|buscar|balcao|pegar ai)\b",value) else None
+        modes = receiving_modes(shop, items, state)
         if mode is None and affirmative(body):
-            modes = [key for key in ("pickup", "delivery") if shop.get("allow_"+key)]
             mode = modes[0] if len(modes)==1 else None
-        if not mode or not shop.get("allow_"+mode):
+        if mode not in modes:
             return state_question("mode",state,shop,items),state
         state["mode"]=mode
     elif stage=="address":
@@ -605,18 +724,21 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
     elif stage=="offer" and affirmative(body):
         pass
     else:
-        plan=interpret(body,selected_catalog(items))
+        plan=interpret_items(body, items)
         if plan.ambiguous_products or plan.invalid_quantity or not plan.items:
             return list_products(items,datetime.now(timezone.utc))+" "+HELP,{}
         if plan.intent in {"decline","cancel"}:
             return "Certo. Nenhum pedido foi registrado.",{}
+        clauses = re.split(r"\s+(?:e|mais)\s+(?=(?:\d+|um|uma|duas|dois|três|tres)\b)", body, flags=re.IGNORECASE)
+        if len(clauses) > 1 and any(not interpret_items(clause, items).items for clause in clauses):
+            return partial_offer("Não encontrei todos os produtos que você pediu.", plan, items, state, now)
         indexed={str(row["variant_id"]):row for row in items}
         if sum(line["quantity"] for line in plan.items)>100 or any(not in_stock(indexed[line["variant_id"]],datetime.now(timezone.utc),line["quantity"]) for line in plan.items):
             return "A quantidade solicitada não está disponível. Confira o catálogo ou fale com um atendente.",{}
         state={"items":plan.items}
         if plan.intent in {"price","stock","catalog"}:
             state["stage"]="offer"
-            return ("\n".join(f"💧 {indexed[line['variant_id']]['label']} — *{money(indexed[line['variant_id']]['unit_price_cents'])}* por unidade" for line in plan.items)
+            return ("\n".join(f"• {indexed[line['variant_id']]['label']} — *{money(indexed[line['variant_id']]['unit_price_cents'])}* por unidade" for line in plan.items)
                     +"\n\nQuer que eu prepare seu pedido? 😊"),state
         if re.search(r"\b(?:entrega|entregar|em casa)\b",value) and shop.get("allow_delivery"):
             state["mode"]="delivery"
@@ -687,12 +809,12 @@ async def record_event(db, device, payload):
         reply = None
     else:
         reply = CONFIRMATION_STALE
-        if state.get("stage") == "confirm" and state.get("summary"):
+        if state.get("stage") == "confirm" and state.get("summary") and not state.get("partial_items"):
             reply += "\n\n" + state["summary"]
     presentation = confirmation_presentation(reply, state)
     data={"delivery":True,"phone":payload.phone,"message_id":payload.message_id,
           "settings_revision":device["revision"],"delivery_paused":state.get("paused") is True,
-          "delivery_summary": bool(reply and state.get("stage")=="confirm"
+          "delivery_summary": bool(reply and not state.get("partial_items") and state.get("stage")=="confirm"
                                    and state.get("summary") and state["summary"] in reply)}
     if state and not state.get("paused"):
         data["delivery_state"]=channels._cipher().encrypt(json.dumps(jsonable_encoder(state),ensure_ascii=False).encode()).decode()

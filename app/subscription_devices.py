@@ -440,7 +440,7 @@ async def set_delivery_assistant(tenant_id: UUID, payload: delivery_whatsapp.Set
             raise fail("DEVICE_CONFLICT")
         if payload.enabled:
             if not result["eligible_products"]:
-                raise HTTPException(409,"Salve um produto de água elegível no catálogo da Loja rápida. Não é necessário publicar a loja.")
+                raise HTTPException(409,"Configure o recebimento na Loja rápida e marque uma variação elegível como disponível em Produtos.")
             if row["status"] in {"disabled","removing","removed"}:
                 raise fail("DEVICE_CAPABILITY_UNAVAILABLE")
         pending=await db.scalar(text("""SELECT id FROM subscription_device_operations

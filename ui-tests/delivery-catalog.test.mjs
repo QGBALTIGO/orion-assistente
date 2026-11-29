@@ -226,6 +226,8 @@ test('Delivery owner opens the connection-only WhatsApp device module, not subsc
   assert.equal(panel.querySelector('[data-delivery-assistant-toggle]').getAttribute('aria-label'),'Pausar atendente');
   assert.equal(panel.querySelector('.od-assistant-header .os-badge').textContent,'Aguardando conexão');
   assert.match(panel.textContent,/1 produto/);
+  assert.match(panel.textContent,/Pedidos pelo WhatsApp/);
+  assert.ok(panel.querySelector('[data-os-route=produtos-delivery]'));
   assert.equal(panel.querySelectorAll('.od-assistant-actions>.os-button').length,3);
   assert.equal(panel.querySelector('.od-assistant-help').open,false);
   connection.dataset.deliveryConnectionStatus='connected';

@@ -586,13 +586,15 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
         logistics = await quote_delivery(db, tenant, payload.address, payload.scheduled_at,
                                          require_coverage=True, lock=lock, now=now)
     lines = await order_lines(db, tenant, payload.items, payload.mode, storefront=True, lock=lock)
-    approved = (await db.execute(text(ITEMS + " AND s.variant_id=ANY(:ids)"),
-                                 {"tenant": tenant, "ids": [item.variant_id for item in payload.items]})).mappings().all()
+    ids = [item.variant_id for item in payload.items]
     if source == "whatsapp":
-        from app.delivery_whatsapp import eligible_water
-        visible = {row["variant_id"]: row for row in approved if eligible_water(shop, row)}
+        from app.delivery_whatsapp_catalog import catalogue
+        approved = await catalogue(db, tenant, shop, ids)
     else:
-        visible = {row["variant_id"]: row for row in approved if available_item(shop, row)}
+        rows = (await db.execute(text(ITEMS + " AND s.variant_id=ANY(:ids)"),
+                                 {"tenant": tenant, "ids": ids})).mappings()
+        approved = [row for row in rows if available_item(shop, row)]
+    visible = {row["variant_id"]: row for row in approved}
     if len(visible) != len(lines):
         commerce.conflict("Um produto está indisponível na loja. Confira seu carrinho.")
     if any(line["exchange_container_id"] is not None for line in lines) and not payload.accept_exchange:
