@@ -140,3 +140,72 @@ article{display:grid;gap:10px;padding:16px;border-radius:16px}article h3{font-si
 .fleet-heading img{width:76px;height:64px;object-fit:contain;flex:none}.fleet-heading>div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
 #driver-vehicle progress{width:100%;height:10px;accent-color:var(--brand)}
 #driver-vehicle .cash-amount{min-width:0}#driver-vehicle .cash-amount strong{overflow-wrap:anywhere;font-size:clamp(17px,4.5vw,22px)}
+
+
+/* Home composes the shared Delivery Dashboard CSS, using portal theme aliases.
+   Only layout adapters live here; no second metric-card visual system. */
+#view-home.os-delivery-dashboard{
+ --os-card:var(--card);--os-bg:var(--bg);--os-border:var(--line);--os-text:var(--text);--os-muted:var(--muted);
+ --os-primary:var(--brand);--os-primary-hover:var(--brand);--os-tint:var(--tint);--os-soft:var(--soft);
+ --os-success:var(--good);--os-warning:var(--warn);--os-success-bg:#e8f7ee;--os-warning-bg:#fff3dc;
+ --os-font:Figtree,ui-sans-serif,system-ui,sans-serif;--os-display:Outfit,ui-sans-serif,system-ui,sans-serif;
+ gap:14px;padding-bottom:0;min-width:0;
+}
+:root[data-theme=dark] #view-home.os-delivery-dashboard{--os-success-bg:#163127;--os-warning-bg:#352a14}
+#view-home .os-square-icon{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:10px;background:var(--os-tint);color:var(--os-primary)}
+#view-home .os-square-icon .os-icon{width:18px;height:18px}
+#view-home .os-delivery-dashboard-header{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'heading actions';min-height:0;gap:12px}
+#view-home .odd-eyebrow>span{display:flex}
+#view-home .odd-heading h1{font:680 clamp(23px,4.5vw,34px)/1.28 var(--os-display);letter-spacing:-.035em;overflow-wrap:anywhere}
+#view-home .driver-shift-status{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:550;margin-top:6px}
+#view-home .driver-shift-status::before{content:'';width:8px;height:8px;background:var(--os-muted);border-radius:50%;flex:none}
+#view-home .driver-shift-status[data-state=available]::before{background:var(--os-success)}
+#view-home .driver-shift-status[data-state=unavailable]::before{background:var(--os-warning)}
+#view-home .os-delivery-dashboard-toolbar{justify-content:flex-end}
+#view-home .os-delivery-dashboard-toolbar .os-button{white-space:normal;min-height:44px;font-size:13px}
+#view-home #stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+#view-home #stats button{text-align:start;color:var(--os-text);height:100%;max-width:100%}
+#view-home #stats button>strong{color:var(--os-text)}
+#view-home #stats button[data-view]:hover{border-color:var(--os-primary)}
+#view-home .os-delivery-dashboard-panel{gap:12px}
+#view-home .driver-home-inline{display:flex;align-items:center;gap:9px;min-width:0;color:var(--os-muted);font-size:13px;line-height:1.4}
+#view-home .driver-home-inline>span:last-child{min-width:0;overflow-wrap:anywhere}
+#view-home .driver-home-inline strong{color:var(--os-text)}
+#view-home .fleet-heading{gap:12px;align-items:center}
+#view-home .fleet-heading img{width:80px;height:66px;object-fit:contain}
+#view-home .fleet-heading strong{font:600 16px/1.3 var(--os-display)}
+#view-home .driver-load-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:11px 0;border-block:1px solid var(--os-border)}
+#view-home .driver-load-values>div{display:grid;gap:4px;min-width:0}
+#view-home .driver-load-values>div+div{border-inline-start:1px solid var(--os-border);padding-inline-start:12px}
+#view-home .driver-load-values span,.driver-capacity-meter span{color:var(--os-muted);font-size:12px;line-height:1.35}
+#view-home .driver-load-values strong{font:650 clamp(17px,4.8vw,24px)/1.2 var(--os-display);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#view-home .driver-capacity-meters{display:grid;gap:9px;min-width:0}
+#view-home .driver-capacity-meter{display:grid;gap:5px;min-width:0}
+#view-home .driver-capacity-meter>div{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#view-home .driver-capacity-meter strong{font-size:12px;font-variant-numeric:tabular-nums;color:var(--os-text)}
+#view-home .driver-capacity-meter progress{appearance:none;display:block;width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;background:var(--os-soft);color:var(--os-primary)}
+#view-home .driver-capacity-meter progress::-webkit-progress-bar{background:var(--os-soft);border-radius:8px}
+#view-home .driver-capacity-meter progress::-webkit-progress-value{background:var(--os-primary);border-radius:8px}
+#view-home .driver-capacity-meter progress::-moz-progress-bar{background:var(--os-primary);border-radius:8px}
+#view-home .driver-capacity-meter progress[data-full]::-webkit-progress-value{background:var(--os-warning)}
+#view-home .driver-capacity-meter progress[data-full]::-moz-progress-bar{background:var(--os-warning)}
+#view-home .driver-return-hold{display:grid;gap:8px;padding-top:10px;border-top:1px solid var(--os-border)}
+#view-home #vehicle-form{min-width:0;gap:8px}
+#view-home #vehicle-form label{margin:0}
+#view-home #vehicle-form select{min-width:0;max-width:100%;font-size:16px}
+#view-home .driver-next-heading,.driver-next-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0}
+#view-home .driver-next-heading>div{min-width:0;flex:1 1 120px}
+#view-home .driver-next-heading h3{font-size:17px;overflow-wrap:anywhere}
+#view-home .driver-next-heading .pill{max-width:100%}
+#view-home .driver-next-footer>.os-button{min-width:0;flex:1 1 144px}
+#view-home .driver-next-footer>.price{font-size:20px;white-space:normal;overflow-wrap:anywhere}
+#view-home .driver-next-items{font-size:13px}
+#view-home .os-delivery-dashboard-panel button{min-height:44px;font-size:13px}
+#view-home #home-shortcuts:empty{display:none}
+@media(min-width:1000px){#view-home #stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:480px){
+ #view-home.os-delivery-dashboard{gap:10px}
+ #view-home .os-delivery-dashboard-header{grid-template-columns:minmax(0,1fr);grid-template-areas:'heading' 'actions';padding:14px;gap:10px}
+ #view-home .os-delivery-dashboard-toolbar{justify-content:stretch}
+ #view-home .os-delivery-dashboard-toolbar>.os-button{width:100%}
+}
