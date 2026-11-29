@@ -62,6 +62,11 @@ def test_courier_selection_capacity(engine,width):
         browser=getattr(pw,engine).launch()
         context=browser.new_context(viewport={"width":width,"height":850},service_workers="block")
         page=context.new_page();errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+        page.add_init_script("""(()=>{
+          window.confirm=()=>true;
+          const point=()=>({coords:{latitude:-20.45,longitude:-54.6,accuracy:15},timestamp:Date.now()});
+          Object.defineProperty(navigator,'geolocation',{value:{watchPosition(ok){setTimeout(()=>ok(point()),20);return 7;},clearWatch(){},getCurrentPosition(ok){setTimeout(()=>ok(point()),10);}}});
+        })()""")
         vehicle={"id":"23000000-0000-4000-8000-000000000001","kind":"sidecar","label":"Moto com sidecar","plate":"ABC1D23","image_url":"/panel-assets/delivery-vehicles/sidecar.webp","max_weight_g":112000,"allow_mixed":False,"rules":[{"variant_id":VARIANT,"unit_weight_g":28000,"return_weight_g":15000,"max_units":4}]}
         orders=[{"id":"23000000-0000-4000-8000-00000000000"+str(i),"revision":1,"total_cents":1250,"address":{"neighborhood":"Centro"},"items":[{"variant_id":VARIANT,"name":"P13","quantity":q}],"capacity_eligible":q<=4,"capacity_reason":"Limite de carga atingido"} for i,q in [(4,3),(5,2),(6,5)]]
         state={"managed":True,"vehicles":[vehicle],"active_vehicle":vehicle,"return_ids":[],"open_orders":0,"can_switch":True,"weight_g":0,"remaining_g":112000,"used_percent":0,"space_percent":0,"full_quantities":{},"return_quantities":{},"allowed":True}
@@ -72,6 +77,9 @@ def test_courier_selection_capacity(engine,width):
             if path=="/auth/me":return send({"csrf":"synthetic","account_id":"synthetic"})
             if path==api+"/queue":return send({"name":"João Silva","state":"available","orders":[],"available_orders":orders,"route_v2":True,"max_stops":5,"vehicle_capacity":state})
             if path==api+"/history":return send({"items":[],"totals":{},"has_more":False})
+            if path==api+"/location":
+                if r.request.method=="POST":return send({"sharing_key":r.request.post_data_json["sharing_key"]})
+                if r.request.method=="PUT":return send({"ok":True,"accepted":True})
             if path.startswith("/entregador/") and not path.endswith(".webmanifest"):return r.fulfill(status=200,content_type="text/html",body=(STATIC/"orion-delivery-driver.html").read_bytes())
             if path.startswith("/panel-assets/delivery-vehicles/"):return r.fulfill(status=200,content_type="image/webp",body=(STATIC/"delivery-vehicles"/path.rsplit("/",1)[-1]).read_bytes())
             if path.startswith("/panel-assets/"):
