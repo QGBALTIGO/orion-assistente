@@ -193,7 +193,7 @@ def _safe_connection_health(value):
     code, attempts = value.get("disconnect_code"), value.get("reconnect_attempts")
     result["disconnect_code"] = code if type(code) is int and 100 <= code <= 999 else None
     result["reconnect_attempts"] = attempts if type(attempts) is int and 0 <= attempts <= 1000 else 0
-    for key in ("ingress_pending", "ingress_blocked"):
+    for key in ("ingress_pending", "ingress_blocked", "ingress_scope_superseded"):
         raw = value.get(key)
         result[key] = raw if type(raw) is int and 0 <= raw <= 20000 else 0
     result["ingress_storage_unavailable"] = value.get("ingress_storage_unavailable") is True
@@ -210,6 +210,10 @@ def _safe_runtime(data):
              "pairing", "pair_expired", "pair_failed", "connected", "disconnected", "logged_out", "error", "unavailable",
              "degraded", "needs_attention"}
     result = {"status": "qr_ready" if status == "qr" else status if isinstance(status, str) and status in valid else "disconnected"}
+    # Preserve provider socket state separately from business readiness.
+    # A verified socket may be open while the admission queue needs review.
+    result["transport_connected"] = data.get("transport_connected") is True or (
+        "transport_connected" not in data and status == "connected")
     health = _safe_connection_health(data.get("connection_health"))
     if health:
         result["connection_health"] = health
@@ -221,6 +225,7 @@ def _safe_runtime(data):
     result["phone_verified"] = bool(result["phone"] and data.get("phone_verified") is True)
     if not result["phone_verified"]:
         result["phone"] = None
+        result["transport_connected"] = False
     profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
     name = profile.get("name")
     avatar = profile.get("avatar_url")
@@ -247,13 +252,25 @@ def _safe_runtime(data):
     return result
 
 
+def _stale_delivery_removal(row, operation, now):
+    # A user may explicitly abandon an old, uncertain removal to reconnect.
+    # Age alone is never sufficient: the write path also requires the exact
+    # durable bridge receipt and an expired lease under the owner lock.
+    return bool(operation and row["removed_at"] is None and row["status"] == "removing"
+                and operation["action"] == "remove" and operation["status"] == "uncertain"
+                and operation["generation"] == row["generation"]
+                and operation["settings_revision"] == row["revision"]
+                and operation["started_at"] is not None
+                and operation["started_at"] < now-timedelta(minutes=5))
+
+
 async def device_dto(db, row):
     affiliate = db.info.get("orion_device_profile") in CONNECTION_ONLY_PROFILES
     delivery = db.info.get("orion_device_profile") == DELIVERY_CONNECTION_PROFILE
     runtime = _safe_runtime(row["runtime"])
     status = row["status"]
+    recent = row["runtime_at"] and row["runtime_at"] > datetime.now(timezone.utc)-timedelta(seconds=90)
     if status not in {"disabled", "removing", "removed"}:
-        recent = row["runtime_at"] and row["runtime_at"] > datetime.now(timezone.utc)-timedelta(seconds=90)
         status = runtime["status"] if recent else "unavailable"
         if (delivery and row["status"] == "connecting"
                 and (not row["runtime_at"] or row["updated_at"] > row["runtime_at"])
@@ -267,22 +284,32 @@ async def device_dto(db, row):
         health = {**(health or {}), "state": "degraded", "action": "retry_connection", "stale": True}
     outbound_degraded = (status == "degraded" and health and
                          health.get("reason") == "outbound_preparation_failed")
-    current = status == "connected" or bool(outbound_degraded and runtime["phone_verified"])
+    linked = bool(delivery and recent and runtime.get("transport_connected") and runtime["phone_verified"]
+                  and status in {"connected", "degraded", "needs_attention"}
+                  and not (health and health.get("action") in {"reauthenticate","inspect_session_ownership","inspect_provider_restriction","inspect_client_compatibility","inspect_session_state"}))
+    current = status == "connected" or linked or bool(outbound_degraded and runtime["phone_verified"])
     idle = status not in {"removing", "removed"}
     pending = (await db.execute(text("""SELECT * FROM subscription_device_operations
         WHERE tenant_id=:t AND device_id=:d AND status IN ('pending','running','uncertain')"""),
         {"t": row["tenant_id"], "d": row["id"]})).mappings().one_or_none()
+    recover_connect = False
     if pending:
         idle = False
         status = "removing" if pending["action"] == "remove" else "pairing" if pending["action"] == "pair" else "connecting"
+        if delivery and _stale_delivery_removal(row, pending, datetime.now(timezone.utc)):
+            recover_connect = bool(await db.scalar(text("""SELECT NOT (
+                lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL
+                AND lease_expires_at>clock_timestamp()) FROM qr_channels
+                WHERE tenant_id=:t AND id=:c"""), {"t":row["tenant_id"],"c":row["channel_id"]}))
     return {"id": row["id"], "name": row["name"], "revision": row["revision"], "status": status,
         "phone": runtime["phone"], "phone_verified": runtime["phone_verified"], "profile": runtime["profile"],
         "connected_at": runtime["connected_at"], "last_seen_at": runtime["last_seen_at"],
         "connection_health": health,
+        **({"transport_connected":linked and not pending} if delivery else {}),
         "metrics": {"available": False} if affiliate else await _metrics(db, row),
         "features": {"transcription": not affiliate and row["settings"]["transcription"]["enabled"],
                      "call_blocking": not affiliate and row["settings"]["calls"]["reject_enabled"]},
-        "capabilities": {"connect": idle and not current, "qr": idle and (status in {"starting", "connecting", "qr_ready", "qr_delayed", "qr_expired", "pairing"} or delivery and status == "pair_expired"),
+        "capabilities": {"connect": idle and not current, **({"recover_connect": recover_connect} if delivery else {}), "qr": idle and (status in {"starting", "connecting", "qr_ready", "qr_delayed", "qr_expired", "pairing"} or delivery and status == "pair_expired"),
             "pair": idle and (status == "qr_ready" or delivery and status == "pair_expired"), "restart": idle and status != "disabled" and not outbound_degraded,
             "relink": idle and status != "disabled" and not outbound_degraded, "remove": idle, "settings": idle and not affiliate, "diagnostics": True},
         "pending_operation": operation_dto(pending) if pending else None,
@@ -640,10 +667,62 @@ async def _dispatch_control(transport, row, operation, actor):
     return data
 
 
+async def _resume_delivery_removal(tenant_id, device_id, actor, payload, old_id, receipt):
+    """User-authorized reconnect after a settled-but-uncertain removal.
+
+    Preserve the device, catalog, settings, and history. Never reissue remove,
+    infer its provider outcome, or grant an expired fence another lease.
+    """
+    async with _owner_transaction(tenant_id, actor) as db:
+        if db.info.get("orion_device_profile") != DELIVERY_CONNECTION_PROFILE:
+            raise fail("DEVICE_CONFLICT")
+        row, transport = await _device(db, tenant_id, device_id, actor=actor)
+        existing = (await db.execute(text("""SELECT * FROM subscription_device_operations
+            WHERE tenant_id=:t AND device_id=:d AND idempotency_key=:key"""),
+            {"t":tenant_id,"d":device_id,"key":payload.idempotency_key})).mappings().one_or_none()
+        if existing:
+            if existing["action"] != "connect":
+                raise fail("DEVICE_CONFLICT")
+            return row, transport, dict(existing), False
+        operation = (await db.execute(text("""SELECT * FROM subscription_device_operations
+            WHERE tenant_id=:t AND device_id=:d AND id=:o FOR UPDATE"""),
+            {"t":tenant_id,"d":device_id,"o":old_id})).mappings().one_or_none()
+        now = datetime.now(timezone.utc)
+        transport = dict(await channels._require_canonical(db, tenant_id, row["channel_id"], lock=True))
+        if (payload.expected_revision != row["revision"] or not _stale_delivery_removal(row,operation,now)
+                or (transport["lease_owner"] and transport["lease_expires_at"] and transport["lease_expires_at"]>now)
+                or not isinstance(receipt,dict) or receipt.get("status")!="uncertain"
+                or receipt.get("recorded") is False or receipt.get("action")!="remove"
+                or str(receipt.get("operation_id"))!=str(old_id)
+                or str(receipt.get("device_id"))!=str(device_id)
+                or str(receipt.get("generation"))!=str(row["generation"])
+                or receipt.get("settings_revision")!=row["revision"]):
+            raise fail("DEVICE_CONFLICT")
+        # The terminal uncertain bridge receipt proves this command returned,
+        # not whether the remote logout completed. Retire its authority instead
+        # of replaying it. Bump both fences before the explicit new connect.
+        await db.execute(text("""UPDATE subscription_device_operations
+            SET status='failed',error_code='remove_superseded_by_connect',finished_at=clock_timestamp()
+            WHERE tenant_id=:t AND device_id=:d AND id=:o"""),
+            {"t":tenant_id,"d":device_id,"o":old_id})
+        transport = dict((await db.execute(text("""UPDATE qr_channels SET enabled=false,
+            revision=revision+1,fence=fence+1,lease_owner=NULL,lease_expires_at=NULL,
+            updated_at=clock_timestamp() WHERE tenant_id=:t AND id=:c RETURNING *"""),
+            {"t":tenant_id,"c":row["channel_id"]})).mappings().one())
+        row = dict((await db.execute(text("""UPDATE subscription_devices SET
+            revision=revision+1,status='disconnected',runtime='{}'::jsonb,runtime_at=NULL,
+            updated_at=clock_timestamp() WHERE tenant_id=:t AND id=:d RETURNING *"""),
+            {"t":tenant_id,"d":device_id})).mappings().one())
+        operation, dispatch = await _reserve_control(db,row,"connect",payload.idempotency_key)
+        logger.info("delivery_whatsapp_removal_superseded_by_owner_connect")
+        return row, transport, operation, dispatch
+
+
 @router.post(BASE + "/{device_id}/actions", status_code=202)
 async def device_action(tenant_id: UUID, device_id: UUID, payload: DeviceAction, response: Response,
-                        actor: Actor = Depends(authenticate)):
+                         actor: Actor = Depends(authenticate)):
     response.headers["Cache-Control"] = "no-store"
+    recovery_id = None
     async with _owner_transaction(tenant_id, actor) as db:
         row, transport = await _device(db, tenant_id, device_id, actor=actor, removed=True)
         existing = (await db.execute(text("SELECT * FROM subscription_device_operations WHERE device_id=:d AND idempotency_key=:key"),
@@ -655,7 +734,27 @@ async def device_action(tenant_id: UUID, device_id: UUID, payload: DeviceAction,
         else:
             if row["removed_at"] or row["revision"] != payload.expected_revision:
                 raise fail("DEVICE_CONFLICT")
-            operation, dispatch = await _reserve_control(db, row, payload.action, payload.idempotency_key)
+            if (payload.action=="connect" and row["status"]=="removing"
+                    and db.info.get("orion_device_profile")==DELIVERY_CONNECTION_PROFILE):
+                pending = (await db.execute(text("""SELECT * FROM subscription_device_operations
+                    WHERE tenant_id=:t AND device_id=:d AND status IN ('pending','running','uncertain')"""),
+                    {"t":tenant_id,"d":device_id})).mappings().one_or_none()
+                if _stale_delivery_removal(row,pending,datetime.now(timezone.utc)):
+                    recovery_id = pending["id"]
+            if recovery_id is None:
+                operation, dispatch = await _reserve_control(db, row, payload.action, payload.idempotency_key)
+    if recovery_id is not None:
+        try:
+            receipt = await asyncio.wait_for(channels._bridge_control(
+                transport,"device/operations/"+str(recovery_id),"GET"),timeout=DELIVERY_EVIDENCE_TIMEOUT)
+        except (HTTPException,asyncio.TimeoutError):
+            raise fail("DEVICE_BRIDGE_UNAVAILABLE",503) from None
+        # Respect a definitive provider receipt before considering cancellation.
+        if isinstance(receipt,dict) and receipt.get("status") in TERMINAL:
+            await _reconcile_control_result(tenant_id,device_id,recovery_id,actor,receipt)
+            raise fail("DEVICE_CONFLICT")
+        row,transport,operation,dispatch = await _resume_delivery_removal(
+            tenant_id,device_id,actor,payload,recovery_id,receipt)
     if dispatch:
         await _dispatch_control(transport, row, operation, actor)
     return await _operation_response(tenant_id, device_id, operation["id"], actor)
@@ -798,6 +897,7 @@ async def device_lease_snapshot(db, transport):
         "settings": settings, "proxy_secret": None if delivery else secret, "restart_required": row["restart_required"],
         "chatbot": None if db.info.get("orion_device_profile") in CONNECTION_ONLY_PROFILES else await chatbot.snapshot(db, row["tenant_id"]),
         "capabilities": {"transcription_available": not delivery and audio_capable(), "transcription_max_bytes": 25000000,
+            **({"delivery_connection_only": True} if delivery else {}),
             **({"delivery_reply_buttons": 1} if delivery and delivery_whatsapp.enabled(row) else {}),
             "transcription_max_seconds": 1800, "transcription_max_text_chars": 120000,
             "proxy": True, "webhook": True}})
