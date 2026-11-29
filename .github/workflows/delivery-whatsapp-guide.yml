@@ -1,7 +1,7 @@
-name: Orion - WhatsApp Delivery guiado
+name: Orion - WhatsApp Delivery cartoes
 on:
   pull_request:
-    branches: [codex/delivery-crm-20261128]
+    branches: [codex/delivery-whatsapp-guide-20261129]
     paths:
       - 'app/static/orion-subscription-devices.js'
       - 'app/static/orion-subscription-devices.css'
@@ -14,13 +14,13 @@ permissions:
   packages: write
 jobs:
   qualify:
-    if: github.event_name != 'pull_request' || github.head_ref == 'codex/delivery-whatsapp-guide-20261129'
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/delivery-whatsapp-card-polish-20261129'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
-      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:451f54ce44a8abb10402c5278d0e379acbaa55f9acf02122e1b3bf7bcfaf1d68
-      BEFORE: 68ebcb3b96a5dd5c50576fb4babf60062211cb70
-      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-whatsapp-guide-${{ github.sha }}
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:77fcc7c9cd23cb13adfc3fc8e3b9e79276e64070ea6a977f2960a4318278af7f
+      BEFORE: 7866c46f0b72f2eb7584038860356c46a7bc36d9
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:delivery-whatsapp-card-${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,7 +44,7 @@ jobs:
           docker pull "$BASE"
           cid="$(docker create "$BASE")"
           trap 'docker rm "$cid" >/dev/null' EXIT
-          for f in app/static/orion-subscription-devices.js app/static/orion-subscription-devices.css; do
+          for f in app/static/orion-subscription-devices.css; do
             cp "$f" "release-overlay/source/$f"
             docker cp "$cid:/srv/app/$f" release-overlay/baseline
             git show "$BEFORE:$f" > release-overlay/expected
@@ -55,7 +55,7 @@ jobs:
           docker rm "$cid"
           cid="$(docker create "$IMAGE")"
           docker cp "$cid:/srv/app/app/static/." app/static/
-          for f in app/static/orion-subscription-devices.js app/static/orion-subscription-devices.css; do cmp "$f" "release-overlay/source/$f"; done
+          for f in app/static/orion-subscription-devices.css; do cmp "$f" "release-overlay/source/$f"; done
       - name: Testar fluxo guiado, recuperacao, privacidade e regressao dos nichos
         run: |
           set -euo pipefail
@@ -75,7 +75,7 @@ jobs:
           digest="$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')"
           [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
           printf 'RepoDigest=%s\n' "$digest" | tee whatsapp-guide-image.txt
-          sha256sum app/static/orion-subscription-devices.js app/static/orion-subscription-devices.css
+          sha256sum app/static/orion-subscription-devices.css
           cat whatsapp-guide-image.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
