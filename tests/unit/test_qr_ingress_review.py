@@ -131,7 +131,7 @@ async def test_closed_request_rejects_extra_authority_replay_and_invalid_selecti
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content,status", [
     ('{"version":1,"mode":"dry_run","operation_id":"'+OPERATION+'","traces":[],"mode":"apply"}', 422),
-    ('{"x":NaN}', 422), ("x" * (review.BODY_LIMIT + 1), 413),
+    ('{"x":NaN}', 422), pytest.param("x" * (review.BODY_LIMIT + 1), 413, id="oversize"),
 ])
 async def test_duplicate_json_keys_non_json_numbers_and_oversize_body_fail_closed(auth, backend, content, status):
     async with client() as web:
@@ -361,6 +361,49 @@ async def test_device_review_rejects_wrong_response_and_keeps_legacy_unmodified(
         refused = await web.post(url, json=DRY, headers={"X-Orion-CSRF": CSRF})
         assert refused.status_code == 409
         assert device_backend == [("binding", DEVICE)]
+
+
+def test_managed_ingress_delivery_summary_keeps_unknown_replies_visible():
+    accepted = dict(status="accepted", settings_revision=3, has_provider_id=True,
+                    delivered=False, valid_transport=True)
+    delivered = {**accepted, "delivered": True}
+    assert review._device_delivery_evidence([delivered, accepted], 3) == "provider_accepted"
+    assert review._device_delivery_evidence([delivered, {"status": "running", "settings_revision": 3,
+                                                        "valid_transport": True}], 3) == "pending"
+    assert review._device_delivery_evidence([delivered, {**accepted, "valid_transport": None}], 3) == "uncertain"
+
+
+@pytest.mark.asyncio
+async def test_device_review_adds_only_masked_admission_to_validated_expired_dry_run(auth, device_backend, monkeypatch):
+    url = review.DEVICE_PUBLIC_PATH.format(device_id=DEVICE)
+    report = deepcopy(DEVICE_RESULT)
+    report["entries"][0].update(blocked_reason="expired", eligible_as=["operator_attested_no_replay"])
+    monkeypatch.setitem(DEVICE_RESULT, "entries", report["entries"])
+    observed = []
+
+    async def lookup(result, binding, key):
+        observed.append(result)
+        assert isinstance(result, review.DeviceDryResult) and binding == DEVICE_BINDING
+        assert key.startswith("synthetic-per-device-key")
+        return {TRACE: review.DeviceAdmissionEvidence(admission="found", delivery="provider_accepted")}
+
+    monkeypatch.setattr(review, "_device_admission_evidence", lookup)
+    async with client() as web:
+        response = await web.post(url, json=DRY, headers={"X-Orion-CSRF": CSRF})
+        assert response.status_code == 200
+        assert response.json()["entries"][0]["admission_evidence"] == {
+            "admission": "found", "delivery": "provider_accepted"}
+        assert response.headers["Cache-Control"] == "no-store"
+        assert observed and device_backend == [("binding", DEVICE), ("review", DRY)]
+        assert "synthetic-per-device-key" not in response.text
+
+        injection = {**DRY, "admission_evidence": {"admission": "found"}}
+        response = await web.post(url, json=injection, headers={"X-Orion-CSRF": CSRF})
+        assert response.status_code == 422 and len(device_backend) == 2
+        # The bridge response must still use its original closed schema.
+        monkeypatch.setitem(report["entries"][0], "admission_evidence", injection["admission_evidence"])
+        response = await web.post(url, json=DRY, headers={"X-Orion-CSRF": CSRF})
+        assert response.status_code == 503 and len(observed) == 1
 
 
 @pytest.mark.asyncio

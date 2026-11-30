@@ -6,8 +6,10 @@ reads Signal material nor sends/replays messages or performs booking actions.
 import hashlib
 import hmac
 import json
-import time
+import re
 import secrets
+import time
+from datetime import datetime, timedelta, timezone
 from cryptography.fernet import InvalidToken
 from typing import Annotated, Literal
 from uuid import UUID
@@ -15,10 +17,12 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.admin_accounts import require_platform_owner
 from app import qr_api, qr_channels, qr_legacy
+from app.workspace_policy import SUBSCRIPTION_NICHE
 
 router = APIRouter(tags=["Diagnóstico restrito do WhatsApp"])
 PRIVATE_PATH = "/internal/ops/assistant-ingress-review"
@@ -371,41 +375,45 @@ class DeviceDryResult(Closed):
 
 
 async def _device_binding(device_id: UUID):
-    """The DB, not the browser, binds tenant, current device and channel key."""
     async with qr_channels.support_session_factory()() as db:
-        device = (await db.execute(text("""
-            SELECT * FROM subscription_devices
-            WHERE id=:id AND removed_at IS NULL
-        """), {"id": device_id})).mappings().one_or_none()
-        if device is None:
-            raise HTTPException(404, "Dispositivo não encontrado.")
-        tenant_id, channel_id = device["tenant_id"], device["channel_id"]
-        if qr_legacy.is_alias(tenant_id, channel_id):
-            raise HTTPException(409, "Dispositivo preservado não permite esta revisão.")
-        channel = await qr_channels._require_canonical(db, tenant_id, channel_id)
-        # A paused workspace may still need its encrypted backlog retired. This
-        # operator lane cannot send, replay, enable the assistant or change plan
-        # state, so requiring an active plan would make safe recovery impossible.
-        account_ok = (await db.execute(text("""
-            SELECT 1 FROM tenants t
-            JOIN tenant_memberships m ON m.tenant_id=t.id
-            WHERE t.id=:tenant AND t.whatsapp_channel_id=:channel
-              AND m.account_id=:owner AND m.active AND m.role='owner'
-        """), {"tenant": tenant_id, "channel": channel_id,
-               "owner": device["owner_account_id"]})).scalar_one_or_none()
-        if (not account_ok or not channel["enabled"] or channel["owner_account_id"] != device["owner_account_id"]
-                or channel["assistant_enabled"] or channel["provider"] != "baileys"
-                or not isinstance(channel["lease_owner"], UUID) or
-                not isinstance(channel["fence"], int) or channel["fence"] < 1):
-            raise HTTPException(409, "Vínculo deste dispositivo precisa de revisão.")
-        server_now = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
-        qr_channels._current({**channel, "server_now": server_now}, channel["lease_owner"], channel["fence"])
-        try:
-            credential = qr_channels._cipher().decrypt(channel["credential_encrypted"].encode()).decode()
-            if not secrets.compare_digest(qr_channels.credential_hash(credential), channel["credential_hash"]):
-                raise ValueError()
-        except (InvalidToken, UnicodeError, ValueError):
-            raise HTTPException(503, "Credencial do dispositivo indisponível.") from None
+        return await _read_device_binding(db, device_id)
+
+
+async def _read_device_binding(db, device_id: UUID):
+    """The DB, not the browser, binds tenant, current device and channel key."""
+    device = (await db.execute(text("""
+        SELECT * FROM subscription_devices
+        WHERE id=:id AND removed_at IS NULL
+    """), {"id": device_id})).mappings().one_or_none()
+    if device is None:
+        raise HTTPException(404, "Dispositivo não encontrado.")
+    tenant_id, channel_id = device["tenant_id"], device["channel_id"]
+    if qr_legacy.is_alias(tenant_id, channel_id):
+        raise HTTPException(409, "Dispositivo preservado não permite esta revisão.")
+    channel = await qr_channels._require_canonical(db, tenant_id, channel_id)
+    # A paused workspace may still need its encrypted backlog retired. This
+    # operator lane cannot send, replay, enable the assistant or change plan
+    # state, so requiring an active plan would make safe recovery impossible.
+    account_ok = (await db.execute(text("""
+        SELECT 1 FROM tenants t
+        JOIN tenant_memberships m ON m.tenant_id=t.id
+        WHERE t.id=:tenant AND t.whatsapp_channel_id=:channel
+          AND m.account_id=:owner AND m.active AND m.role='owner'
+    """), {"tenant": tenant_id, "channel": channel_id,
+           "owner": device["owner_account_id"]})).scalar_one_or_none()
+    if (not account_ok or not channel["enabled"] or channel["owner_account_id"] != device["owner_account_id"]
+            or channel["assistant_enabled"] or channel["provider"] != "baileys"
+            or not isinstance(channel["lease_owner"], UUID) or
+            not isinstance(channel["fence"], int) or channel["fence"] < 1):
+        raise HTTPException(409, "Vínculo deste dispositivo precisa de revisão.")
+    server_now = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
+    qr_channels._current({**channel, "server_now": server_now}, channel["lease_owner"], channel["fence"])
+    try:
+        credential = qr_channels._cipher().decrypt(channel["credential_encrypted"].encode()).decode()
+        if not secrets.compare_digest(qr_channels.credential_hash(credential), channel["credential_hash"]):
+            raise ValueError()
+    except (InvalidToken, UnicodeError, ValueError):
+        raise HTTPException(503, "Credencial do dispositivo indisponível.") from None
     binding = {"tenant_id": str(tenant_id), "channel_id": str(channel_id),
                "device_id": str(device_id), "generation": str(device["generation"]),
                "settings_revision": int(device["revision"]),
@@ -417,6 +425,141 @@ def _check_device_scope(scope: DeviceScope, binding: dict) -> None:
     actual = scope.model_dump(mode="json")
     if any(actual.get(key) != value for key, value in binding.items()):
         raise HTTPException(409, "O dispositivo mudou. Consulte novamente antes de revisar.")
+
+
+
+class DeviceAdmissionEvidence(Closed):
+    admission: Literal["found", "absent_at_snapshot", "inconsistent", "unavailable"]
+    delivery: Literal["none", "pending", "uncertain", "provider_accepted", "delivered"] | None = None
+
+
+_DEVICE_MESSAGE_ID = re.compile(r"[a-zA-Z0-9._:-]{1,160}")
+_EVENT_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_EVIDENCE_EVENT_LIMIT = 128
+_EVIDENCE_EFFECT_LIMIT = 512
+# The first two statuses also cover mixed outcomes from multiple replies.
+_DELIVERY_PRIORITY = ("uncertain", "pending", "provider_accepted", "delivered", "none")
+
+
+def _device_admission_matches(entries, rows, scope: DeviceScope, channel_key: str):
+    evidence = {trace: DeviceAdmissionEvidence(admission="absent_at_snapshot") for trace in entries}
+    matches = {}
+    examined = set()
+    key = channel_key.encode()
+    for row in rows:
+        message_id = row["message_id"]
+        if not isinstance(message_id, str) or not _DEVICE_MESSAGE_ID.fullmatch(message_id):
+            continue
+        raw_id = message_id.encode()
+        trace = hmac.new(key, b"orion-trace-v1:message:" + raw_id, hashlib.sha256).hexdigest()[:20]
+        if trace not in entries:
+            continue
+        provider_event = "msg:" + hashlib.sha256(raw_id).hexdigest()[:40]
+        if (trace in examined or row["occurred_at"] != entries[trace] or row["generation"] != scope.generation
+                or row["payload_device_id"] != str(scope.device_id)
+                or row["payload_generation"] != str(scope.generation)
+                or type(row["settings_revision"]) is not int or row["settings_revision"] != scope.settings_revision
+                or row["provider_event_id"] != provider_event or row["payload_event_id"] != provider_event
+                or row["payload_kind"] != row["kind"]):
+            evidence[trace] = DeviceAdmissionEvidence(admission="inconsistent")
+            matches.pop(trace, None)
+        else:
+            evidence[trace] = DeviceAdmissionEvidence(admission="found", delivery="none")
+            matches[trace] = row["id"]
+        examined.add(trace)
+    return evidence, matches
+
+
+def _device_delivery_evidence(rows, revision: int):
+    outcomes = set()
+    for row in rows:
+        status = row["status"]
+        if (row["settings_revision"] != revision or row["valid_transport"] is not True
+                or status in {"failed", "uncertain"}):
+            outcomes.add("uncertain")
+        elif status in {"pending", "running"}:
+            outcomes.add("pending")
+        elif status == "accepted":
+            if row["delivered"]:
+                outcomes.add("delivered")
+            else:
+                outcomes.add("provider_accepted" if row["has_provider_id"] else "uncertain")
+    return next((value for value in _DELIVERY_PRIORITY if value in outcomes), "none")
+
+
+async def _device_admission_evidence(result: DeviceDryResult, binding: dict, channel_key: str):
+    eligible = [row for row in result.entries if row.state == "blocked" and row.blocked_reason == "expired"
+                and row.phase is None and "operator_attested_no_replay" in row.eligible_as]
+    if not eligible:
+        return {}
+    unavailable = {row.trace: DeviceAdmissionEvidence(admission="unavailable") for row in eligible}
+    scope = result.scope
+    try:
+        entries = {row.trace: _EVENT_EPOCH + timedelta(milliseconds=row.at) for row in eligible}
+        async with qr_channels.support_session_factory()() as db:
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            await db.execute(text("SET LOCAL statement_timeout = '1200ms'"))
+            current, current_key = await _read_device_binding(db, scope.device_id)
+            if current != binding or not secrets.compare_digest(current_key, channel_key):
+                return unavailable
+            niche = (await db.execute(text("""SELECT configuration->>'niche'
+                FROM business_onboarding WHERE tenant_id=:tenant"""), {"tenant": scope.tenant_id})).scalar_one_or_none()
+            if niche != SUBSCRIPTION_NICHE:
+                return {}
+            # Exact times use the existing device metrics index. The payload is
+            # never returned or loaded whole. Exceeding the cap proves nothing.
+            params = {"tenant": scope.tenant_id, "device": scope.device_id, "generation": scope.generation}
+            rows = (await db.execute(text("""
+                SELECT e.id, e.generation, e.kind, e.occurred_at, e.provider_event_id,
+                    e.payload->>'message_id' AS message_id, e.payload->'settings_revision' AS settings_revision,
+                    e.payload->>'device_id' AS payload_device_id, e.payload->>'generation' AS payload_generation,
+                    e.payload->>'event_id' AS payload_event_id, e.payload->>'kind' AS payload_kind
+                FROM subscription_device_events e
+                WHERE e.tenant_id=:tenant AND e.device_id=:device
+                  AND e.kind IN ('text','audio') AND e.occurred_at IN :times
+                LIMIT :max_rows
+            """).bindparams(bindparam("times", expanding=True)),
+                {**params, "times": sorted(set(entries.values())), "max_rows": _EVIDENCE_EVENT_LIMIT + 1})).mappings().all()
+            if len(rows) > _EVIDENCE_EVENT_LIMIT:
+                return unavailable
+            evidence, matches = _device_admission_matches(entries, rows, scope, channel_key)
+            if not matches:
+                return evidence
+            # Only WhatsApp message effects; an accepted webhook, ASR, call
+            # rejection or HTTP action is not evidence of sending a reply.
+            delivery = (await db.execute(text("""
+                SELECT f.event_id, f.status, f.settings_revision,
+                    f.type='send_text' OR (jsonb_typeof(f.payload#>'{action,type}')='string'
+                        AND NULLIF(btrim(f.payload#>>'{action,type}'),'') IS NOT NULL) AS valid_transport,
+                    NULLIF(f.provider_id,'') IS NOT NULL AS has_provider_id,
+                    f.status='accepted' AND EXISTS (
+                        SELECT 1 FROM subscription_device_events receipt
+                        WHERE receipt.tenant_id=f.tenant_id AND receipt.device_id=f.device_id
+                          AND receipt.generation=f.generation AND receipt.kind='outbound'
+                          AND receipt.payload->>'message_id'=f.provider_id
+                          AND receipt.payload->>'state' IN ('delivered','read')
+                          AND receipt.occurred_at>=source.occurred_at
+                    ) AS delivered
+                FROM subscription_device_effects f
+                JOIN subscription_device_events source ON source.tenant_id=f.tenant_id AND source.id=f.event_id
+                WHERE f.tenant_id=:tenant AND f.device_id=:device AND f.generation=:generation
+                  AND f.event_id IN :event_ids
+                  AND (f.type='send_text' OR (f.type='chatbot_action'
+                    AND f.payload#>>'{action,type}' IS DISTINCT FROM 'http'))
+                LIMIT :max_rows
+            """).bindparams(bindparam("event_ids", expanding=True)),
+                {**params, "event_ids": list(matches.values()), "max_rows": _EVIDENCE_EFFECT_LIMIT + 1})).mappings().all()
+            grouped = {event_id: [] for event_id in matches.values()}
+            if len(delivery) <= _EVIDENCE_EFFECT_LIMIT:
+                for row in delivery:
+                    grouped[row["event_id"]].append(row)
+            for trace, event_id in matches.items():
+                outcome = (_device_delivery_evidence(grouped[event_id], scope.settings_revision)
+                           if len(delivery) <= _EVIDENCE_EFFECT_LIMIT else "uncertain")
+                evidence[trace] = DeviceAdmissionEvidence(admission="found", delivery=outcome)
+            return evidence
+    except (HTTPException, SQLAlchemyError, RuntimeError, OverflowError):
+        return unavailable
 
 
 @router.get(DEVICE_LIST_PATH, include_in_schema=False)
@@ -470,4 +613,10 @@ async def device_ingress_review(device_id: UUID, request: Request, response: Res
         raise HTTPException(503, "Resposta não corresponde à revisão. Consulte o estado antes de repetir.")
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    return result.model_dump(mode="json")
+    body = result.model_dump(mode="json")
+    if isinstance(result, DeviceDryResult):
+        evidence = await _device_admission_evidence(result, binding, channel_key)
+        for entry in body["entries"]:
+            if entry["trace"] in evidence:
+                entry["admission_evidence"] = evidence[entry["trace"]].model_dump(exclude_none=True)
+    return body

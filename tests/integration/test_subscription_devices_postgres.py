@@ -6,6 +6,8 @@ No real channel is connected and no provider request or message is sent.
 """
 import asyncio
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -815,6 +817,77 @@ async def test_platform_operator_device_binding_is_readonly_and_current_with_rea
     with pytest.raises(HTTPException) as expired:
         await review._device_binding(device_id)
     assert expired.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_operator_admission_evidence_scopes_exact_events_and_keeps_sql_read_only(device_case, monkeypatch):
+    from app import qr_ingress_review as review
+
+    c = device_case
+    await create(c)
+    await settings(c, lambda value: value["business_hours"].update(enabled=True, outside_message="Consulta sintética"))
+    await action(c, "connect")
+    binding, key = await review._device_binding(UUID(c.device["id"]))
+    instant = datetime.now(timezone.utc).replace(microsecond=0)
+    entries = []
+
+    def retained(message, index, *, blocked_reason="expired"):
+        trace = hmac.new(key.encode(), ("orion-trace-v1:message:" + message).encode(), hashlib.sha256).hexdigest()[:20]
+        entries.append(dict(trace=trace, fingerprint="e" * 64, at=int(instant.timestamp() * 1000), sequence=index,
+            state="blocked", blocked_reason=blocked_reason, phase=None, eligible_as=["operator_attested_no_replay"]))
+        return trace
+
+    ids = {}
+    for index, message in enumerate(("Evidence-Accepted", "Evidence-Delivered", "Evidence-Pending",
+                                     "Evidence-Uncertain", "Evidence-Corrupt"), 1):
+        ids[message] = retained(message, index)
+        provider_id = "msg:" + hashlib.sha256(message.encode()).hexdigest()[:40]
+        if message.endswith("Corrupt"):
+            provider_id = "msg:" + "0" * 40
+        response = await event(c, event_id=provider_id, message_id=message, occurred_at=instant.isoformat(),
+                               phone=f"55679990000{index:02d}", text="Masked fixture")
+        effect, = response["effects"]
+        if message.endswith(("Accepted", "Delivered", "Uncertain")):
+            assert (await permit(c, effect))["authorized"]
+            if message.endswith("Uncertain"):
+                await finish(c, effect, "uncertain")
+            else:
+                await finish(c, effect, "accepted", provider_id="OUT-" + message)
+        if message.endswith("Delivered"):
+            await event(c, kind="outbound", message_id="OUT-" + message, state="delivered")
+
+    absent = retained("Evidence-Absent", 6)
+    ineligible = retained("Evidence-Business-Started", 7, blocked_reason="business_started")
+    result = review.DeviceDryResult.model_validate(dict(version=1, mode="dry_run",
+        scope={**binding, "auth_epoch": "a" * 64}, snapshot_sha256="b" * 64, entries=entries,
+        total_entries=len(entries), truncated=False, mutation=False))
+
+    async def persisted():
+        async with c.ctx.migration.connect() as db:
+            records = []
+            for table in ("subscription_devices", "subscription_device_events", "subscription_device_effects"):
+                records.append((await db.execute(text(f"SELECT to_jsonb(r) FROM {table} r WHERE tenant_id=:t "
+                    "ORDER BY id"), {"t": c.tenant})).scalars().all())
+            return records
+
+    before = await persisted()
+    evidence = await review._device_admission_evidence(result, binding, key)
+    assert {trace: item.model_dump(exclude_none=True) for trace, item in evidence.items()} == {
+        ids["Evidence-Accepted"]: {"admission": "found", "delivery": "provider_accepted"},
+        ids["Evidence-Delivered"]: {"admission": "found", "delivery": "delivered"},
+        ids["Evidence-Pending"]: {"admission": "found", "delivery": "pending"},
+        ids["Evidence-Uncertain"]: {"admission": "found", "delivery": "uncertain"},
+        ids["Evidence-Corrupt"]: {"admission": "inconsistent"},
+        absent: {"admission": "absent_at_snapshot"},
+    }
+    assert ineligible not in evidence and await persisted() == before
+    assert all(item.admission == "unavailable" for item in
+        (await review._device_admission_evidence(result, {**binding, "fence": binding["fence"] + 1}, key)).values())
+    monkeypatch.setattr(review, "_EVIDENCE_EVENT_LIMIT", 1)
+    assert all(item.admission == "unavailable" for item in
+        (await review._device_admission_evidence(result, binding, key)).values())
+    assert await persisted() == before
+
 
 @pytest.mark.asyncio
 async def test_delivery_whatsapp_connection_recovers_lost_ack_and_idle_attempt(device_case, monkeypatch):

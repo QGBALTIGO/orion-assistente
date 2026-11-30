@@ -151,3 +151,30 @@ test('operator cannot switch device after query without invalidating prepared au
   assert.equal(buttons(f.root,'Revisar liberação').length,0);
   assert.equal(f.calls.filter(call=>call[1]==='POST').length,1);
 });
+
+test('managed admission evidence distinguishes acceptance from delivery and grants no review authority',async()=>{
+  const device='40000000-0000-4000-8000-000000000001';
+  const report={...structuredClone(dry),scope:{...scope,device_id:device},
+    entries:[
+      {...dry.entries[0],blocked_reason:'expired',eligible_as:['operator_attested_no_replay'],
+        admission_evidence:{admission:'found',delivery:'provider_accepted'}},
+      {...dry.entries[0],trace:'c'.repeat(20),blocked_reason:'expired',eligible_as:['operator_attested_no_replay'],
+        admission_evidence:{admission:'absent_at_snapshot'}}
+    ],total_entries:2};
+  const f=fixture({request:async path=>path.endsWith('/ingress-devices') ?
+    {items:[{id:device,company:'Empresa sintética',name:'WhatsApp',blocked:2,stale:false}]} : report});
+  await buttons(f.root,'Buscar dispositivos com mensagens retidas')[0].fire();
+  const selector=find(f.root,item=>item.tag==='select')[0];
+  selector.value=device;await selector.fire('change');
+  await buttons(f.root,'Consultar entradas')[0].fire();
+  const paragraphs=find(f.root,item=>item.tag==='p').map(item=>item.textContent);
+  assert.ok(paragraphs.some(text=>text.includes('entrega segue sem confirmação')));
+  assert.ok(paragraphs.some(text=>text.includes('no momento da consulta')));
+  assert.ok(!paragraphs.some(text=>text.includes('recibo de entrega')));
+  assert.deepEqual(f.calls[1][2],{version:1,mode:'dry_run',operation_id:f.calls[1][2].operation_id,traces:[]});
+  const all=inputs(f.root);all[1].checked=true;
+  assert.equal(all[2].value,'');
+  await buttons(f.root,'Revisar liberação')[0].fire();
+  assert.equal(buttons(f.root,'Liberar sem reprocessar').length,0);
+  assert.equal(f.calls.length,2);
+});

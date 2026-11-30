@@ -76,6 +76,27 @@
    }catch(error){if(current(epoch))status(error.message)}
    finally{if(current(epoch)){busy=false;context.query.disabled=false;context.filter.disabled=false;context.deviceSelect.disabled=false}}
  }
+ function renderAdmissionEvidence(card,evidence){
+   if(!evidence)return;
+   const admissions={
+     found:"Admissão localizada no Orion para esta entrada.",
+     absent_at_snapshot:"Nenhuma admissão correspondente apareceu no Orion no momento da consulta.",
+     inconsistent:"O Orion encontrou dados divergentes para esta entrada.",
+     unavailable:"A consulta de admissão no Orion está indisponível."
+   };
+   const delivery={
+     none:"Nenhuma resposta vinculada consta nesta consulta.",
+     pending:"Há uma resposta vinculada pendente.",
+     uncertain:"O resultado de uma resposta vinculada é incerto.",
+     provider_accepted:"O WhatsApp aceitou uma resposta vinculada. A entrega segue sem confirmação.",
+     delivered:"Há recibo de entrega para pelo menos uma resposta vinculada."
+   };
+   if(!Object.hasOwn(admissions,evidence.admission))return;
+   card.append(node("p",admissions[evidence.admission]));
+   if(evidence.admission==="found"&&Object.hasOwn(delivery,evidence.delivery))
+     card.append(node("p",delivery[evidence.delivery]));
+   card.append(node("p","Use esta consulta como apoio à revisão. A liberação continua exigindo comprovante."));
+ }
  function renderEntries(){
    context.results.replaceChildren();context.inputs=[];
    context.results.append(node("p",snapshot.total_entries+" registro(s) na fila. "+(snapshot.truncated?"Há outros registros; use os identificadores para restringir a consulta.":"")));
@@ -83,6 +104,7 @@
      const card=node("fieldset"),legend=node("legend",new Date(entry.at).toLocaleString("pt-BR"));card.append(legend);
      card.append(node("p",(phaseNames[entry.phase]|| (entry.state==="pending"?"Recebida sem início de atendimento":
        blockedReasons[entry.blocked_reason]||"Registro antigo que exige comprovante"))+" · "+entry.trace));
+     if(context.target!==primaryEndpoint)renderAdmissionEvidence(card,entry.admission_evidence);
      if(!entry.eligible_as.length){card.append(node("p","Esta entrada não permite liberação por esta ferramenta."));context.results.append(card);continue}
      const selection=node("input");selection.type="checkbox";
      const label=node("label");label.append(selection,document.createTextNode(" Selecionar para liberar sem reprocessar"));card.append(label);

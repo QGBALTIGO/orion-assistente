@@ -1,0 +1,89 @@
+name: Qualificar a revisão das mensagens retidas
+on:
+  push:
+    branches: [codex/baltigoflix-ingress-evidence-20261130]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: baltigoflix-evidence-api
+  cancel-in-progress: false
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: orion_evidence
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-postgres-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres -d orion_evidence" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:baltigoflix-evidence-${{ github.sha }}
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/orion_evidence
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/orion_evidence
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/orion_evidence
+      SUPPORT_API_TOKEN: test-support-ci-token-of-64-characters-000000000000000000000000000
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Montar somente os arquivos da revisão
+        run: python3 scripts/package_baltigoflix_evidence_api.py --tag "$API_IMAGE" --manifest artifacts/api.json
+      - name: Exercitar a interface e a API com transporte simulado
+        run: |
+          set -euo pipefail
+          node --test qr-bridge/test/ingress-review-panel.test.mjs | tee artifacts/panel.tap
+          docker run --rm --network none --read-only --tmpfs /tmp:size=128m \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
+            --entrypoint python "$API_IMAGE" -m pytest -q -ra -p no:cacheprovider tests/unit/test_qr_ingress_review.py \
+            | tee artifacts/unit.log
+      - name: Conferir a revisão com PostgreSQL isolado e papéis reais
+        run: |
+          set -euo pipefail
+          docker run --rm --network host -e PGPASSWORD=ci-postgres-only \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/infra/postgres/init/001-roles.sql,target=/roles.sql,readonly" \
+            --entrypoint psql postgres:16 -h 127.0.0.1 -U postgres -d orion_evidence \
+            -v ON_ERROR_STOP=1 -v db_name=orion_evidence -v runtime_password=ci-runtime-only \
+            -v migrator_password=ci-migrator-only -v support_password=ci-support-only -f /roles.sql
+          docker run --rm --network host -e MIGRATION_DATABASE_URL \
+            --entrypoint python "$API_IMAGE" -m alembic upgrade head
+          docker run --rm --network host --read-only --tmpfs /tmp:size=128m \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN \
+            -e REQUIRE_POSTGRES_TESTS=1 -e META_LIVE_SEND=0 -e INBOX_SEND_ENABLED=0 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
+            --entrypoint python "$API_IMAGE" -m pytest -q -ra -p no:cacheprovider \
+            tests/integration/test_qr_ingress_review_postgres.py | tee artifacts/postgres.log
+          docker run --rm --network host --read-only --tmpfs /tmp:size=128m \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN \
+            -e REQUIRE_POSTGRES_TESTS=1 -e META_LIVE_SEND=0 -e INBOX_SEND_ENABLED=0 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
+            --entrypoint python "$API_IMAGE" -m pytest -q -ra -p no:cacheprovider \
+            tests/integration/test_subscription_devices_postgres.py -k operator_admission_evidence | tee -a artifacts/postgres.log
+          if grep -Eq '^SKIPPED' artifacts/postgres.log; then exit 1; fi
+      - name: Publicar e conferir a imagem candidata
+        run: |
+          set -euo pipefail
+          qualified=$(docker image inspect --format '{{.Id}}' "$API_IMAGE")
+          docker push "$API_IMAGE" | tee "$RUNNER_TEMP/evidence-push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' "$RUNNER_TEMP/evidence-push.log" | tail -1)
+          test "${#digest}" = 71
+          immutable="ghcr.io/qgbaltigo/orion-assistente-api@$digest"
+          docker pull "$immutable"
+          test "$(docker image inspect --format '{{.Id}}' "$immutable")" = "$qualified"
+          printf '%s %s\n' "$immutable" "$GITHUB_SHA" | tee artifacts/images.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: baltigoflix-evidence-api-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: warn
