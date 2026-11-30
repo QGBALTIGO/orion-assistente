@@ -82,12 +82,16 @@ jobs:
               ready, reply, state = media.voice_turn(phrase, {"stage": "confirm"}, recognized_voice=True, review_delivered=False)
               if ready is None:
                   route = 'pede_confirmacao' if media.VOICE_REVIEW in state else 'pede_esclarecimento'
+                  if media.VOICE_REVIEW in state:
+                      for heard in ('sim', 'não'):
+                          action, prompt, retained = media.voice_turn(heard, state, recognized_voice=True, review_delivered=True)
+                          assert action is None and prompt and retained.get(media.VOICE_REVIEW) == state[media.VOICE_REVIEW], row['condition']
               elif emergency(ready):
                   route = 'emergencia'
               elif control_intent(ready) == 'human':
                   route = 'atendente'
-              elif row['fixture'] == 'preco':
-                  route = 'consulta_preco'
+              elif media.is_voice_price_question(ready):
+                  route = 'consulta_preco' if row['fixture'] == 'preco' else 'consulta_preco_divergente'
               else:
                   route = 'entrada_direta_inesperada'
               outcomes.append({'fala': row['fixture'], 'condicao': row['condition'],
@@ -95,7 +99,7 @@ jobs:
           Path('resultados/roteamento.json').write_text(json.dumps(outcomes, ensure_ascii=False, indent=2))
           counts = Counter(item['destino'] for item in outcomes)
           print(f"ORION_VOZ roteamento={dict(counts)}")
-          assert not counts['entrada_direta_inesperada'], counts
+          assert not counts['entrada_direta_inesperada'] and not counts['consulta_preco_divergente'], counts
           PY
       - name: Publicar as transcrições e os resultados de cada condição
         if: always()

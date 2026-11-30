@@ -581,6 +581,28 @@ VOICE_NO = frozenset(
 )
 
 
+def _voice_words(body):
+    return " ".join(
+        re.findall(
+            r"[a-z0-9]+",
+            unicodedata.normalize("NFKD", body.casefold())
+            .encode("ascii", "ignore")
+            .decode(),
+        )
+    )
+
+
+def is_voice_price_question(body):
+    return bool(re.fullmatch(
+        r"(?:oi )?(?:qual (?:e )?o preco (?:d[ao])|quanto (?:custa|ta|esta)) (?:a |o |uma? )?(?:agua|gas|botijao)(?: (?:de )?(?:cinco|dez|vinte|5|10|20|p13|p20|p45)(?: litros?)?)?",
+        _voice_words(body),
+    ))
+
+
+def readback_prompt(phrase):
+    return f'Ouvi “{phrase}”. Se estiver certo, responda *sim* por escrito. Se ouvi errado, diga o que devo corrigir.'
+
+
 def voice_turn(body, state, *, recognized_voice, review_delivered):
     """A read-back must have been sent before a customer can use it as order input."""
     from app.delivery_customer_requests import control_intent
@@ -593,23 +615,21 @@ def voice_turn(body, state, *, recognized_voice, review_delivered):
             {key: val for key, val in state.items() if key != VOICE_REVIEW},
         )
     clean = " ".join(body.split())
-    words = " ".join(
-        re.findall(
-            r"[a-z0-9]+",
-            unicodedata.normalize("NFKD", clean.casefold())
-            .encode("ascii", "ignore")
-            .decode(),
-        )
-    )
+    words = _voice_words(clean)
+    if recognized_voice and is_voice_price_question(body):
+        return body, None, state
     pending = state.get(VOICE_REVIEW)
     if pending:
+        if recognized_voice and words in VOICE_YES | VOICE_NO:
+            # A second ASR result cannot authorize or reject a proposed commercial change.
+            return None, readback_prompt(pending), state
         state = {key: val for key, val in state.items() if key != VOICE_REVIEW}
         if words in VOICE_YES:
             if review_delivered:
                 return pending, None, state
             return (
                 None,
-                f"Ouvi “{pending}”. Entendi certo?",
+                readback_prompt(pending),
                 {**state, VOICE_REVIEW: pending},
             )
         if words in VOICE_NO:
@@ -626,12 +646,6 @@ def voice_turn(body, state, *, recognized_voice, review_delivered):
             "Ouvi várias informações no áudio. Pode confirmar primeiro os produtos e as quantidades?",
             state,
         )
-    # A short public-catalog question can use the existing read-only conversational path.
-    if re.fullmatch(
-        r"(?:oi )?(?:qual (?:e )?o preco (?:d[ao])|quanto (?:custa|ta|esta)) (?:a |o |uma? )?(?:agua|gas|botijao)(?: (?:de )?(?:cinco|dez|vinte|5|10|20|p13|p20|p45)(?: litros?)?)?",
-        words,
-    ):
-        return body, None, state
     if words in VOICE_YES | VOICE_NO:
         return (
             None,
@@ -644,4 +658,4 @@ def voice_turn(body, state, *, recognized_voice, review_delivered):
             "Não consegui distinguir as palavras. Pode escrever o que precisa?",
             state,
         )
-    return None, f"Ouvi “{clean}”. Entendi certo?", {**state, VOICE_REVIEW: clean}
+    return None, readback_prompt(clean), {**state, VOICE_REVIEW: clean}

@@ -29,7 +29,7 @@ from app import delivery_split_orders as split_orders
 from app import delivery_conversation_edits as cart_edits
 from app import delivery_conversation_exchange as exchange
 from app import delivery_repeat_orders as repeat_orders
-from app.delivery_product_text import LPG_TERMS, cooking_gas, cylinder_sizes, gas_order_words, item_sizes
+from app.delivery_product_text import BUNDLE, LPG_TERMS, bundle_item, cooking_gas, cylinder_sizes, gas_order_words, item_sizes
 from app.business_profile_schemas import ProfileModel
 from app.database import get_session_factory, tenant_transaction
 from app.management_schemas import normalize_phone
@@ -150,16 +150,23 @@ def selected_catalog(items):
     variants = {}
     for row in items:
         identity = str(row["variant_id"])
-        variants[identity] = {"id": identity, "name": catalog_text(row["label"]), "attributes": {}}
+        is_bundle = bundle_item(row)
+        variant_name = catalog_text(row["label"])
+        if is_bundle and not BUNDLE.search(variant_name):
+            variant_name = catalog_text(row["name"] + " " + (row.get("variant_name") or ""))
+        if cooking_gas(row) and re.fullmatch(r"\d+kg", variant_name):
+            variant_name = "botijao de " + variant_name
+        variants[identity] = {"id": identity, "name": variant_name, "attributes": {}}
         names = {catalog_text(row["name"]), catalog_text(row["label"])}
         aliases = names | {catalog_text(alias) for alias in row.get("synonyms") or []}
-        if cooking_gas(row):
+        if cooking_gas(row) and not is_bundle:
             terms = {"botijao", "botijao de cozinha"}
             aliases.update(terms)
             for size in item_sizes(row):
-                aliases.update({"p" + size, size + "kg"})
+                aliases.add("p" + size)
                 aliases.update(f"{term} {suffix}" for term in terms
                                for suffix in ("p" + size, size + "kg", "de " + size + "kg"))
+            aliases = {alias for alias in aliases if not re.fullmatch(r"\d+kg", alias)}
         if any(re.match(r"^(?:agua|garrafao de agua)\b", name) for name in names):
             aliases.update(["agua", "garrafao"])
             modifiers = {m[0] for name in names for m in re.finditer(r"\b(?:com|sem) gas\b", name)}
@@ -173,13 +180,15 @@ def selected_catalog(items):
         # packaging ("kit", "pacote de") cannot identify the merchandise.
         head = re.match(r"^[a-z]{3,}\b", catalog_text(row["name"]))
         packaging = {"kit", "combo", "pacote", "fardo", "caixa", "unidade", "saco", "pote", "garrafa", "lata", "produto"}
-        if head and head[0] not in packaging:
+        if head and head[0] not in packaging and not is_bundle:
             terms = {head[0]}
             if head[0].endswith(("as", "os")):
                 terms.add(head[0][:-1])
             sizes = {m[0] for name in names for m in re.finditer(r"\b\d+(?:[.,]\d+)?(?:ml|l|kg|g)\b", name)}
             aliases.update(terms)
             aliases.update(f"{term}{join}{size}" for term in terms for join in (" ", " de ") for size in sizes)
+        if is_bundle:
+            aliases = {alias for alias in aliases if BUNDLE.search(alias)}
         for alias in aliases:
             owners.setdefault(alias, []).append(identity)
     products: dict[str, dict] = {identity: {"id": identity, "name": "", "synonyms": [], "variants": [variant]}
@@ -207,6 +216,9 @@ def product_inquiry(value):
 
 def interpret_items(body, items, previous=None):
     value = catalog_text(body)
+    # “Não o P45” declines that specific item. Normalize the elliptical verb
+    # so the existing per-product negation rule can retain the affirmative SKU.
+    value = re.sub(r"\b(?:nao|n)\s+(?=(?:[oa]s?\s+\w|p\d{1,3}\b))", "nao quero ", value)
     catalog = [product for product in selected_catalog(items) if any(
         alias and alias in value for alias in (product["name"], *product["synonyms"],
                                                *(v["name"] for v in product["variants"])))]
@@ -215,13 +227,38 @@ def interpret_items(body, items, previous=None):
     if inquiry:
         plan = replace(plan, intent=inquiry)
 
-    for clause in re.split(r"\s+(?:e|mais)\s+|[,;](?!\d)", value):
+    options = re.split(r"\s+ou\s+", value)
+    if len(options) > 1:
+        alternatives = [interpret(part, catalog) for part in options]
+        mentions = sum(bool(part.items or part.ambiguous_products) for part in alternatives)
+        if mentions >= 2 or (mentions and re.search(r"\b(?:nao decidi|na duvida|indecis[oa]|nao sei qual)\b", value)):
+            return replace(plan, intent="choose_product", items=[], ambiguous_products=["alternativas"])
+
+    # Asking for a merchant's kit is not consent to buy its components separately.
+    if BUNDLE.search(value):
+        offered_bundles = {str(row['variant_id']) for row in items if bundle_item(row)}
+        if not any(str(line['variant_id']) in offered_bundles for line in plan.items):
+            return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, "combo solicitado"])
+
+    clauses = re.split(r"\s+(?:e|mais|mas)\s+|[,;](?!\d)", value)
+    for clause in clauses:
+        if re.match(r"\s*(?:nao|n) quero\b", clause):
+            continue
+        models = set(re.findall(r"\bmodelo(\d+)\b", clause))
+        if models and not re.search(r"\b(?:troca|devolucao|devolver|tenho|trago)\b.*\bvasilhame vazio\b", clause):
+            local = interpret(clause, catalog)
+            matched = {line['variant_id'] for line in local.items}
+            qualified = {model for row in items if str(row['variant_id']) in matched and not cooking_gas(row)
+                         for label in (row['label'], row['name'], row.get('variant_name'), *(row.get('synonyms') or ())) if label
+                         for model in re.findall(r"\bmodelo(\d+)\b", catalog_text(label))}
+            if not models <= qualified:
+                return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, clause])
         sizes = cylinder_sizes(clause)
         if not sizes or not LPG_TERMS.search(clause) or channel_catalog.ACCESSORY.search(clause):
             continue
         offered = {size for row in items if cooking_gas(row) for size in item_sizes(row)}
         if not sizes <= offered:
-            return replace(plan, ambiguous_products=[*plan.ambiguous_products, clause])
+            return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, clause])
     # An unmatched size or carbonation is not permission to substitute another SKU.
     selected = {line["variant_id"] for line in plan.items}
     for match in re.finditer(r"\b(?:agua|garrafao)(?: mineral)?(?: de)?"
@@ -232,10 +269,12 @@ def interpret_items(body, items, previous=None):
         labels = [catalog_text(row["name"] + " " + row["label"]) for row in items
                   if str(row["variant_id"]) in selected]
         if not any(all(re.search(r"\b" + re.escape(term) + r"\b", label) for term in wanted) for label in labels):
-            return replace(plan, ambiguous_products=[*plan.ambiguous_products, match[0]])
+            return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, match[0]])
     # When the customer specifies packaging, a generic name match alone
     # cannot authorize substituting a different size of juice, ice, etc.
-    for clause in re.split(r"\s+(?:e|mais)\s+|[,;](?!\d)", value):
+    for clause in clauses:
+        if re.match(r"\s*(?:nao|n) quero\b", clause):
+            continue
         sizes = re.findall(r"\b\d+(?:[.,]\d+)?(?:ml|l|kg|g)\b", clause)
         if not sizes:
             continue
@@ -249,7 +288,7 @@ def interpret_items(body, items, previous=None):
             missing = [size for size in sizes if size not in cylinder_weights
                        and not re.search(r"\b" + re.escape(size) + r"\b", label_text)]
             if missing:
-                return replace(plan, ambiguous_products=[*plan.ambiguous_products, *missing])
+                return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, *missing])
     return plan
 
 
@@ -325,8 +364,8 @@ def choose_variant(body, group, indexed):
         return line
     size = re.fullmatch(r"(?:(?:a|o|a de|o de|de)\s+)?(\d+(?:[.,]\d+)?(?:ml|l|kg))(?: para retirar)?", value)
     if size:
-        matching = [r for r in options if re.search(r"\b" + re.escape(size[1]) + r"\b",
-                    catalog_text(r["name"] + " " + r["label"]))]
+        matching = [r for r in options if re.search(r"\b" + re.escape(size[1]) + r"\b", catalog_text(r["name"] + " " + r["label"]))
+                    or (size[1].endswith("kg") and cooking_gas(r) and not bundle_item(r) and size[1][:-2] in item_sizes(r))]
         if len(matching) == 1:
             return {"variant_id": str(matching[0]["variant_id"]), "quantity": group["quantity"]}
     return None
@@ -455,6 +494,24 @@ def state_question(stage, state, shop, items):
     if stage == "offer":
         return "Quer que eu prepare seu pedido?"
     return state.get("summary") or list_products(items, datetime.now(timezone.utc))
+
+
+async def voice_price_reply(db, tenant, body):
+    """A spoken catalog inquiry reads tenant prices without entering the order state machine."""
+    shop, items = await shop_and_items(db, tenant)
+    if not shop or not items:
+        return "Não consigo consultar esse preço no catálogo da loja agora."
+    plan = interpret_items(body, items)
+    selected = {line["variant_id"] for line in plan.items}
+    if plan.ambiguous_products:
+        choices = variant_choices(plan, items)
+        if not choices:
+            return "Não encontrei essa variação no catálogo da loja. Qual tamanho ou modelo você procura?"
+        selected.update(identity for group in choices for identity in group["ids"])
+    matches = [row for row in items if str(row["variant_id"]) in selected]
+    if not matches or len(matches) > 8:
+        return "Qual tamanho ou modelo você quer consultar?"
+    return "\n".join(f"• {row['label']} — *{money(row['unit_price_cents'])}* por unidade" for row in matches)
 
 
 def information_reply(body, shop, items, state, now):
@@ -772,7 +829,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
                 "Não acenda chamas nem acione interruptores ou aparelhos elétricos na área afetada.\n\n"
                 "Em caso de emergência, ligue *193 (Corpo de Bombeiros)* a partir de um local seguro. "
                 "Não tente reparar o equipamento.\n\n"
-                "Interrompi o atendimento automático."),customer_requests.pause({}, "safety")
+                "Interrompi o atendimento automático."),customer_requests.pause(state, "safety")
     if state.get("paused"):
         if state.get("central_handoff") or not customer_requests.requested_resume(body):
             return None,state
@@ -892,6 +949,10 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         return receiving.blocked(state, options, wanted, prior.get("refused", ()))
     if info:
         return info,state
+    if re.search(r"\bou\b", value) and interpret_items(body, items).intent == "choose_product":
+        draft = cart_edits.without_offer(state)
+        draft['stage'] = 'product_alternative'
+        return "Qual dessas opções você prefere? Pode me dizer o produto e a quantidade quando decidir.", draft
     if stage == "name" and re.match(r"^(?:(?:sim|ok)[, ]+)?(?:eu )?(?:quero|queria|gostaria|preciso|vou levar|pode mandar)\b", value):
         # A customer can repeat or correct their order while we ask for a name.
         # Product requests must never be written into the customer's identity.
@@ -1064,7 +1125,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         if plan.intent in {"decline","cancel"}:
             return "Certo. Nenhum pedido foi registrado.",{}
         hints = {key: state[key] for key in ("mode", "requested_mode", "receiving_refusals", "payment_preference", "change_for_cents", "schedule_request") if key in state} if pending or pending_quantity else {}
-        if stage == "catalog_changed" and plan.intent not in {"price", "stock", "catalog"}:
+        if stage in {"catalog_changed", "product_alternative"} and plan.intent not in {"price", "stock", "catalog"}:
             hints = {key: state[key] for key in ("customer_name", "mode", "address", "payment_preference", "change_for_cents", "last_order") if key in state}
         receiving_request(hints, body, shop)
         problem = stock_problem(plan.items, indexed, now)
@@ -1125,8 +1186,6 @@ async def record_event(db, device, payload, *, recognized_voice=False):
             await events.record_late(db, params, payload)
             return {"effects":[],"duplicate":False,"ignored":"out_of_order"}
         old=last["payload"]
-        if recognized_voice and old.get("delivery_audio") is True:
-            review_delivered=old.get("delivery_prior_readback_sent") is True
         if old.get("delivery_paused") is True:
             state = {"paused": True}
             if old.get("delivery_central_handoff"):
@@ -1201,6 +1260,8 @@ async def record_event(db, device, payload, *, recognized_voice=False):
             if media.type=="audio" and not state.get("paused") and payload.kind=="audio":
                 transcribe=await inbound.can_transcribe(db,device,payload)
             reply,state=(None,state) if transcribe else inbound.media_reply(media,state)
+        elif recognized_voice and body and not state.get("paused") and inbound.is_voice_price_question(body):
+            reply=await voice_price_reply(runtime,device["tenant_id"],body)
         elif body:
             reply,state=await answer(runtime,device["tenant_id"],phone,body,state,delivered)
         elif state.get("paused"):
@@ -1234,8 +1295,6 @@ async def record_event(db, device, payload, *, recognized_voice=False):
         data["delivery_media_kind"]=media.type
         if transcribe:
             data["delivery_audio"]=True
-            if review_delivered and state.get(inbound.VOICE_REVIEW):
-                data["delivery_prior_readback_sent"]=True
     if state:
         data["delivery_state"]=channels._cipher().encrypt(json.dumps(jsonable_encoder(state),ensure_ascii=False).encode()).decode()
     if payload.ingress_order is not None:

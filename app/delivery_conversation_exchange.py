@@ -4,7 +4,7 @@ import re
 from collections import Counter
 
 from app import delivery_conversation_progress as progress
-from app.delivery_product_text import cooking_gas, cylinder_sizes, item_sizes
+from app.delivery_product_text import bundle_item, cooking_gas, cylinder_sizes, item_sizes
 from app.inventory_availability import available_quantity
 from app.qr_commerce_understanding import QUANTITY_PHRASES, norm
 
@@ -144,6 +144,9 @@ def answer_kind(body, needed, selected, refused):
 def alternative_for(original, candidate, mode):
     if not candidate or candidate.get("exchange_container_id") or (mode and not candidate.get("allow_" + mode, True)):
         return False
+    if bundle_item(original) or bundle_item(candidate):
+        if not (bundle_item(original) and bundle_item(candidate) and original.get("product_id") and original['product_id'] == candidate.get('product_id')):
+            return False
     original_is_gas, candidate_is_gas = cooking_gas(original), cooking_gas(candidate)
     if original_is_gas or candidate_is_gas:
         sizes = item_sizes(original)

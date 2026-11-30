@@ -5,6 +5,7 @@ The paid provider is substituted at its HTTP boundary. Nothing is sent to a real
 
 import asyncio
 import io
+import json
 import os
 import subprocess
 import sys
@@ -236,8 +237,8 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
     assert idem["duplicate"] is True
     assert len(seen) == 1
     if not local_voice:
-        # A second voice note may accept a read-back actually delivered for the preceding voice.
-        # Its own intermediate SQL event must not make the assistant re-ask the same question.
+        # A second ASR result could have misheard a denial. Only an independent written
+        # acknowledgment may apply an operational interpretation to the customer’s draft.
         async def affirmative_voice(audio, duration, limit):
             seen.append(duration)
             return "Isso mesmo."
@@ -256,7 +257,30 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
         )
         assert confirmed.status_code == 200, confirmed.text
         reply = await sent(confirmed.json())
-        assert "Ouvi " not in reply and "Entendi certo?" not in reply
+        assert transcript in reply and "por escrito" in reply
+        async def draft():
+            from app.qr_channels import _cipher
+            async with case.ctx.migration.connect() as db:
+                encrypted=await db.scalar(text("""SELECT payload->>'delivery_state' FROM subscription_device_events
+                    WHERE tenant_id=:t AND payload->>'phone'=:phone AND payload->>'delivery'='true'
+                    ORDER BY received_at DESC,id DESC LIMIT 1"""),{"t":case.tenant,"phone":PHONE})
+            return json.loads(_cipher().decrypt(encrypted.encode())) if encrypted else {}
+        waiting=await draft()
+        assert waiting["delivery_voice_review"]==transcript and not waiting.get("items")
+        written=await event(case,message_id="independent-typed-ack",text="Isso mesmo!")
+        assert transcript not in await sent(written)
+        before_price=await draft()
+        assert "delivery_voice_review" not in before_price
+        async def price_voice(audio,duration,limit):
+            seen.append(duration)
+            return "Qual é o preço da água de vinte litros?"
+        monkeypatch.setattr(subscription_device_audio,"_provider_transcribe",price_voice)
+        query=await event(case,message_id="voice-price",**voice)
+        price_operation=query["effects"][0];await permit(case,price_operation)
+        estimate=await upload("audio",source,"audio/ogg",{"x-orion-device-effect":price_operation["operation_id"]})
+        assert estimate.status_code==200,estimate.text
+        assert "12,50" in await sent(estimate.json())
+        assert await draft()==before_price
     broken = await event(case, message_id="voice-broken", **voice)
     bad = broken["effects"][0]
     await permit(case, bad)
@@ -282,7 +306,7 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
                 "SELECT sum(attempts) FROM subscription_device_audio_usage WHERE tenant_id=:t"
             ),
             {"t": case.tenant},
-        ) == (1 if local_voice else 2)
+        ) == (1 if local_voice else 3)
         records = (
             await db.scalars(
                 text(

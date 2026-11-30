@@ -1,0 +1,89 @@
+name: Qualificar e publicar imagens do atendimento Delivery
+on:
+  push:
+    branches: [codex/delivery-publicacao-20261130]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: delivery-dialogue-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/codex/delivery-publicacao-20261130'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: barber_saas_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-postgres-only
+        ports: ['5432:5432']
+        options: --health-cmd 'pg_isready -U postgres -d barber_saas_e2e' --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd 'redis-cli ping' --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      API_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:121f48cd09cb2a2dd923eef5edf3e826bc3f842f5ea6c4e1553ceb131dc34386
+      BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4580a86c16bb345fa4a25c937d9e025ad4359b871a5b09b416dd6c7d539d7c10
+      API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:atendimento-${{ github.sha }}
+      BRIDGE_IMAGE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge:atendimento-${{ github.sha }}
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/barber_saas_e2e
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/barber_saas_e2e
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/barber_saas_e2e
+      REDIS_URL: redis://127.0.0.1:6379/15
+      SUPPORT_API_TOKEN: synthetic-delivery-assistant-test-token-never-use-in-production
+      REQUIRE_POSTGRES_TESTS: '1'
+      PANEL_EMAIL_ENABLED: '0'
+      PANEL_EMAIL_LIVE_SEND: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Construir sobre as imagens publicadas da API e da ponte
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/runtime
+          python scripts/package_delivery_dialogue_candidate.py --service api --base-image "$API_BASE" --base-ref 00e2948286b7700e173b64197d929e76e804120c --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json
+          python scripts/package_delivery_dialogue_candidate.py --service bridge --base-image "$BRIDGE_BASE" --base-ref 6c0b1c6d8a74d0f7bd2c8be5d9b61e383bdc543c --revision "$GITHUB_SHA" --tag "$BRIDGE_IMAGE" --manifest artifacts/runtime/bridge-files.json
+      - name: Preparar gerador de PDFs sintéticos separado da aplicação
+        run: python -m pip install --target "$RUNNER_TEMP/orion-runtime-test-deps" --no-deps reportlab==4.4.9 charset-normalizer==3.5.2
+      - name: Testar as imagens finais com PostgreSQL e Redis isolados
+        run: bash scripts/qualify_delivery_runtime_images.sh
+      - name: Registrar imagens aprovadas por digest
+        run: |
+          set -euo pipefail
+          for image in "$API_IMAGE" "$BRIDGE_IMAGE"; do
+            test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+            docker push "$image" | tee "$RUNNER_TEMP/pushed.log"
+            digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' "$RUNNER_TEMP/pushed.log" | tail -1)
+            test "${#digest}" = 71
+            immutable="${image%:*}@$digest"
+            docker pull "$immutable"
+            test "$(docker image inspect --format '{{.Id}}' "$immutable")" = "$(docker image inspect --format '{{.Id}}' "$image")"
+            echo "$immutable $GITHUB_SHA" >> "$RUNNER_TEMP/orion-tested-images"
+          done
+          test "$(wc -l < "$RUNNER_TEMP/orion-tested-images")" -eq 2
+          cp "$RUNNER_TEMP/orion-tested-images" artifacts/runtime/images.txt
+          while read -r immutable revision; do
+            echo "QUALIFIED_IMAGE $immutable $revision"
+          done < artifacts/runtime/images.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: delivery-runtime-${{ github.sha }}
+          path: artifacts/runtime
