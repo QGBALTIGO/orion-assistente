@@ -110,3 +110,7 @@ A reprodução em PostgreSQL falhou com HTTP 409 na renovação da posse do cana
 | 500 | 500 | 168 | 336 ms | 53,78 s | 228,98 s |
 
 Com 500 clientes em dois canais, o ensaio registrou cinco conexões e uma espera por bloqueio nos picos amostrados, sem erros de processamento. Os resultados incluem recibos de envio simulados e conferência independente de pedidos e reservas no banco descartável. O ensaio com duas filas por canal terminou a carga mais cedo e aumentou a espera pela primeira resposta. Mantive uma fila por canal, com o menor p95 de primeira resposta entre as duas correções. A qualificação das imagens passou a exigir também as rodadas de 200 e 500 clientes.
+
+No WhatsApp Web, a Astra respondeu a uma consulta nova de preço e horário com o preço de R$ 10,00 e o local fictício de retirada. A resposta deixou o horário em aberto. Em outro teste, a Astra apresentou o resumo de uma unidade com pagamento em dinheiro e utilizou as opções de confirmação e cancelamento por texto. Após receber “NÃO”, confirmou o cancelamento e informou que nenhum pedido havia sido registrado. O teste atingiu a versão publicada. O cliente Web não anexou os arquivos sintéticos, e os botões nativos da revisão candidata seguem sem verificação no WhatsApp.
+
+O Railway recusou criar o serviço de teste pelo limite do plano. A prévia da loja usa um banco local e catálogo fictício. A API de produção possui uma publicação fiscal pendente no mesmo serviço, verificada no Railway. A revisão de Delivery permanece no PR 415 durante a homologação.
