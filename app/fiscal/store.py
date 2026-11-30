@@ -207,7 +207,7 @@ async def order_readiness(db, tenant, order_id):
     est = await establishment(db, tenant)
     state = await rows(
         db,
-        """SELECT status,revision,sales_channel,mode FROM commercial_orders
+        """SELECT status,revision FROM commercial_orders
         WHERE tenant_id=:t AND id=:o AND origin='delivery' FOR SHARE""",
         t=tenant,
         o=order_id,
@@ -289,8 +289,8 @@ async def order_readiness(db, tenant, order_id):
         "order_id": order_id,
         "order_revision": order["revision"],
         "order_status": order["status"],
-        "sales_channel": order["sales_channel"],
-        "mode": order["mode"],
+        "sales_channel": sale["sales_channel"],
+        "mode": sale["mode"],
         "items": len(sale["items"]),
         "missing_profiles": missing,
         "existing_draft": existing[0] if existing else None,
