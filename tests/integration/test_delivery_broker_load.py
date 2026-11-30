@@ -286,17 +286,23 @@ async def client_conversation(case, index, clients, gate, timing, counters, outc
     counters["completed_conversations"] += 1
 
 
-async def verify_orders(cases, expected, previous, attempts, deferred):
+async def verify_round_capacity(cases, expected, previous, attempts, deferred):
+    committed = Counter(tenant for tenant, _ in expected)
+    for case in cases:
+        async with case.ctx.migration.connect() as conn:
+            # A full shop may decline a purchase. Derive the required number
+            # of admissions from its persisted limit and the scripted demand.
+            limit = await conn.scalar(text("""SELECT (settings->>'max_open_orders')::integer
+                FROM delivery_storefronts WHERE tenant_id=:t"""), {"t": case.tenant})
+        admitted = min(attempts[case.tenant], max(0, limit - previous[case.tenant]))
+        assert committed[case.tenant] == previous[case.tenant] + admitted
+        assert deferred[case.tenant] == attempts[case.tenant] - admitted
+
+
+async def verify_orders(cases, expected):
     for case in cases:
         want = {phone: values for (tenant, phone), values in expected.items() if tenant == case.tenant}
         async with case.ctx.migration.connect() as conn:
-            # A full shop may decline a purchase. Derive how many must succeed
-            # from its stored operator configuration and the scripted demand.
-            limit = await conn.scalar(text("""SELECT (settings->>'max_open_orders')::integer
-                FROM delivery_storefronts WHERE tenant_id=:t"""), {"t": case.tenant})
-            admitted = min(attempts[case.tenant], max(0, limit - previous[case.tenant]))
-            assert len(want) == previous[case.tenant] + admitted
-            assert deferred[case.tenant] == attempts[case.tenant] - admitted
             rows = (await conn.execute(text("""SELECT q.contact_e164,q.customer_name,q.total_cents,
                     o.payment_status,o.status,d.intake_channel,cu.whatsapp_e164
                 FROM commercial_orders o
@@ -343,7 +349,8 @@ async def run_round(cases, clients, orders, cache):
     errors = [str(item)[:350] for item in results if isinstance(item, BaseException)][:3]
     db_ok = True
     try:
-        await verify_orders(cases, orders, previous, attempts, deferred)
+        await verify_round_capacity(cases, orders, previous, attempts, deferred)
+        await verify_orders(cases, orders)
     except AssertionError as exc:
         db_ok = False
         errors.append("independent SQL verifier: " + str(exc)[:250])
