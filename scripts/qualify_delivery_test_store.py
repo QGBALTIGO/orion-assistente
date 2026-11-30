@@ -22,6 +22,7 @@ TITLE = "Distribuidora Orion - Ambiente de Testes"
 OPERATOR = TenantAccess("support")
 TEST_PHONE = "+5567900000173"  # Never passed to messaging or the broker.
 PRODUCTS = (
+    ("p13", "Botijão de gás P13", "GLP", 9500, 5),
     ("agua10", "Água mineral 10 L", "Água", 750, 12),
     ("gelo5", "Gelo em cubos 5 kg", "Gelo", 1200, 8),
     ("suco1", "Suco de uva 1 L", "Bebidas", 900, 6),
@@ -144,11 +145,10 @@ async def exercise(db, tenant):
     _, mixed = await say("Quero dois gelos e um suco para retirar")
     require(len(mixed.get("items", [])) == 2 and mixed.get("mode") == "pickup", "carrinho misto")
     reply, parts = await say("Queria pedir um gás e um água")
-    require("botijões" in reply and "choices" in parts, "pedido com GLP e tamanhos de água")
-    reply, partial = await say("20 litros", parts)
-    require("continuar só" in reply and partial.get("partial_items") == water.items, "consentimento para a parte disponível")
-    _, accepted = await say("sim", partial)
-    require(accepted.get("items") == water.items, "água após aceitação do pedido parcial")
+    require("choices" in parts, "pedido com GLP e tamanhos de água")
+    _, chosen = await say("20 litros", parts)
+    require({line["variant_id"]: line["quantity"] for line in chosen.get("items", [])} ==
+            {water_id: 1, str(by_sku["ORION-QA-P13"]["variant_id"]): 1}, "botijão e água no mesmo carrinho")
     reply, absent = await say("Quero suco de 5 litros")
     require("Não encontrei essa variação" in reply and not absent.get("items"), "volume fora do catálogo")
     report("CONVERSAS", {"pedido_misto_com_glp": True, "volume_inexistente": True, "pedidos_de_agua_do_print": 3, "outras_categorias": 4,

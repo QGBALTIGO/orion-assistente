@@ -206,8 +206,10 @@
     function editItem(source) {
       if (!source) return;
       const entry = state.items.find(item=>item.variant_id===source.variant_id);
-      const kinds = state.offering==='gas_agua'?publicKinds.slice(0,1):publicKinds;
-      const kind = entry?.kind || (source.category==='Água'?'water':
+      const isGas = source.cooking_gas || entry?.cooking_gas;
+      const kinds = isGas ? [['household','Gás de cozinha']] :
+        state.offering==='gas_agua'?publicKinds.slice(0,1):publicKinds;
+      const kind = isGas ? 'household' : entry?.kind || (source.category==='Água'?'water':
         source.category==='Alimentos preparados'?'prepared_food':kinds[0][0]);
       const label = source.variant_name==='Unidade'?source.name:source.name+' · '+source.variant_name;
       openEditor(entry?'Editar exibição do produto':'Selecionar produto para a loja',

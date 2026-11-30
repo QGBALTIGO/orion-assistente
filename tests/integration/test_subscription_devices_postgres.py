@@ -393,14 +393,14 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
                 revision=0,slug="wa-"+uuid4().hex[:12],title="Distribuidora teste",enabled=False,
                 allow_pickup=True,pickup_details="Depósito",payment_methods=["cash","pix"],items=[]))
     status=(await c.client.get(config)).json()
-    assert status["eligible_products"]==3
+    assert status["eligible_products"]==4
     async with c.ctx.runtime() as db:
         async with tenant_transaction(db,c.tenant):
             catalogue=await catalog.list_items(db,c.tenant,search="",category="",status_filter="all",
                 low_stock=False,offset=0,include_channels=True)
             statuses={r["name"]:r["whatsapp_catalogue_status"] for r in catalogue["items"]}
             assert statuses == {"Água mineral 20 L":"ready", "Gelo em cubos":"ready", "Regulador de gás":"ready",
-                                "Botijão P13":"restricted", "Suco de uva":"disabled"}
+                                "Botijão P13":"ready", "Suco de uva":"disabled"}
             assert (await store.store_state(db,c.tenant))["items"] == []
     activated=await c.client.put(config,json={"enabled":True,"expected_revision":status["revision"]})
     assert activated.status_code==200,activated.text
@@ -427,14 +427,17 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
                 JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id) WHERE d.tenant_id=:t"""),
                 {"t":c.tenant})).all()
 
-    assert "botijões" in await talk("Quero gás P13")
+    assert "R$ 12,50" in await talk("Quanto custa o gás P13?")
     listing = await talk("Catálogo")
     assert all(name in listing for name in ("Água mineral 20 L","Gelo em cubos","Regulador de gás"))
-    assert "Botijão P13" not in listing and "Suco de uva" not in listing
+    assert "Botijão P13" in listing and "Suco de uva" not in listing
     other_contact = "5567999999904"
     mixed = await talk("Queria pedir um gás e um água",contact=other_contact)
-    assert "Quer continuar só com *1 × Água mineral 20 L*" in mixed and "botijões" in mixed
-    assert "nome" in await talk("sim",contact=other_contact)
+    assert "nome" in mixed.lower(), mixed
+    await talk("Cliente de homologação", contact=other_contact)
+    await talk("retirada", contact=other_contact)
+    mixed_summary = await talk("dinheiro, sem troco", contact=other_contact)
+    assert all(value in mixed_summary for value in ("Botijão P13", "Água mineral 20 L", "R$ 25,00")), mixed_summary
     assert await orders() == []
     assert "Cancelei" in await talk("desistir",contact=other_contact)
     assert "desconto" in (await talk("Tem desconto? Posso retirar?")).lower()
@@ -545,6 +548,25 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
         assert "R$ 37,50" in await talk("pix",contact=another)
         assert "registrado" in await talk("CONFIRMO",contact=another)
         assert sorted(await orders())==[("whatsapp",2500,"confirmed"),("whatsapp",3750,"confirmed")]
+    gas_contact = "5567900000130"
+    assert "nome" in (await talk("Manda 2 P13", contact=gas_contact)).lower()
+    await talk("Cliente do gás", contact=gas_contact)
+    await talk("retirada", contact=gas_contact)
+    gas_summary = await talk("dinheiro, troco pra 100 reais", contact=gas_contact)
+    assert all(term in gas_summary for term in ("2 × Botijão P13", "R$ 25,00", "R$ 75,00")), gas_summary
+    confirmation = uuid4().hex
+    assert "registrado" in await talk("CONFIRMO", contact=gas_contact, message=confirmation)
+    replay = await event(c, phone=gas_contact, text="CONFIRMO", message_id=confirmation)
+    assert replay["duplicate"] and not replay["effects"]
+    async with c.ctx.migration.connect() as db:
+        gas_orders = (await db.execute(text("""SELECT o.status,o.payment_status,q.total_cents,i.reserved_quantity
+            FROM commercial_orders o JOIN commercial_quotes q ON (q.tenant_id,q.id)=(o.tenant_id,o.quote_id)
+            JOIN commercial_quote_items qi ON (qi.tenant_id,qi.quote_id)=(q.tenant_id,q.id)
+            JOIN commercial_variants v ON (v.tenant_id,v.id)=(qi.tenant_id,qi.variant_id)
+            JOIN commercial_inventory i ON (i.tenant_id,i.variant_id)=(v.tenant_id,v.id)
+            WHERE o.tenant_id=:t AND q.contact_e164=:phone AND v.sku='botijao'"""),
+            {"t": c.tenant, "phone": "+" + gas_contact})).all()
+    assert gas_orders == [("confirmed", "not_verified", 2500, 2)]
     paused=await c.client.put(config,json={"enabled":False,"expected_revision":c.device["revision"]})
     assert paused.status_code==200,paused.text
     c.device["revision"]=paused.json()["revision"]

@@ -28,7 +28,7 @@ from app.delivery_catalog import order_lines, run_once
 from app.delivery_product_media import image_url, product_image_response, tenant_photo
 from app.delivery_orders import OrderEstimate, OrderItems, priced_order
 from app.inventory_availability import available_quantity
-from app.delivery_product_text import RESTRICTED, normalized_text
+from app.delivery_product_text import LPG_TERMS, RESTRICTED, cooking_gas, normalized_text
 from app.business_profile_schemas import BusinessHours, ProfileModel
 from app.http_json import json_response
 from app.management_schemas import MAX_MONEY, normalize_phone
@@ -192,16 +192,20 @@ def configured_public(tenant, niche):
     return delivery_preview_enabled(tenant, niche) and str(tenant) in {value.strip() for value in values}
 
 
-def eligible(offering, item, *source_fields):
-    combined = " ".join(normalized_text(value) for value in (item.label, item.description, *source_fields))
-    combined = re.sub(r"\bagua\s+(?:com|sem)\s+gas\b", "agua", combined)
+def eligible(offering, item, source):
+    fields = ("name", "variant_name", "product_description", "category", "brand", "sku")
+    combined = " ".join(normalized_text(value) for value in
+                        (item.label, item.description, *(source.get(key) for key in fields)))
+    combined = re.sub(r"\baguas?(?:\s+miner(?:al|ais))?\s+(?:com|sem)\s+gas\b", "agua", combined)
+    if cooking_gas({**source, "label": item.label, "description": item.description}):
+        return item.kind == "household" and not RESTRICTED.search(LPG_TERMS.sub(" ", combined))
     return (not RESTRICTED.search(combined)
             and (offering != "gas_agua" or item.kind == "water" and bool(re.search(r"\bagua\b", combined))))
 
 
 PRODUCTS = """
     SELECT v.id AS variant_id,p.revision AS product_revision,v.revision AS variant_revision,
-        p.name,v.name AS variant_name,p.description AS product_description,d.category,
+        p.name,v.name AS variant_name,v.sku,p.description AS product_description,d.category,
         p.active AND v.active AS active,v.price_kind,v.unit_price_cents,
         d.allow_storefront,d.allow_pickup,d.allow_delivery,m.brand,m.preset_image,m.photo_url
     FROM commercial_variants v
@@ -212,7 +216,7 @@ PRODUCTS = """
 """
 ITEMS = """
     SELECT s.variant_id,s.label,s.description,s.kind,s.product_revision,s.variant_revision,
-        v.unit_price_cents,p.name,v.name AS variant_name,p.description AS product_description,d.category,s.sort_order,
+        v.unit_price_cents,p.name,v.name AS variant_name,v.sku,p.description AS product_description,d.category,s.sort_order,
         d.allow_pickup,d.allow_delivery,d.exchange_container_id,m.brand,m.preset_image,m.photo_url,
         i.mode,i.source,i.observed_at,i.valid_until,i.quantity_on_hand,i.reserved_quantity
     FROM delivery_storefront_items s
@@ -253,6 +257,7 @@ async def store_state(db, tenant):
         SELECT s.variant_id,s.product_revision,s.variant_revision,s.label,s.description,s.kind,
             p.active AND v.active AND v.price_kind='fixed' AND d.allow_storefront AND
             s.product_revision=p.revision AND s.variant_revision=v.revision AS selection_valid,
+            p.name,v.name AS variant_name,p.description AS product_description,v.sku,d.category,
             m.preset_image,m.photo_url
         FROM delivery_storefront_items s
         JOIN commercial_variants v ON (v.tenant_id,v.id)=(s.tenant_id,s.variant_id)
@@ -272,6 +277,7 @@ async def store_state(db, tenant):
     current = {**defaults, **row["settings"], **{key: row[key] for key in ("slug", "enabled", "revision")}} if row else defaults
     available = configured_public(tenant, shop["niche"])
     selections = [{**{key: item[key] for key in PublicItem.model_fields}, "selection_valid": bool(item["selection_valid"]),
+                   "cooking_gas": cooking_gas(item),
                    "image_url": image_url(tenant, item["preset_image"], item["photo_url"])} for item in items]
     return {**current, "items": selections, "publication_available": available,
             "public_url": canonical_public_origin() + "/loja/" + current["slug"] if current["enabled"] and available else None,
@@ -285,7 +291,8 @@ async def operator_items(db, tenant, search, offset):
         AND (:search='' OR position(lower(:search) in lower(concat_ws(' ',p.name,v.name)))>0)
         ORDER BY lower(p.name),lower(v.name),v.id LIMIT 26 OFFSET :offset
     """), {"tenant": tenant, "search": search, "offset": offset})).mappings().all()
-    return {"items": [{**row, "image_url": image_url(tenant, row["preset_image"], row["photo_url"])}
+    return {"items": [{**row, "cooking_gas": cooking_gas(row),
+                       "image_url": image_url(tenant, row["preset_image"], row["photo_url"])}
                       for row in rows[:25]], "has_more": len(rows) > 25}
 
 
@@ -335,8 +342,7 @@ async def save_store(db, tenant, access, payload):
             if item.model_dump() == old_selections.get(item.variant_id):
                 continue  # Keep an unchanged, hidden selection while repairing another one.
             commerce.conflict("Um produto foi alterado ou ficou indisponível. Selecione novamente a variação.")
-        if not eligible(shop["offering"], item, source["name"], source["variant_name"],
-                        source["product_description"], source["category"], source["brand"]):
+        if not eligible(shop["offering"], item, source):
             raise HTTPException(422, "A loja pública aceita somente as categorias de produtos autorizadas")
     await db.execute(text("""
         INSERT INTO delivery_storefronts (tenant_id,slug,enabled,revision,settings)
@@ -445,8 +451,7 @@ def is_open(shop, now):
 
 def available_item(shop, row):
     return eligible(shop["offering"], PublicItem.model_validate(
-        {key: row[key] for key in PublicItem.model_fields}),
-        row["name"], row["variant_name"], row["product_description"], row["category"], row["brand"])
+        {key: row[key] for key in PublicItem.model_fields}), row)
 
 
 def public_json(value, status=200):
@@ -532,6 +537,7 @@ async def catalogue(db, tenant, shop):
         items.append({
             **{key: row[key] for key in ("variant_id", "label", "description", "kind", "unit_price_cents",
                                         "allow_pickup", "allow_delivery", "brand")},
+            "display_kind": "cooking_gas" if cooking_gas(row) else row["kind"],
             "available": stock > 0, "available_quantity": min(max(stock, 0), 100),
             "requires_exchange": row["exchange_container_id"] is not None,
             "image_url": image_url(tenant, row["preset_image"], row["photo_url"]),

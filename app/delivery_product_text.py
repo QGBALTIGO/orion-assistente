@@ -8,6 +8,74 @@ RESTRICTED = re.compile(
     r"cervejas?|vinhos?|destilados?|whisky|vodka|cachaca|medicamentos?)\b"
 )
 
+LPG_TERMS = re.compile(r"\b(?:gas|gaz|glp|botij(?:ao|oes)|buj(?:ao|oes)|p[\s-]?(?:2|5|8|13|45))\b")
+CYLINDER_SIZE = re.compile(r"\bp[\s-]?(\d{1,3})\b|\b(\d{1,3})\s*(?:kg|quilos?)\b")
+OTHER_FUEL = re.compile(
+    r"\b(?:industria[l]|industriais|medicin(?:al|ais)|empilhadeiras?|veicular|automotivo|"
+    r"a granel|acetileno|oxigenio|nitrogenio|hidrogenio|helio|natural|gasolina|querosene|"
+    r"propano|butano|diesel|p[ -]?20)\b"
+)
+NON_REFILL = re.compile(r"\b(?:regulador(?:es)?|mangueiras?|registros?|adaptador(?:es)?|"
+                        r"suportes?|carrinhos?|capas?|aguas?|vazi[oa]s?)\b|^\s*(?:fogao|fogoes|casco[s]?)\b")
+EXCHANGE_NOTE = re.compile(r"\b(?:com troca|(?:com\s+)?devolucao)(?:\s+(?:de|do|da))?"
+                           r"(?:\s+(?:casco|botijao|vasilhame|cilindro))?(?:\s+vazio)?\b")
+GAS_REFERENCE = re.compile(
+    r"(?P<water>\bagua(?: miner(?:al|ais))? (?:com|sem) gas\b)|"
+    r"(?P<part>\b(?:mangueiras?|regulador(?:es)?|registros?|adaptador(?:es)?|capas?|"
+    r"cascos?|suportes?|carrinhos?|valvulas?)\s+(?:(?:de|do|para|pra|pro)\s+(?:o\s+)?)?"
+    r"(?:botijao(?: de gas)?|gas|glp)(?:\s+(?:p\d+|\d+\s*kg))?\b|"
+    r"\bbotijao(?: de gas)? vazio\b)|"
+    r"\b(?:botijao de gas|gas(?: de cozinha)?|glp|botijao)\b"
+)
+
+
+def gas_order_words(value):
+    """Keep a cylinder ordered by itself distinct from gas mentioned in another item's name."""
+    def replace(match):
+        if match["water"]:
+            return match[0]
+        if match["part"]:
+            return re.sub(r"\b(?:botijao(?: de gas)?|gas|glp)\b", "vasilhame",
+                          CYLINDER_SIZE.sub(lambda size: "modelo" + (size[1] or size[2]), match[0]))
+        return "botijao"
+    return GAS_REFERENCE.sub(replace, value)
+
 
 def normalized_text(value):
     return "".join(c for c in unicodedata.normalize("NFKD", value or "") if not unicodedata.combining(c)).casefold()
+
+
+def cylinder_sizes(value):
+    return {first or second for first, second in CYLINDER_SIZE.findall(value)}
+
+
+def item_sizes(row):
+    identity = " ".join(row.get(key) or "" for key in ("name", "variant_name", "sku"))
+    return cylinder_sizes(normalized_text(identity).replace("_", " "))
+
+
+def cooking_gas(row):
+    """Identify the refill from ERP identity, before applying the merchant's channel flags."""
+    identity = normalized_text(" ".join(row.get(key) or "" for key in ("name", "variant_name"))).replace("_", " ")
+    category = normalized_text(row.get("category")).strip()
+    sku = normalized_text(row.get("sku")).replace("_", " ")
+    title = normalized_text(row.get("label") or row.get("name"))
+    source = " ".join([identity, category, sku, normalized_text(row.get("product_description")),
+                       normalized_text(row.get("description"))])
+    if (OTHER_FUEL.search(source) or NON_REFILL.search(EXCHANGE_NOTE.sub("", identity))
+            or NON_REFILL.search(EXCHANGE_NOTE.sub("", title))):
+        return False
+    if re.search(r"\b(?:vazio|vazia|somente (?:o )?casco)\b", category):
+        return False
+    sizes = item_sizes(row)
+    if sizes - {"2", "5", "8", "13", "45"}:
+        return False
+    explicit = bool(re.search(r"\b(?:gas|glp|botijao)(?: de| para)? cozinha\b", identity))
+    if "45" in sizes and not (explicit or re.search(r"\bcozinha[s]?\b", source)):
+        return False
+    gas_category = category in {"gas", "glp", "gas de cozinha", "botijoes", "gas glp"}
+    if explicit:
+        return True
+    if LPG_TERMS.search(identity):
+        return bool(sizes) or gas_category
+    return gas_category and bool(sizes) and bool(re.search(r"\b(?:recarga|carga)\b", identity))
