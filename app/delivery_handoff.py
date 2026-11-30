@@ -14,27 +14,41 @@ async def change_mode(db, tenant, row, mode):
         {"mode": mode, "t": tenant, "id": row["id"]})
 
 
-async def start(db, device, phone, payload, body, state, media, *, emergency=False):
+async def start(db, device, phone, payload, body, state, media, *, emergency=False, voice_source_id=None):
     tenant, channel = device["tenant_id"], device["channel_id"]
     kind = media.type if media else ("interactive" if payload.selection_id else "text")
     record = body or {"audio": "[Áudio]", "image": "[Imagem]", "document": "[Documento]",
                       "location": "[Localização fixa]", "live_location": "[Localização em tempo real]",
                       "sticker": "[Figurinha]", "interactive": "[Resposta a uma opção]"}.get(kind, "[Mídia]")
-    await inbox_runtime.record_inbound(db, tenant, channel, phone, payload.message_id or payload.event_id,
-        (payload.text or record)[:1500], kind if kind in {"text", "audio"} else "unsupported",
-        payload.occurred_at, envelope={"version": 1, "kind": kind, "delivery_device_id": str(device["id"])},
-        detect_handoff=False)
+    envelope = {"version": 1, "kind": kind, "delivery_device_id": str(device["id"])}
+    external = voice_source_id or payload.message_id or payload.event_id
+    if voice_source_id:
+        # Keep the transcription on the original audio. Never submit ASR text as a
+        # new customer message: the inbox applies consent rules on new messages.
+        kind, record = "audio", "[Áudio]"
+        envelope["kind"] = kind
+    await inbox_runtime.record_inbound(db, tenant, channel, phone, external,
+        (record if voice_source_id else payload.text or record)[:1500], kind if kind in {"text", "audio"} else "unsupported",
+        payload.occurred_at, envelope=envelope, detect_handoff=False)
     row = await inbox_control.lock_control(db, tenant, channel, phone)
+    if voice_source_id:
+        await db.execute(text("""UPDATE inbox_messages
+            SET body=:label,envelope=envelope || jsonb_build_object('source','speech_recognition',
+                    'source_message_id',CAST(:external AS text)),updated_at=clock_timestamp()
+            WHERE tenant_id=:t AND control_id=:control AND direction='in' AND source='customer'
+                AND kind='audio' AND external_id=:external AND envelope->>'delivery_device_id'=:device"""),
+            {"label": ("[Transcrição automática do áudio] " + (payload.text or ""))[:1500],
+             "t": tenant, "control": row["id"], "external": external, "device": str(device["id"])})
     if row["mode"] == "human" and not row["assigned_account_id"] and not row["pending_operation"]:
-        if state.get("central_handoff") and requests.requested_resume(body or ""):
+        if not voice_source_id and state.get("central_handoff") and requests.requested_resume(body or ""):
             await change_mode(db, tenant, row, "ai")
             row = {**row, "mode": "ai"}
     if row["mode"] != "ai":
         if emergency:
-            await save_context(db, tenant, row["id"], payload.message_id or payload.event_id,
+            await save_context(db, tenant, row["id"], external,
                 "Relato de risco imediato durante atendimento humano. Verifique a segurança do cliente.")
         elif media and media.subject in {"receipt", "scheduled_receipt"}:
-            await save_context(db, tenant, row["id"], payload.message_id or payload.event_id,
+            await save_context(db, tenant, row["id"], external,
                 "Arquivo de pagamento recebido durante o atendimento humano. " + receipt_note(media.model_dump(mode="json")))
         return row, {**requests.pause(state, state.get("handoff_reason", "operator")), "central_handoff": True}, True
     if state.get("central_handoff"):

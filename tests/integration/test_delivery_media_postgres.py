@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import text
 from test_delivery_catalog_postgres import complete_delivery_setup, new_product
@@ -45,6 +46,26 @@ pytestmark = pytest.mark.integration
 PHONE = "5567999999901"
 
 
+@pytest_asyncio.fixture
+async def media_device(device_case):  # noqa: F811 - imported pytest fixture
+    try:
+        yield device_case
+    finally:
+        async with device_case.ctx.migration.begin() as db:
+            for table in (
+                "inbox_control_events",
+                "inbox_reads",
+                "inbox_messages",
+                "inbox_controls",
+                "inbox_channel_links",
+                "contact_consents",
+            ):
+                await db.execute(
+                    text(f"DELETE FROM {table} WHERE tenant_id=:t"),
+                    {"t": device_case.tenant},
+                )
+
+
 @pytest.mark.parametrize(
     "local_voice",
     [
@@ -61,11 +82,11 @@ PHONE = "5567999999901"
 )
 @pytest.mark.asyncio
 async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_state(
-    device_case,  # noqa: F811 - imported pytest fixture
+    media_device,
     monkeypatch,
     local_voice,
 ):
-    case = device_case
+    case = media_device
     async with case.ctx.migration.begin() as db:
         await db.execute(
             text("""UPDATE business_onboarding SET configuration=configuration ||
@@ -194,6 +215,7 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
         )
     )["effects"] == []
     await setting(True)
+    monkeypatch.setenv("INBOX_CONTROL_ENABLED", "1")
     transcript = "Quero dois botijões. Na verdade um só."
     seen = []
 
@@ -303,6 +325,44 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
         assert estimate.status_code == 200, estimate.text
         assert "12,50" in await sent(estimate.json())
         assert await draft() == before_price
+
+        async def contact_consent():
+            async with case.ctx.migration.connect() as db:
+                result = await db.execute(
+                    text("""SELECT marketing_opt_in,operational_opt_in,birthday_opt_in,updated_at
+                    FROM contact_consents WHERE tenant_id=:t AND contact_e164=:phone"""),
+                    {"t": case.tenant, "phone": "+" + PHONE},
+                )
+                return result.one_or_none()
+
+        original_consent = await contact_consent()
+
+        async def preference_voice(audio, duration, limit):
+            seen.append(duration)
+            return "Não quero mensagens promocionais."
+
+        monkeypatch.setattr(
+            subscription_device_audio, "_provider_transcribe", preference_voice
+        )
+        preference = (await event(case, message_id="voice-preference", **voice))[
+            "effects"
+        ][0]
+        await permit(case, preference)
+        reading = await upload(
+            "audio",
+            source,
+            "audio/ogg",
+            {"x-orion-device-effect": preference["operation_id"]},
+        )
+        assert reading.status_code == 200, reading.text
+        assert "por escrito" in await sent(reading.json())
+        assert await contact_consent() == original_consent
+        acknowledged = await event(
+            case, message_id="independent-preference-confirmation", text="Sim"
+        )
+        assert "Interrompi as mensagens promocionais" in await sent(acknowledged)
+        committed = await contact_consent()
+        assert committed is not None and committed.marketing_opt_in is False
     broken = await event(case, message_id="voice-broken", **voice)
     bad = broken["effects"][0]
     await permit(case, bad)
@@ -323,12 +383,39 @@ async def test_authenticated_delivery_media_permission_ocr_voice_and_durable_sta
             )
             == 0
         )
+        assert (
+            await db.scalar(
+                text(
+                    "SELECT count(*) FROM delivery_storefront_orders WHERE tenant_id=:t"
+                ),
+                {"t": case.tenant},
+            )
+            == 0
+        )
         assert await db.scalar(
             text(
                 "SELECT sum(attempts) FROM subscription_device_audio_usage WHERE tenant_id=:t"
             ),
             {"t": case.tenant},
-        ) == (1 if local_voice else 3)
+        ) == (1 if local_voice else 4)
+        origin = (
+            (
+                await db.execute(
+                    text("""SELECT i.kind,i.body,i.envelope FROM inbox_messages i
+                JOIN inbox_controls c ON (c.tenant_id,c.id)=(i.tenant_id,i.control_id)
+               WHERE i.tenant_id=:t AND c.contact_e164=:phone AND i.direction='in'
+                 AND i.envelope->>'source_message_id'='voice-1'"""),
+                    {"t": case.tenant, "phone": "+" + PHONE},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert (
+            origin["kind"] == "audio"
+            and origin["envelope"]["source"] == "speech_recognition"
+        )
+        assert origin["body"] == "[Transcrição automática do áudio] " + transcript
         records = (
             await db.scalars(
                 text(

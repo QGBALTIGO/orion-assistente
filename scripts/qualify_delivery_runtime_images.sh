@@ -123,6 +123,7 @@ suite=(
     tests/integration/test_delivery_orders_postgres.py::test_last_stock_cannot_be_reserved_twice_and_cancel_releases
     tests/integration/test_subscription_devices_postgres.py::test_delivery_whatsapp_connection_checkout_with_same_device_and_explicit_confirmation
     tests/integration/test_delivery_broker_resilience.py tests/integration/test_delivery_broker_recovery_matrix.py
+    tests/integration/test_delivery_late_review_postgres.py
     tests/integration/test_delivery_broker_load.py tests/integration/test_delivery_conversation_simulation_postgres.py
     tests/integration/test_onboarding_subscription_niche_postgres.py
     tests/integration/test_booking.py::test_hold_confirmation_cancel_and_idempotency_http
@@ -224,3 +225,7 @@ print("Required image cases:", len(cases), "verified broker load sizes:", [r["cl
 PY
 
 [[ $bridge_status == 0 ]] || fail "Bridge qualification failed (exit $bridge_status); see bridge.tap"
+
+for ending in cancelled skipped todo; do
+    grep -Eq "^# $ending 0$" "$evidence/bridge.tap" || fail "Incomplete bridge run ($ending)"
+done

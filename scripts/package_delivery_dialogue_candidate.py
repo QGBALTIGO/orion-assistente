@@ -34,7 +34,10 @@ app/inbox_runtime.py app/qr_channels.py app/static/orion-conversations.js app/st
 app/subscription_device_schemas.py app/subscription_devices.py'''.split())
 BRIDGE_FILES = frozenset('''qr-bridge/src/channel-broker.mjs qr-bridge/src/channel-manager.mjs
 qr-bridge/src/chatbot-input.mjs qr-bridge/src/delivery-input.mjs qr-bridge/src/device-runtime.mjs'''.split())
-OPTIONAL_API_FILES = frozenset({'app/delivery_product_text.py', 'app/delivery_whatsapp_catalog.py'})
+OPTIONAL_API_FILES = frozenset({
+    'app/delivery_product_text.py', 'app/delivery_whatsapp_catalog.py',
+    'app/delivery_late_messages.py', 'app/delivery_orders.py', 'app/static/orion-delivery-orders.js',
+})
 QUALIFICATION_SCRIPTS = frozenset('''scripts/delivery_simulation_cases.py scripts/evaluate_delivery_audio.py
 scripts/qualify_delivery_dialogue.sh scripts/review_delivery_transcripts.py scripts/run_delivery_lab.sh
 scripts/simulate_delivery_conversations.py scripts/package_delivery_dialogue_candidate.py

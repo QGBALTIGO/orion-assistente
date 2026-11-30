@@ -1,8 +1,14 @@
 from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app import delivery_inbound_media as media, delivery_whatsapp as wa
+from app import (
+    delivery_handoff as handoff,
+    delivery_inbound_media as media,
+    delivery_whatsapp as wa,
+)
 
 
 @pytest.mark.parametrize(
@@ -27,6 +33,51 @@ def test_asr_cannot_confirm_or_discard_earlier_operation(pending, heard):
     assert media.voice_turn(
         "sim", fresh, recognized_voice=False, review_delivered=True
     ) == (pending, None, {"stage": "confirm", "items": [{"quantity": 2}]})
+
+
+@pytest.mark.asyncio
+async def test_unassigned_operator_keeps_control_and_receives_original_audio(
+    monkeypatch,
+):
+    state = {"paused": True, "central_handoff": True}
+    phrase = "retomar atendimento"
+    assert media.voice_turn(
+        phrase, state, recognized_voice=True, review_delivered=False
+    ) == (None, None, state)
+    record = AsyncMock()
+    change = AsyncMock()
+    db = AsyncMock()
+    control = {
+        "id": "control",
+        "mode": "human",
+        "assigned_account_id": None,
+        "pending_operation": None,
+    }
+    monkeypatch.setattr(handoff.inbox_runtime, "record_inbound", record)
+    monkeypatch.setattr(
+        handoff.inbox_control, "lock_control", AsyncMock(return_value=control)
+    )
+    monkeypatch.setattr(handoff, "change_mode", change)
+    message = SimpleNamespace(
+        selection_id=None,
+        text=phrase,
+        message_id="transcription-result",
+        occurred_at=None,
+    )
+    row, paused, muted = await handoff.start(
+        db,
+        {"tenant_id": "tenant", "channel_id": "channel", "id": "device"},
+        "+5567999999901",
+        message,
+        phrase,
+        state,
+        None,
+        voice_source_id="original-voice",
+    )
+    assert row == control and paused["paused"] and muted
+    change.assert_not_awaited()
+    assert record.await_args.args[4:7] == ("original-voice", "[Áudio]", "audio")
+    assert phrase not in record.await_args.args
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,7 @@ from pydantic import StrictBool, StrictInt, Field, ValidationError
 from sqlalchemy import text
 
 from app.inventory_availability import available_quantity
+from app import contact_preferences
 from app import qr_channels as channels
 from app import delivery_customer_requests as customer_requests, delivery_handoff
 from app import delivery_whatsapp_catalog as channel_catalog
@@ -223,7 +224,7 @@ def missing_product_reply(body):
     weight = re.search(r"\b(\d+(?:[.,]\d+)?)kg\b", value)
     name = target[1].replace('vasilhame vazio', 'casco vazio').replace('valvula', 'válvula') if target else 'essa apresentação'
     detail = ' P' + model[1] if model else (' de ' + weight[1] + ' kg' if weight else '')
-    return f"Não encontrei {name}{detail} no catálogo da loja. Você quer consultar outro produto ou tamanho?"
+    return f"Não encontrei essa variação no catálogo da loja. Quer consultar uma alternativa para {name}{detail}?"
 
 
 def interpret_items(body, items, previous=None):
@@ -1166,7 +1167,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
     return await next_step(db,tenant,shop,items,state,phone)
 
 
-async def record_event(db, device, payload, *, recognized_voice=False):
+async def record_event(db, device, payload, *, recognized_voice=False, voice_source_id=None):
     from app import delivery_inbound_media as inbound
     started = monotonic()
     media=getattr(payload,"delivery_media",None)
@@ -1197,8 +1198,8 @@ async def record_event(db, device, payload, *, recognized_voice=False):
     review_delivered=False
     if last:
         if events.out_of_order(payload, last):
-            await events.record_late(db, params, payload)
-            return {"effects":[],"duplicate":False,"ignored":"out_of_order"}
+            from app import delivery_late_messages
+            return await delivery_late_messages.receive(db, device, params, phone, payload, last)
         old=last["payload"]
         if old.get("delivery_paused") is True:
             state = {"paused": True}
@@ -1245,6 +1246,7 @@ async def record_event(db, device, payload, *, recognized_voice=False):
     draft_summary = state.get("summary")
     transcribe = False
     review = None
+    preference = None
     handoff_notice = False
     central = delivery_handoff.inbox_control.enabled()
     previous_central = bool(last and last["payload"].get("delivery_central"))
@@ -1253,12 +1255,18 @@ async def record_event(db, device, payload, *, recognized_voice=False):
         muted = False
         if central:
             control, state, muted = await delivery_handoff.start(runtime, device, phone, payload, body, state, media,
-                emergency=bool(body and emergency(body)))
+                emergency=bool(body and emergency(body)), voice_source_id=voice_source_id if recognized_voice else None)
         elif previous_central and await delivery_handoff.held_while_disabled(runtime, device, phone):
             muted = True
             state = {**customer_requests.pause(state, "operator"), "central_handoff": True}
         if not muted and not long_text and body and (recognized_voice or state.get(inbound.VOICE_REVIEW)):
+            pending_voice = state.get(inbound.VOICE_REVIEW)
             body,review,state=inbound.voice_turn(body,state,recognized_voice=recognized_voice,review_delivered=review_delivered)
+            if (not recognized_voice and review_delivered and pending_voice and body == pending_voice
+                    and re.search(r"\b(?:mensagens?|contato|comunicacao|comunicacoes|receber promocoes)\b", clean(body))):
+                # Only a written confirmation of an explicit communications request may
+                # revoke consent. Generic cart removals ('tira o combo promocional') cannot.
+                preference = contact_preferences.preference_intent(body)
         if muted:
             reply = None
         elif risk_in_long_text:
@@ -1270,6 +1278,11 @@ async def record_event(db, device, payload, *, recognized_voice=False):
                 state["long_text_prompted"] = True
         elif review is not None:
             reply = review
+        elif preference:
+            await contact_preferences.record_optout(runtime,device["tenant_id"],phone,preference)
+            label = {"birthday":"as mensagens de aniversário", "marketing":"as mensagens promocionais",
+                     "all":"as comunicações automáticas"}[preference]
+            reply = f"Interrompi {label} para este número."
         elif media is not None:
             if media.type=="audio" and not state.get("paused") and payload.kind=="audio":
                 transcribe=await inbound.can_transcribe(db,device,payload)
@@ -1286,7 +1299,7 @@ async def record_event(db, device, payload, *, recognized_voice=False):
                 reply += "\n\n" + state["summary"]
         if control and not muted:
             state, reply, handoff_notice = await delivery_handoff.register_request(
-                runtime, device, control, state, reply, payload.message_id or payload.event_id, draft_summary)
+                runtime, device, control, state, reply, voice_source_id or payload.message_id or payload.event_id, draft_summary)
     order_receipt = bool(prior_stage == "confirm" and state.get("last_order") and
                          state["last_order"] != previous_order and reply)
     presentation = confirmation_presentation(reply, state)
@@ -1334,7 +1347,8 @@ async def record_event(db, device, payload, *, recognized_voice=False):
     await db.execute(text("""UPDATE subscription_device_effects SET status='not_sent',finished_at=clock_timestamp(),
         error_code='newer_delivery_input' WHERE tenant_id=:t AND device_id=:d AND purpose=:purpose
         AND generation=:g AND payload->>'phone'=:phone AND status='pending'
-        AND (:paused OR payload->>'delivery_order_receipt' IS DISTINCT FROM 'true')"""),
+        AND (:paused OR (payload->>'delivery_order_receipt' IS DISTINCT FROM 'true'
+            AND payload->>'delivery_late_notice' IS DISTINCT FROM 'true'))"""),
         {**params,"purpose":PURPOSE,"paused":data["delivery_paused"]})
     if transcribe:
         return await inbound.audio_grant(db,device,event_id,payload)
@@ -1385,13 +1399,14 @@ async def permits(db, device, effect):
         return False
     return bool(await db.scalar(text("""SELECT 1 FROM subscription_device_events e
         WHERE e.tenant_id=:t AND e.device_id=:d AND e.generation=:g AND e.id=:event
-          AND e.payload->>'delivery'='true' AND e.payload->>'phone'=:phone
+          AND (e.payload->>'delivery'='true' OR e.payload->>'delivery_late_notice'='true') AND e.payload->>'phone'=:phone
           AND e.occurred_at>clock_timestamp()-interval '24 hours'
           AND NOT EXISTS(SELECT 1 FROM subscription_device_events newer WHERE newer.tenant_id=e.tenant_id
             AND newer.device_id=e.device_id AND newer.generation=e.generation
             AND newer.payload->>'delivery'='true' AND newer.payload->>'phone'=:phone
             AND (newer.received_at,newer.id)>(e.received_at,e.id)
-            AND (e.payload->>'delivery_order_receipt' IS DISTINCT FROM 'true' OR newer.payload->>'delivery_paused'='true'))
+            AND ((e.payload->>'delivery_order_receipt' IS DISTINCT FROM 'true' AND e.payload->>'delivery_late_notice' IS DISTINCT FROM 'true')
+                 OR newer.payload->>'delivery_paused'='true'))
           AND NOT COALESCE((SELECT revoked FROM subscription_campaign_permissions WHERE tenant_id=:t AND phone=:phone),false)
     """),{"t":device["tenant_id"],"d":device["id"],"g":device["generation"],
           "event":effect["event_id"],"phone":effect["payload"]["phone"]}))

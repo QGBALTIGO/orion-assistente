@@ -559,7 +559,15 @@ async def audio_result(db, row, effect, transcript):
         **content,
     )
     return (
-        await record_event(db, row, event, recognized_voice=bool(content.get("text")))
+        await record_event(
+            db,
+            row,
+            event,
+            recognized_voice=bool(content.get("text")),
+            voice_source_id=effect["payload"]["message_id"]
+            if content.get("text")
+            else None,
+        )
     )["effects"]
 
 
@@ -616,6 +624,8 @@ def voice_turn(body, state, *, recognized_voice, review_delivered):
             None,
             {key: val for key, val in state.items() if key != VOICE_REVIEW},
         )
+    if recognized_voice and state.get("paused"):
+        return None, None, state
     clean = " ".join(body.split())
     words = _voice_words(clean)
     if recognized_voice and is_voice_price_question(body):
@@ -640,7 +650,7 @@ def voice_turn(body, state, *, recognized_voice, review_delivered):
                 "Qual parte devo corrigir? Pode escrever o produto, a quantidade ou o endereço correto.",
                 state,
             )
-    if not recognized_voice or state.get("paused"):
+    if not recognized_voice:
         return body, None, state
     if len(clean) > 280:
         return (

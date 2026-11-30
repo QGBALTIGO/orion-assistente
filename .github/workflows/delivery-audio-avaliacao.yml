@@ -4,6 +4,11 @@ on:
     branches: [codex/delivery-voz-homologacao-20261129]
     paths:
       - '.github/workflows/delivery-audio-avaliacao.yml'
+      - 'app/delivery_inbound_media.py'
+      - 'app/delivery_whatsapp.py'
+      - 'app/delivery_handoff.py'
+      - 'app/qr_audio_quality.py'
+      - 'app/subscription_device_audio.py'
       - 'scripts/evaluate_delivery_audio.py'
       - 'qr-transcriber/**'
       - 'tests/fixtures/audio/delivery*/**'
@@ -87,9 +92,9 @@ jobs:
                           action, prompt, retained = media.voice_turn(heard, state, recognized_voice=True, review_delivered=True)
                           assert action is None and prompt and retained.get(media.VOICE_REVIEW) == state[media.VOICE_REVIEW], row['condition']
               elif emergency(ready):
-                  route = 'emergencia'
+                  route = 'emergencia' if row['fixture'] == 'emergencia' else 'emergencia_divergente'
               elif control_intent(ready) == 'human':
-                  route = 'atendente'
+                  route = 'atendente' if row['fixture'] == 'pendencia' else 'atendente_divergente'
               elif media.is_voice_price_question(ready):
                   route = 'consulta_preco' if row['fixture'] == 'preco' else 'consulta_preco_divergente'
               else:
@@ -99,7 +104,8 @@ jobs:
           Path('resultados/roteamento.json').write_text(json.dumps(outcomes, ensure_ascii=False, indent=2))
           counts = Counter(item['destino'] for item in outcomes)
           print(f"ORION_VOZ roteamento={dict(counts)}")
-          assert not counts['entrada_direta_inesperada'] and not counts['consulta_preco_divergente'], counts
+          unexpected = ('entrada_direta_inesperada', 'consulta_preco_divergente', 'emergencia_divergente', 'atendente_divergente')
+          assert not any(counts[outcome] for outcome in unexpected), counts
           PY
       - name: Publicar as transcrições e os resultados de cada condição
         if: always()

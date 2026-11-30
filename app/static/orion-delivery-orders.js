@@ -530,8 +530,10 @@
         '<li>'+picture(item,esc)+esc(item.quantity+' × '+item.product_name+' · '+item.variant_name)+' · '+money(item.total_cents)+'</li>').join('')+
         '</ul>'+(containerUi?.summary(result.container_plan,ui)||'')+'<h3>Histórico</h3><ul>'+result.history.map(event=>
           '<li>'+esc((({received:'Recebimento registrado',partially_received:'Recebimento parcial',returned:'Devolução registrada',
-            delivery_rescheduled:'Entrega reagendada',delivery_recipient_absent:'Cliente ausente'})[event.action]||
+            delivery_rescheduled:'Entrega reagendada',delivery_recipient_absent:'Cliente ausente',
+            whatsapp_late_review:'Mensagem atrasada no WhatsApp. Confira a solicitação do cliente.'})[event.action]||
             statusLabels[event.action]||event.action)+' · '+when(event.created_at))+
+            (event.action==='whatsapp_late_review'&&event.details?.customer_message?'<p>'+esc(event.details.customer_message)+'</p>':'')+
             (event.details?.tenders?.length?'<ul>'+event.details.tenders.map(t=>'<li>'+esc(payments.find(([key])=>key===t.method)?.[1]||t.method)+' · '+money(t.amount_cents)+'</li>').join('')+'</ul>':'')+
             '</li>').join('')+'</ul>');
     } catch(error) {if (current()) openDetails('Pedido '+code({id}),orderError(error,esc));}
@@ -685,7 +687,7 @@
       const channel=order.sales_channel||'manual';
       return '<article class="os-card os-item-card os-delivery-order-card" data-order-channel="'+esc(channel)+'"><div class="os-delivery-order-head">'+
         '<div class="od-order-identity"><span class="os-square-icon">'+ui.icon(order.mode==='delivery'?'deliveryTruck':'deliveryReceipt')+'</span><div><p class="os-delivery-order-code">Pedido '+esc(code(order))+'</p><h3>'+esc(order.customer_name||'Venda avulsa')+'</h3></div></div>'+
-        statusBadge(order.status,badge)+'</div><div class="os-delivery-order-meta"><span class="os-delivery-channel" data-channel="'+esc(channel)+'">'+
+        statusBadge(order.status,badge)+(order.has_delayed_customer_message?badge('pending','Mensagem atrasada no WhatsApp'):'')+'</div><div class="os-delivery-order-meta"><span class="os-delivery-channel" data-channel="'+esc(channel)+'">'+
         ui.icon(channel==='whatsapp'?'phone':channel==='storefront'?'deliveryStorefront':'deliveryReceipt')+esc(salesChannels[channel]||'Painel')+'</span>'+
         '<span>'+esc(modeLabel(order)||'')+'</span><span>'+esc(when(order.created_at))+'</span></div>'+
         (order.pix_state&&order.status!=='cancelled'?'<p>'+ (order.pix_state==='confirmed'?'Pix conferido pelo proprietário':'Pix aguardando conferência')+'</p>':'')+

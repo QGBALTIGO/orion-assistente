@@ -27,11 +27,12 @@ def out_of_order(payload, last):
     return previous_order is not None and payload.ingress_order is not None and payload.ingress_order <= previous_order
 
 
-async def record_late(db, params, payload, *, reason="out_of_order"):
+async def record_late(db, params, payload, *, reason="out_of_order", extra=None):
     # The marker is not a conversation transition. It must not supersede the
     # previous reply or become a source of draft/confirmation state.
     marker = {"phone": payload.phone, "message_id": payload.message_id, "delivery_ignored": reason}
-    await db.execute(text("""INSERT INTO subscription_device_events
+    marker.update(extra or {})
+    return (await db.execute(text("""INSERT INTO subscription_device_events
         (tenant_id,device_id,generation,provider_event_id,kind,occurred_at,payload)
-        VALUES(:t,:d,:g,:event,'text',:at,CAST(:marker AS jsonb)) ON CONFLICT DO NOTHING"""),
-        {**params, "at": payload.occurred_at, "marker": json.dumps(marker)})
+        VALUES(:t,:d,:g,:event,'text',:at,CAST(:marker AS jsonb)) ON CONFLICT DO NOTHING RETURNING id"""),
+        {**params, "at": payload.occurred_at, "marker": json.dumps(marker)})).scalar_one_or_none()

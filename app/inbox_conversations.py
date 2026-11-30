@@ -143,6 +143,8 @@ async def messages(tenant_id: UUID, channel_id: UUID, phone: str=Query(pattern=r
         if not row:
             raise HTTPException(404,"Conversa não encontrada")
         items=(await db.execute(text("""SELECT id,direction,source,kind,body,status,created_at,actor_account_id,external_id,
+          CASE WHEN direction='in' AND source='customer' THEN envelope->>'delivery_late_ref' END AS late_ref,
+          CASE WHEN direction='in' AND source='customer' THEN envelope->>'delivery_late_text' END AS late_text,
           CASE WHEN direction='in' AND source='customer' AND envelope ? 'delivery_device_id'
             THEN envelope->>'delivery_handoff' END AS delivery_handoff
           FROM inbox_messages WHERE tenant_id=:t AND control_id=:c AND (CAST(:before AS uuid) IS NULL OR (created_at,id)<
@@ -150,9 +152,17 @@ async def messages(tenant_id: UUID, channel_id: UUID, phone: str=Query(pattern=r
           ORDER BY created_at DESC,id DESC LIMIT 101"""), {"t":tenant_id,"c":row["id"],"before":before})).mappings().all()
         customer=(await db.execute(text("SELECT id FROM customers WHERE tenant_id=:t AND whatsapp_e164=:phone AND active AND deleted_at IS NULL"),
                                    {"t":tenant_id,"phone":phone})).scalar_one_or_none()
+        from app.delivery_late_messages import read as read_late_message
+        displayed = []
+        for item in reversed(items[:100]):
+            message = dict(item)
+            reference, encrypted = message.pop('late_ref'), message.pop('late_text')
+            if reference and encrypted:
+                message['body'] = read_late_message(tenant_id, f'channel:{channel_id}:{phone}', reference, encrypted) or message['body']
+            displayed.append(message)
         return jsonable_encoder({"control":{k:row[k] for k in ("mode","assigned_account_id","revision","pending_operation","pending_since")},
                                  "customer_id":customer,"native_reply":row["native_reply"],
-                                 "items":list(reversed(items[:100])),"has_more":len(items)>100,
+                                 "items":displayed,"has_more":len(items)>100,
                                  "preserved_history_available":await can_read_preserved(db,tenant_id,channel_id,actor),
                                  "next_before":items[99]["id"] if len(items)>100 else None})
 
