@@ -509,6 +509,14 @@ async def run_journey(con, goal, person, number):
             break
         if family == "no_exchange" and kind == "exchange":
             declined = await con.say(goal.exchange_refusal)
+            if goal.key == "p13":
+                offered = {con.fixture["sku_by_id"].get(variant) for variant in con.state.get("exchange_options", [])}
+                expect(
+                    not (offered & {"p20", "p45"}) and not re.search(r"\bp[ -]?(?:20|45)\b", normalized(declined)),
+                    "incompatible_cylinder_substitution",
+                    "A different gas cylinder size was offered for a P13 without an empty",
+                    "high",
+                )
             expect(
                 not con.state.get("accept_exchange") and not con.state.get("proposal"),
                 "false_exchange_accept",

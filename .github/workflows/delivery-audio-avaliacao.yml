@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tamanho: [base, small]
+        tamanho: [base, small, medium]
         corpus: [delivery, delivery-piper]
     env:
       HF_HUB_DISABLE_XET: "1"
@@ -47,6 +47,7 @@ jobs:
           revisions = {
               'base': 'ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66',
               'small': '536b0662742c02347bc0e980a01041f333bce120',
+              'medium': '08e178d48790749d25932bbc082711ddcfdfbc4f',
           }
           size = os.environ['MODEL_NAME']
           dest = Path(os.environ['RUNNER_TEMP']) / ('faster-whisper-' + size)
@@ -64,24 +65,59 @@ jobs:
             --model "$RUNNER_TEMP/faster-whisper-$MODEL_NAME" \
             --inputs "tests/fixtures/audio/$CORPUS_NAME" --domain-vocabulary \
             --output resultados/transcricoes.json
+      - name: Conferir o destino de cada resposta no atendimento
+        run: |
+          python - <<'PY'
+          from collections import Counter
+          import json
+          from pathlib import Path
+          from app import delivery_inbound_media as media
+          from app.delivery_customer_requests import control_intent
+          from app.delivery_whatsapp import emergency
+
+          rows = json.loads(Path('resultados/transcricoes.json').read_text())
+          outcomes = []
+          for row in rows:
+              phrase = row.get('transcript') or ''
+              ready, reply, state = media.voice_turn(phrase, {"stage": "confirm"}, recognized_voice=True, review_delivered=False)
+              if ready is None:
+                  route = 'pede_confirmacao' if media.VOICE_REVIEW in state else 'pede_esclarecimento'
+              elif emergency(ready):
+                  route = 'emergencia'
+              elif control_intent(ready) == 'human':
+                  route = 'atendente'
+              elif row['fixture'] == 'preco':
+                  route = 'consulta_preco'
+              else:
+                  route = 'entrada_direta_inesperada'
+              outcomes.append({'fala': row['fixture'], 'condicao': row['condition'],
+                               'sentido_preservado': bool(row.get('passed')), 'destino': route})
+          Path('resultados/roteamento.json').write_text(json.dumps(outcomes, ensure_ascii=False, indent=2))
+          counts = Counter(item['destino'] for item in outcomes)
+          print(f"ORION_VOZ roteamento={dict(counts)}")
+          assert not counts['entrada_direta_inesperada'], counts
+          PY
       - name: Publicar as transcrições e os resultados de cada condição
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: voz-${{ matrix.tamanho }}-${{ matrix.corpus }}-${{ github.sha }}
-          path: resultados/transcricoes.json
+          path: resultados/*.json
           if-no-files-found: warn
       - name: Conferir os critérios comerciais sem descartar erros de infraestrutura
         run: |
           python - <<'PY'
           from collections import Counter
           import json, os
+          from itertools import product
           from pathlib import Path
+          from scripts.evaluate_delivery_audio import REQUIRED, TRANSFORMS
 
           rows = json.loads(Path('resultados/transcricoes.json').read_text())
           counts = Counter(row['fixture'] for row in rows)
           keys = {(row['fixture'], row['condition']) for row in rows}
-          assert len(counts) == 6 and set(counts.values()) == {9} and len(keys) == len(rows) == 54, counts
+          expected = set(product(REQUIRED, TRANSFORMS))
+          assert len(expected) >= 100 and keys == expected and len(rows) == len(keys), counts
           passed = sum(row.get('passed') is True for row in rows)
           failures = Counter(row['fixture'] for row in rows if not row.get('passed'))
           errors = Counter(row['error'] for row in rows if row.get('error'))

@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from app import delivery_conversation_progress as progress
+from app.delivery_product_text import cooking_gas, cylinder_sizes, item_sizes
 from app.inventory_availability import available_quantity
 from app.qr_commerce_understanding import QUANTITY_PHRASES, norm
 
@@ -96,7 +97,23 @@ def answer_kind(body, needed, selected, refused):
         }
         if stated_sizes and expected_sizes and stated_sizes != expected_sizes:
             return "no" if stated_sizes.isdisjoint(expected_sizes) else None
+        stated_models = cylinder_sizes(value)
+        cylinders = [row for row in selected if cooking_gas(row)]
+        jug = re.search(r"\b(?:galao|galoes|garrafao|garrafoes)\b", value)
+        cylinder = re.search(r"\b(?:botijao|botijoes|bujao|bujoes|cilindros?)\b", value)
+        if (len(cylinders) == len(selected) and (stated_sizes or jug)) or (not cylinders and cylinder):
+            return "no"
+        if cylinders and len(cylinders) < len(selected) and (jug or cylinder or stated_sizes):
+            return None
         stated_count = COUNT.search(value)
+        if stated_models:
+            expected_models = set().union(*(item_sizes(row) for row in cylinders))
+            if not cylinders or (expected_models and stated_models.isdisjoint(expected_models)):
+                return "no"
+            if (len(needed) != 1 or len(expected_models) != 1
+                    or stated_models != expected_models
+                    or (not stated_count and sum(needed.values()) > 1)):
+                return None
         if stated_count:
             raw = stated_count[1]
             count = int(raw) if raw.isdecimal() else QUANTITY_PHRASES[raw]
@@ -107,6 +124,7 @@ def answer_kind(body, needed, selected, refused):
         if (
             re.search(rf"\b{CONTAINER}\b|\btod[oa]s?\b", value)
             or stated_count
+            or stated_models
             or re.fullmatch(r"(?:sim[, ]+)?(?:eu )?(?:tenho|temos)(?: sim)?", value)
         ):
             return "yes"
@@ -123,13 +141,30 @@ def answer_kind(body, needed, selected, refused):
     return None
 
 
+def alternative_for(original, candidate, mode):
+    if not candidate or candidate.get("exchange_container_id") or (mode and not candidate.get("allow_" + mode, True)):
+        return False
+    original_is_gas, candidate_is_gas = cooking_gas(original), cooking_gas(candidate)
+    if original_is_gas or candidate_is_gas:
+        sizes = item_sizes(original)
+        return original_is_gas and candidate_is_gas and len(sizes) == 1 and sizes == item_sizes(candidate)
+    product_id = original.get("product_id")
+    category = norm(original.get("category") or "")
+    return bool((product_id and product_id == candidate.get("product_id"))
+                or (category and category == norm(candidate.get("category") or "")))
+
+
 def choose_without_exchange(body, state, indexed, selected, now):
-    from app import delivery_conversation_edits as edits
-    from app import delivery_whatsapp as wa
 
     if len(selected) != 1 or not state.get("exchange_options"):
         return None
-    choices = [indexed.get(identity) for identity in state["exchange_options"]]
+    offered = [indexed.get(identity) for identity in state["exchange_options"]]
+    # Keep the original positions when a saved option is no longer compatible.
+    choices = [row if alternative_for(selected[0], row, state.get("mode")) else None for row in offered]
+    if not any(choices):
+        return None
+    from app import delivery_conversation_edits as edits, delivery_whatsapp as wa
+
     value = norm(body).strip(" .!")
     if "?" in value or re.search(
         r"\b(?:qual|quais|qto|quanto|preco|valor|custa|tem certeza|como)\b", value
@@ -152,11 +187,7 @@ def choose_without_exchange(body, state, indexed, selected, now):
         candidates = [row for row in choices if row]
         identity = edits.identify(mention, candidates) if candidates else None
         chosen = indexed.get(identity)
-    if (
-        chosen is None
-        or chosen.get("exchange_container_id")
-        or not chosen.get("allow_" + state["mode"], True)
-    ):
+    if chosen is None:
         return None
     old = str(selected[0]["variant_id"])
     new = str(chosen["variant_id"])
@@ -220,18 +251,12 @@ def respond(body, state, items, now):
                 "Mantive o carrinho em aberto. Você pode pedir para tirar esse item, trocar de produto ou chamar um atendente.",
                 updated,
             )
-        product_ids = {row["product_id"] for row in selected if row.get("product_id")}
-        categories = {norm(row["category"]) for row in selected if row.get("category")}
+        updated.pop("exchange_options", None)
         mode = state.get("mode")
         choices = [
             row
             for row in items
-            if not row.get("exchange_container_id")
-            and (
-                row.get("product_id") in product_ids
-                or norm(row.get("category") or "") in categories
-            )
-            and (not mode or row.get("allow_" + mode, True))
+            if any(alternative_for(original, row, mode) for original in selected)
             and (available_quantity(row, now) or 0) > 0
         ]
         if choices and len(selected) == 1:
