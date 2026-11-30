@@ -172,7 +172,7 @@ Os textos abaixo são a saída da execução. Os valores, clientes e endereços 
 > 
 > Obrigada! 😊
 
-Banco após confirmação e reenvio: pagamento `not_verified`, 1 unidade reservada e 0 novos efeitos no reenvio.
+Após a confirmação e o reenvio, o pagamento permaneceu em `not_verified`. O banco manteve uma unidade reservada e o broker registrou zero novos efeitos.
 
 #### Correção de quantidade de gás
 
@@ -248,7 +248,7 @@ Cenário `conversation-0927`, empresa sintética `bairros`.
 > 
 > Obrigada! 😊
 
-O banco registrou 1 pedido(s). Variação das reservas: p13 × 2.
+O banco registrou um pedido e reservou duas unidades de P13.
 
 #### Retirada recusada para água de 10 litros
 
@@ -278,7 +278,7 @@ Cenário `conversation-1252`, empresa sintética `balcao`.
 
 > Entendi. Deixei seu pedido em aberto. Se quiser falar com a equipe, escreva *atendente*.
 
-O banco registrou 0 pedido(s). Variação das reservas: nenhuma.
+O cenário terminou sem pedido e sem reserva.
 
 #### Pedido de P13 sem o casco de troca
 
@@ -308,7 +308,7 @@ Cenário `conversation-1480`, empresa sintética `balcao`.
 
 > Essa apresentação exige a devolução do vazio. Não encontrei uma opção correspondente sem troca. Você pode tirar o item do carrinho ou pedir ajuda de um atendente.
 
-O banco registrou 0 pedido(s). Variação das reservas: nenhuma.
+O cenário terminou sem pedido e sem reserva.
 
 ### Tempo por etapa e fila da rodada de 100 clientes
 
@@ -349,9 +349,9 @@ Entre os erros reais da primeira comparação estão “entrega” transcrita co
 
 ## Gravidade e aprovação
 
-As recusas repetidas de retirada e de troco e a perda de intenção na correção de quantidade foram classificadas como **altas**. O aceite de um casco explicitamente incompatível poderia confirmar um pedido com condições erradas, risco **crítico** para a integridade do pedido. A confirmação do modelo e a conferência do estado foram verificadas nos testes de regressão da candidata. A fidelidade da fala permanece **alta** em risco quando o reconhecimento altera negação, quantidade ou endereço. A segunda etapa de confirmação limita as operações que podem seguir desse texto.
+As recusas repetidas de retirada e de troco e a perda de intenção na correção de quantidade foram classificadas como **altas**. O aceite de um casco explicitamente incompatível poderia confirmar um pedido com condições erradas, risco **crítico** para a integridade do pedido. A confirmação do modelo e a conferência do estado foram verificadas nos testes de regressão da candidata. A fidelidade da fala permanece **alta** em risco quando o reconhecimento altera negação, quantidade ou endereço. A segunda etapa de confirmação limita as operações que podem seguir dessa transcrição.
 
-O fluxo dedicado de homologação de Delivery foi aprovado, incluindo navegadores e compilação da API, ponte e laboratório. Na varredura do repositório, 25 fluxos com pelo menos um trabalho reprovado já também tinham falhado na candidata de referência, antes desta expansão do gás. A comparação não identifica a causa individual de cada falha. A nova avaliação de reconhecimento de voz também reprovou. Não há aprovação para promover o pacote integral. [Fluxos por commit](https://github.com/QGBALTIGO/orion-assistente/actions?query=head_sha%3A8b1a27e6d988f579e4cb9dd19f5f17dd9297238d)
+O fluxo dedicado de homologação de Delivery foi aprovado, incluindo navegadores e compilação da API, ponte e laboratório. Dos 35 fluxos do repositório acionados nessa revisão, 9 terminaram aprovados e 26 reprovados. Dos 26 reprovados, 25 fluxos com pelo menos um trabalho reprovado já também tinham falhado na candidata de referência, antes desta expansão do gás. A comparação não identifica a causa individual de cada falha. A nova avaliação de reconhecimento de voz também reprovou. Não há aprovação para promover o pacote integral. [Fluxos por commit](https://github.com/QGBALTIGO/orion-assistente/actions?query=head_sha%3A8b1a27e6d988f579e4cb9dd19f5f17dd9297238d)
 
 ## Cobertura e limites
 
