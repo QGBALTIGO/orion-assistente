@@ -116,7 +116,7 @@ class Storefront(ProfileModel):
         if len(set(self.closed_dates)) != len(self.closed_dates):
             raise ValueError("Informe cada data especial uma única vez")
         minimum, maximum = self.estimate_min_minutes, self.estimate_max_minutes
-        if (minimum is None) != (maximum is None) or minimum is not None and minimum > maximum:
+        if (minimum is None) != (maximum is None) or (minimum is not None and maximum is not None and minimum > maximum):
             raise ValueError("Informe uma previsão mínima e máxima válidas")
         intervals = sorted(self.opening_hours, key=lambda item: (item.weekday, item.opens))
         for before, after in zip(intervals, intervals[1:]):
@@ -226,7 +226,7 @@ ITEMS = """
       AND s.product_revision=p.revision AND s.variant_revision=v.revision
 """
 
-STORE_OPTIONS = {
+STORE_OPTIONS: dict[str, bool | str | int | list[str] | None] = {
     "accepting_orders": True, "closed_message": None, "logo_url": None, "cover_url": None,
     "brand_color": "#2e7bf6", "public_phone": None, "layout": "grid", "hide_unavailable": False,
     "minimum_subtotal_cents": 0, "estimate_min_minutes": None, "estimate_max_minutes": None, "closed_dates": [],
@@ -488,7 +488,7 @@ def schedule_options(policy, shop, now):
     local = now.astimezone(zone)
     earliest = now + timedelta(minutes=policy["lead_minutes"])
     latest = now + timedelta(days=policy["horizon_days"])
-    options = []
+    options: list[dict[str, str]] = []
     for offset in range(min(14, policy["horizon_days"] + 1)):
         day = local.date() + timedelta(days=offset)
         if day.isoformat() in shop.get("closed_dates", ()):
@@ -577,9 +577,9 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
         raise HTTPException(409, "A loja está fechada. Consulte os horários disponíveis.")
     if not shop["allow_"+payload.mode] or payload.payment_preference not in shop["payment_methods"]:
         raise HTTPException(422, "A forma de recebimento ou de pagamento está indisponível")
-    logistics = {"delivery_fee_cents": 0, "policy_revision": None, "area": None, "scheduled_at": None}
+    from app.delivery_logistics import DeliveryQuote, quote_delivery
+    logistics: DeliveryQuote = {"delivery_fee_cents": 0, "policy_revision": None, "area": None, "scheduled_at": None}
     if payload.mode == "delivery":
-        from app.delivery_logistics import quote_delivery
         if payload.scheduled_at and payload.scheduled_at.astimezone(ZoneInfo(shop["timezone"])).date().isoformat() in shop.get("closed_dates", ()):
             raise HTTPException(422, "A loja não atende na data escolhida")
         logistics = await quote_delivery(db, tenant, payload.address, payload.scheduled_at,

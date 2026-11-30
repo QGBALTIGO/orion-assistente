@@ -1,7 +1,7 @@
 """Tenant-owned coverage, delivery windows and courier registration."""
 from datetime import datetime, timedelta, timezone
 import json
-from typing import Literal
+from typing import Any, Literal, TypedDict
 import unicodedata
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -183,8 +183,15 @@ def check_schedule(policy, scheduled_at, now):
     return instant
 
 
+class DeliveryQuote(TypedDict):
+    delivery_fee_cents: int
+    policy_revision: int | None
+    area: dict[str, Any] | None
+    scheduled_at: datetime | None
+
+
 async def quote_delivery(db, tenant, address: Address | None, scheduled_at: datetime | None = None,
-                         *, requested_fee_cents=0, require_coverage=False, lock=False, now=None):
+                         *, requested_fee_cents=0, require_coverage=False, lock=False, now=None) -> DeliveryQuote:
     """Resolve a delivery fee and accepted appointment at the time of ordering."""
     if lock:
         await lock_policy(db, tenant)
