@@ -593,14 +593,16 @@ def _voice_words(body):
 
 
 def is_voice_price_question(body):
-    return bool(re.fullmatch(
-        r"(?:oi )?(?:qual (?:e )?o preco (?:d[ao])|quanto (?:custa|ta|esta)) (?:a |o |uma? )?(?:agua|gas|botijao)(?: (?:de )?(?:cinco|dez|vinte|5|10|20|p13|p20|p45)(?: litros?)?)?",
-        _voice_words(body),
-    ))
+    return bool(
+        re.fullmatch(
+            r"(?:oi )?(?:qual (?:e )?o preco (?:d[ao])|quanto (?:custa|ta|esta)) (?:a |o |uma? )?(?:agua|gas|botijao)(?: (?:de )?(?:cinco|dez|vinte|5|10|20|p13|p20|p45)(?: litros?)?)?",
+            _voice_words(body),
+        )
+    )
 
 
 def readback_prompt(phrase):
-    return f'Ouvi “{phrase}”. Se estiver certo, responda *sim* por escrito. Se ouvi errado, diga o que devo corrigir.'
+    return f"Ouvi “{phrase}”. Se estiver certo, responda *sim* por escrito. Se ouvi errado, diga o que devo corrigir."
 
 
 def voice_turn(body, state, *, recognized_voice, review_delivered):

@@ -169,6 +169,8 @@ async def test_normal_delivery_answer_registers_no_checkout_for_catalogue_interp
     reply, state = await wa.answer(None, UUID(int=1), "+5567900000121", message, {}, False)
     assert reply and not state.get("proposal") and not state.get("last_order")
     assert [line["variant_id"] for line in state.get("items", [])] == expected
+    if not expected and "ainda não decidi" not in message:
+        assert "no catálogo da loja" in reply and "R$" not in reply and "GLP P45" not in reply
     if "ainda não decidi" in message:
         assert "Qual dessas opções" in reply
         assert state['stage'] == 'product_alternative'

@@ -23,11 +23,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: ci-postgres-only
         ports: ['5432:5432']
-        options: --health-cmd 'pg_isready -U postgres -d barber_saas_e2e' --health-interval 5s --health-timeout 3s --health-retries 20
+        options: --health-cmd "pg_isready -U postgres -d barber_saas_e2e" --health-interval 5s --health-timeout 3s --health-retries 20
       redis:
         image: redis:7-alpine
         ports: ['6379:6379']
-        options: --health-cmd 'redis-cli ping' --health-interval 5s --health-timeout 3s --health-retries 20
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       API_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:121f48cd09cb2a2dd923eef5edf3e826bc3f842f5ea6c4e1553ceb131dc34386
       BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4580a86c16bb345fa4a25c937d9e025ad4359b871a5b09b416dd6c7d539d7c10
@@ -69,6 +69,10 @@ jobs:
           set -euo pipefail
           for image in "$API_IMAGE" "$BRIDGE_IMAGE"; do
             test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+            service=api
+            if [ "$image" = "$BRIDGE_IMAGE" ]; then service=bridge; fi
+            qualified=$(jq -er --arg svc "$service" '.[] | select(.service == $svc) | .local_image_config_digest' artifacts/runtime/tested-images.json)
+            test "$(docker image inspect --format '{{.Id}}' "$image")" = "$qualified"
             docker push "$image" | tee "$RUNNER_TEMP/pushed.log"
             digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' "$RUNNER_TEMP/pushed.log" | tail -1)
             test "${#digest}" = 71

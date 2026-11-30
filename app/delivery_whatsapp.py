@@ -214,6 +214,18 @@ def product_inquiry(value):
     return None
 
 
+def missing_product_reply(body):
+    value = catalog_text(body)
+    if BUNDLE.search(value):
+        return "Não encontrei esse combo no catálogo da loja. Qual é o nome do combo que você procura?"
+    target = re.search(r"\b(vasilhame vazio|regulador|mangueira|registro|adaptador|capa|suporte|carrinho|valvula|gelo)\b", value)
+    model = re.search(r"\b(?:modelo|p)(\d{1,3})\b", value)
+    weight = re.search(r"\b(\d+(?:[.,]\d+)?)kg\b", value)
+    name = target[1].replace('vasilhame vazio', 'casco vazio').replace('valvula', 'válvula') if target else 'essa apresentação'
+    detail = ' P' + model[1] if model else (' de ' + weight[1] + ' kg' if weight else '')
+    return f"Não encontrei {name}{detail} no catálogo da loja. Você quer consultar outro produto ou tamanho?"
+
+
 def interpret_items(body, items, previous=None):
     value = catalog_text(body)
     # “Não o P45” declines that specific item. Normalize the elliptical verb
@@ -238,7 +250,7 @@ def interpret_items(body, items, previous=None):
     if BUNDLE.search(value):
         offered_bundles = {str(row['variant_id']) for row in items if bundle_item(row)}
         if not any(str(line['variant_id']) in offered_bundles for line in plan.items):
-            return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, "combo solicitado"])
+            return replace(plan, intent="unavailable_product", items=[], ambiguous_products=[*plan.ambiguous_products, "combo solicitado"])
 
     clauses = re.split(r"\s+(?:e|mais|mas)\s+|[,;](?!\d)", value)
     for clause in clauses:
@@ -252,13 +264,13 @@ def interpret_items(body, items, previous=None):
                          for label in (row['label'], row['name'], row.get('variant_name'), *(row.get('synonyms') or ())) if label
                          for model in re.findall(r"\bmodelo(\d+)\b", catalog_text(label))}
             if not models <= qualified:
-                return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, clause])
+                return replace(plan, intent="unavailable_product", items=[], ambiguous_products=[*plan.ambiguous_products, clause])
         sizes = cylinder_sizes(clause)
         if not sizes or not LPG_TERMS.search(clause) or channel_catalog.ACCESSORY.search(clause):
             continue
         offered = {size for row in items if cooking_gas(row) for size in item_sizes(row)}
         if not sizes <= offered:
-            return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, clause])
+            return replace(plan, intent="unavailable_product", items=[], ambiguous_products=[*plan.ambiguous_products, clause])
     # An unmatched size or carbonation is not permission to substitute another SKU.
     selected = {line["variant_id"] for line in plan.items}
     for match in re.finditer(r"\b(?:agua|garrafao)(?: mineral)?(?: de)?"
@@ -288,7 +300,7 @@ def interpret_items(body, items, previous=None):
             missing = [size for size in sizes if size not in cylinder_weights
                        and not re.search(r"\b" + re.escape(size) + r"\b", label_text)]
             if missing:
-                return replace(plan, items=[], ambiguous_products=[*plan.ambiguous_products, *missing])
+                return replace(plan, intent="unavailable_product", items=[], ambiguous_products=[*plan.ambiguous_products, *missing])
     return plan
 
 
@@ -1095,6 +1107,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
                     return partial_offer("Separei a parte disponível pelo WhatsApp.", plan, items, state, now)
         if plan.invalid_quantity:
             return "Quantas unidades de cada produto você gostaria de pedir?", {}
+        if plan.intent == "unavailable_product":
+            return missing_product_reply(body), cart_edits.without_offer(state)
         clauses = re.split(r"\s+(?:e|mais)\s+(?=(?:\d+|um|uma|duas|dois|três|tres)\b)", body, flags=re.IGNORECASE)
         if len(clauses) > 1:
             parts = [interpret_items(clause, items) for clause in clauses]
