@@ -51,7 +51,11 @@ def cylinder_sizes(value):
 
 def item_sizes(row):
     identity = " ".join(row.get(key) or "" for key in ("name", "variant_name", "sku"))
-    return cylinder_sizes(normalized_text(identity).replace("_", " "))
+    sizes = cylinder_sizes(normalized_text(identity).replace("_", " "))
+    # The ERP's cylinder preset identifies legacy products labeled simply "Gás".
+    # An explicitly named variant always takes priority over a default photo.
+    preset = re.fullmatch(r"gas-p(\d+)", row.get("preset_image") or "")
+    return sizes or ({preset[1]} if preset else set())
 
 
 def cooking_gas(row):
@@ -65,6 +69,9 @@ def cooking_gas(row):
     if (OTHER_FUEL.search(source) or NON_REFILL.search(EXCHANGE_NOTE.sub("", identity))
             or NON_REFILL.search(EXCHANGE_NOTE.sub("", title))):
         return False
+    mixed_category = bool(re.fullmatch(r"(?:gas\s*(?:e|/|&)\s*agua|agua\s*(?:e|/|&)\s*gas)", category))
+    if (row.get("preset_image") or "") in {"mangueira-gas", "registro-gas"} or (NON_REFILL.match(category) and not mixed_category):
+        return False
     if re.search(r"\b(?:vazio|vazia|somente (?:o )?casco)\b", category):
         return False
     sizes = item_sizes(row)
@@ -73,7 +80,7 @@ def cooking_gas(row):
     explicit = bool(re.search(r"\b(?:gas|glp|botijao)(?: de| para)? cozinha\b", identity))
     if "45" in sizes and not (explicit or re.search(r"\bcozinha[s]?\b", source)):
         return False
-    gas_category = category in {"gas", "glp", "gas de cozinha", "botijoes", "gas glp"}
+    gas_category = mixed_category or category in {"gas", "glp", "gas de cozinha", "botijoes", "gas glp"}
     if explicit:
         return True
     if LPG_TERMS.search(identity):

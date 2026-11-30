@@ -21,6 +21,7 @@ HOSE = product("mangueira", "Mangueira para gás", "Acessórios")
     ("Gás de cozinha", "Gás", False), ("Gás", "Gás", False),
     ("Gás GLP 13 kg", "Gás", False), ("GLP P8", "Gás", False),
     ("Gás de cozinha P13 para fogão", "GLP", False),
+    ("Gás de cozinha P13", "Gás e água", False), ("Gás", "Água e gás", False),
     ("Recarga P13 com troca de botijão vazio", "GLP", False),
     ("Gás de cozinha P45", "GLP", False), ("Gás P20 para empilhadeira", "GLP", True),
     ("Oxigênio industrial P13", "Gás", True), ("Propano a granel", "Gás", True),
@@ -58,6 +59,14 @@ def test_correction_preserves_the_new_quantity(message):
     original = [{"variant_id": "p13", "quantity": 1}]
     updated = wa.interpret_items(message, [P13, P8], previous=original)
     assert not updated.ambiguous_products and updated.items == [{"variant_id": "p13", "quantity": 2}]
+
+
+def test_legacy_gas_product_with_erp_cylinder_preset():
+    legacy = {**product("item-antigo", "Gás", "Outros"), "preset_image": "gas-p13"}
+    assert not catalog.restricted_item(legacy)
+    assert wa.interpret_items("Manda 2 p13", [legacy]).items == [{"variant_id": "item-antigo", "quantity": 2}]
+    accessory = {**legacy, "name": "P13", "preset_image": "registro-gas"}
+    assert not catalog.cooking_gas(accessory)
 
 
 def test_gas_leak_still_takes_priority():
