@@ -131,7 +131,7 @@ suite=(
     tests/unit/test_qr_barber_service_phrases.py tests/unit/test_dental_workspace_context.py
 )
 runtime_container=$(docker create -i --network host --workdir /srv/app "${env_api[@]}" \
-    -e ORION_DELIVERY_LOAD_CLIENTS=1,5,20,50,100 -e ORION_DELIVERY_LOAD_REPORT=/tmp/orion-test-evidence/load.json \
+    -e ORION_DELIVERY_LOAD_CLIENTS=1,5,20,50,100,200,500 -e ORION_DELIVERY_LOAD_REPORT=/tmp/orion-test-evidence/load.json \
     -e ORION_DELIVERY_RECOVERY_REPORT=/tmp/orion-test-evidence/recovery.json -e ORION_SIMULATION_OUTPUT=/tmp/orion-test-evidence/simulation \
     -e ORION_DELIVERY_CASH_EVIDENCE_DIR=/tmp/orion-test-evidence/cash -e ORION_DELIVERY_ADDRESS_EVIDENCE_DIR=/tmp/orion-test-evidence/addresses \
     -e PYTHONPATH=/opt/orion-test-deps --mount "type=bind,source=$test_deps,target=/opt/orion-test-deps,readonly" \
@@ -217,7 +217,7 @@ cases = ElementTree.parse(evidence/"pytest.xml").findall(".//testcase")
 if not cases or any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
     raise SystemExit("A required runtime test failed or skipped")
 load = json.loads((evidence/"load.json").read_text())["rounds"]
-if [r["clients"] for r in load] != [1,5,20,50,100] or not all(r["independent_database_assertions"] and not r["error_types"] for r in load):
+if [r["clients"] for r in load] != [1,5,20,50,100,200,500] or not all(r["independent_database_assertions"] and not r["error_types"] for r in load):
     raise SystemExit("Missing load levels or failed independent PostgreSQL verification")
 summary = json.loads((evidence/"simulation/summary.json").read_text())
 recovery = json.loads((evidence/"recovery.json").read_text())

@@ -91,3 +91,22 @@ No Railway, a API e a ponte continuavam nas revisões aprovadas anteriormente. A
 - Para o piloto com comprador gerado localmente, acrescente `--per-family 6 --buyer-model qwen3:4b-instruct`. São seis jornadas com respostas geradas a partir do diálogo visto pelo comprador. O PostgreSQL confere pedidos, cancelamento e consultas.
 - Para gerar uma amostra de avaliação, rode `python -m scripts.review_delivery_transcripts artefatos/conversations.jsonl --per-family 1 --output amostra.json`.
 - A bateria isolada usa PostgreSQL, Redis e credenciais fictícias no loopback. O executor recusa um banco fora dessa configuração.
+
+### Resultado da qualificação final
+
+A revisão c8e44c4e20ab2f62c23e98537ea90546d228b737 passou na qualificação em Linux. A API aprovou 1.429 testes e a ponte aprovou 204. A interface passou em Chromium e WebKit. A bateria incluiu a decodificação de 12 gravações sintéticas e o contrato de áudio com resposta controlada do reconhecedor. A verificação dos botões incluiu o envio simulado para o destinatário habilitado. [Execução final](https://github.com/QGBALTIGO/orion-assistente/actions/runs/46421568647) · [Manifestos, testes, conversas e métricas](https://github.com/QGBALTIGO/orion-assistente/actions/runs/46421568647/artifacts/15380207546)
+
+As imagens qualificadas foram gravadas no registro com os digests da API 5c327a826c9b97cba2bb5fee0197ec9a0384c5606fd058c0576acba60b744107 e da ponte f0353aa6d51bf6613530b7ff1b5ad54aa54ccfbad031eaf0ef4a228c8c22ce91. A produção segue nas imagens verificadas no diagnóstico. O aceite de experiência, a capacidade a partir de 500 clientes simultâneos e a validação real de dispositivos continuam pendentes. O controle do navegador foi interrompido após as três consultas com a Astra.
+
+Os três casos que falharam na execução anterior também foram revalidados no ambiente local. O reteste mais longo usou a renovação normal do canal pelo dispositivo simulado. PostgreSQL e Redis do laboratório foram encerrados e os relatórios foram preservados.
+
+### Correção da renovação na carga de 500 clientes
+
+A reprodução em PostgreSQL falhou com HTTP 409 na renovação da posse do canal. Na rodada anterior de 200 clientes, treze conexões chegaram a esperar por bloqueios. As transações do mesmo canal agora aguardam sua vez antes de ocupar uma conexão. O limite global deixa espaço para renovar a posse quando o pool tem mais de uma conexão. As verificações de posse e os bloqueios do banco continuam válidos entre processos.
+
+| Clientes | Conversas concluídas | Pedidos conferidos | Renovação p95 | Primeira resposta p95 | Conversa p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 200 | 200 | 66 | 362 ms | 21,49 s | 91,36 s |
+| 500 | 500 | 168 | 336 ms | 53,78 s | 228,98 s |
+
+Com 500 clientes em dois canais, o ensaio registrou cinco conexões e uma espera por bloqueio nos picos amostrados, sem erros de processamento. Os resultados incluem recibos de envio simulados e conferência independente de pedidos e reservas no banco descartável. O ensaio com duas filas por canal terminou a carga mais cedo e aumentou a espera pela primeira resposta. Mantive uma fila por canal, com o menor p95 de primeira resposta entre as duas correções. A qualificação das imagens passou a exigir também as rodadas de 200 e 500 clientes.

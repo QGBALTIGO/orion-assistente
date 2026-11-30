@@ -85,13 +85,15 @@ def percentiles(seconds):
             for p, q in (("p50", .50), ("p95", .95), ("p99", .99))}
 
 
-async def renew_peer_leases(cases, done):
+async def renew_peer_leases(cases, done, timing):
     while not done.is_set():
         for case in cases:
             channel = case.row["id"]
             lease = case.bridge.connections[str(channel)]
+            started = perf_counter()
             response = await case.private.post(f"/internal/qr/channels/{channel}/lease/renew",
                 json={"owner": str(case.bridge.owner), "fence": lease["fence"]}, headers=case.bridge.headers(case.row))
+            timing["lease_renewal"].append(perf_counter() - started)
             assert response.status_code == 200, response.text
         try:
             await asyncio.wait_for(done.wait(), timeout=5)
@@ -338,7 +340,7 @@ async def run_round(cases, clients, orders, cache):
     deferred = Counter()
     postgres_resources = {}
     monitor = asyncio.create_task(sample_database(cases, done, peaks, postgres_resources))
-    peers = asyncio.create_task(renew_peer_leases(cases, done))
+    peers = asyncio.create_task(renew_peer_leases(cases, done, timing))
     redis_before = await cache.info()
     cpu_start, clock = process_time(), perf_counter()
     tasks = [asyncio.create_task(client_conversation(cases[i % 2], i, clients,
