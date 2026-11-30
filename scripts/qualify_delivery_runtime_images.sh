@@ -141,7 +141,7 @@ runtime_container=$(docker create -i --network host --workdir /srv/app "${env_ap
     -e ORION_DELIVERY_LOAD_CLIENTS=1,5,20,50,100,200,500 -e ORION_DELIVERY_LOAD_REPORT=/tmp/orion-test-evidence/load.json \
     -e ORION_DELIVERY_RECOVERY_REPORT=/tmp/orion-test-evidence/recovery.json -e ORION_SIMULATION_OUTPUT=/tmp/orion-test-evidence/simulation \
     -e ORION_DELIVERY_CASH_EVIDENCE_DIR=/tmp/orion-test-evidence/cash -e ORION_DELIVERY_ADDRESS_EVIDENCE_DIR=/tmp/orion-test-evidence/addresses \
-    -e PYTHONPATH=/opt/orion-test-deps --mount "type=bind,source=$test_deps,target=/opt/orion-test-deps,readonly" \
+    -e PYTHONPATH=/opt/orion-test-deps:/srv/app/tests --mount "type=bind,source=$test_deps,target=/opt/orion-test-deps,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/delivery_simulation_cases.py,target=/srv/app/scripts/delivery_simulation_cases.py,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/simulate_delivery_conversations.py,target=/srv/app/scripts/simulate_delivery_conversations.py,readonly" \
