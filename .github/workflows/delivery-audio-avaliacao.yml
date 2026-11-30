@@ -1,0 +1,98 @@
+name: Delivery · qualidade da transcrição em português
+on:
+  push:
+    branches: [codex/delivery-voz-homologacao-20261129]
+    paths:
+      - '.github/workflows/delivery-audio-avaliacao.yml'
+      - 'scripts/evaluate_delivery_audio.py'
+      - 'qr-transcriber/**'
+      - 'tests/fixtures/audio/delivery*/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reconhecimento:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        tamanho: [base, small]
+        corpus: [delivery, delivery-piper]
+    env:
+      HF_HUB_DISABLE_XET: "1"
+      HF_HUB_DOWNLOAD_TIMEOUT: "90"
+      QR_ASR_CPU_THREADS: "2"
+      MODEL_NAME: ${{ matrix.tamanho }}
+      CORPUS_NAME: ${{ matrix.corpus }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Preparar o reconhecedor e o normalizador de áudio da Orion
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          python -m pip install -c requirements.lock -e '.[test]'
+          python -m pip install 'faster-whisper==1.2.1' 'av>=11,<18'
+      - name: Obter apenas os arquivos da revisão avaliada dos pesos multilíngues
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+          revisions = {
+              'base': 'ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66',
+              'small': '536b0662742c02347bc0e980a01041f333bce120',
+          }
+          size = os.environ['MODEL_NAME']
+          dest = Path(os.environ['RUNNER_TEMP']) / ('faster-whisper-' + size)
+          snapshot_download('Systran/faster-whisper-' + size, revision=revisions[size],
+                            local_dir=str(dest), allow_patterns=['model.bin', 'tokenizer.json', 'config.json', 'vocabulary.txt'])
+          for name in ('model.bin', 'tokenizer.json', 'config.json', 'vocabulary.txt'):
+              assert (dest / name).stat().st_size > 0, name
+          PY
+      - name: Transcrever e avaliar cada gravação normalizada
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          mkdir -p resultados
+          python scripts/evaluate_delivery_audio.py \
+            --model "$RUNNER_TEMP/faster-whisper-$MODEL_NAME" \
+            --inputs "tests/fixtures/audio/$CORPUS_NAME" --domain-vocabulary \
+            --output resultados/transcricoes.json
+      - name: Publicar as transcrições e os resultados de cada condição
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voz-${{ matrix.tamanho }}-${{ matrix.corpus }}-${{ github.sha }}
+          path: resultados/transcricoes.json
+          if-no-files-found: warn
+      - name: Conferir os critérios comerciais sem descartar erros de infraestrutura
+        run: |
+          python - <<'PY'
+          from collections import Counter
+          import json, os
+          from pathlib import Path
+
+          rows = json.loads(Path('resultados/transcricoes.json').read_text())
+          counts = Counter(row['fixture'] for row in rows)
+          keys = {(row['fixture'], row['condition']) for row in rows}
+          assert len(counts) == 6 and set(counts.values()) == {9} and len(keys) == len(rows) == 54, counts
+          passed = sum(row.get('passed') is True for row in rows)
+          failures = Counter(row['fixture'] for row in rows if not row.get('passed'))
+          errors = Counter(row['error'] for row in rows if row.get('error'))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
+              print(f"## {os.environ['MODEL_NAME']} · {os.environ['CORPUS_NAME']}", file=report)
+              print(f"\n{passed} de {len(rows)} gravações preservaram a intenção comercial.", file=report)
+              for name, total in sorted(counts.items()):
+                  print(f"- {name} — {total - failures[name]} de {total}.", file=report)
+              if errors:
+                  print(f"\nErros de execução por classe — {dict(errors)}", file=report)
+          print(f"ORION_VOZ resultado={passed}/{len(rows)} falhas={dict(failures)} erros={dict(errors)}")
+          if errors or passed != len(rows):
+              raise SystemExit(1)
+          PY
