@@ -672,3 +672,21 @@ test('lost diagnostic finish ACK reconciles an accepted receipt without another 
   await f.poll();assert.equal(f.authorizations.length,count);assert.equal(f.sends.length,1);
   assert.equal(f.finished.at(-1).state,'accepted');assert.equal(f.finished.at(-1).reconcile,true);
 });
+
+test('delivery device sends media as structured evidence and keeps two contacts with the same provider ID',async t=>{
+  const f=await fixture(t);f.update({capabilities:{...f.snapshot.capabilities,delivery_inbound_media:1}});
+  const ids=[];f.context.deviceInspectAttachment=async input=>{ids.push(input.phone);return {status:'readable',subject:'receipt',text:'confirmo'};};
+  f.receive('shared-receipt',{imageMessage:{mimetype:'image/jpeg',fileLength:Buffer.byteLength('OggS synthetic audio'),caption:'confirmo'}});
+  f.receive('shared-receipt',{locationMessage:{degreesLatitude:0,degreesLongitude:-41.25}},{remoteJid:'5567999999102@s.whatsapp.net'});
+  await until(()=>f.events.filter(e=>e.message_id==='shared-receipt').length===2);
+  const media=f.events.filter(e=>e.message_id==='shared-receipt');assert.equal(new Set(media.map(r=>r.phone)).size,2);
+  assert.deepEqual(ids,[phone]);assert.equal(media[0].text,undefined);assert.equal(media[0].selection_id,undefined);
+  assert.deepEqual(media[0].delivery_media,{type:'image',caption:'confirmo',status:'readable',subject:'receipt'});
+  assert.deepEqual(media[1].delivery_media,{type:'location',latitude:0,longitude:-41.25});
+  assert.equal(f.sends.length,0);assert.equal(f.audioCalls.length,0);
+  f.receive('hidden',{viewOnceMessageV2:{message:{imageMessage:{caption:'confirmo'}}}});
+  f.receive('moving',{liveLocationMessage:{degreesLatitude:-23,degreesLongitude:-47}});
+  await until(()=>f.events.some(e=>e.message_id==='moving'));
+  assert.deepEqual(f.events.find(e=>e.message_id==='hidden').delivery_media,{type:'view_once'});
+  assert.deepEqual(f.events.find(e=>e.message_id==='moving').delivery_media,{type:'live_location'});
+});

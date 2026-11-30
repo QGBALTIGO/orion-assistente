@@ -3,6 +3,7 @@ import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -20,7 +21,7 @@ def now_utc():
     return datetime.now(timezone.utc)
 
 
-def conflict(message):
+def conflict(message: str) -> NoReturn:
     raise HTTPException(409, message)
 
 

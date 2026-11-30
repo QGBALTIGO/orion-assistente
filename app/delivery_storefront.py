@@ -28,7 +28,7 @@ from app.delivery_catalog import order_lines, run_once
 from app.delivery_product_media import image_url, product_image_response, tenant_photo
 from app.delivery_orders import OrderEstimate, OrderItems, priced_order
 from app.inventory_availability import available_quantity
-from app.delivery_product_text import RESTRICTED, normalized_text
+from app.delivery_product_text import LPG_TERMS, RESTRICTED, cooking_gas, normalized_text
 from app.business_profile_schemas import BusinessHours, ProfileModel
 from app.http_json import json_response
 from app.management_schemas import MAX_MONEY, normalize_phone
@@ -116,7 +116,7 @@ class Storefront(ProfileModel):
         if len(set(self.closed_dates)) != len(self.closed_dates):
             raise ValueError("Informe cada data especial uma única vez")
         minimum, maximum = self.estimate_min_minutes, self.estimate_max_minutes
-        if (minimum is None) != (maximum is None) or minimum is not None and minimum > maximum:
+        if (minimum is None) != (maximum is None) or (minimum is not None and maximum is not None and minimum > maximum):
             raise ValueError("Informe uma previsão mínima e máxima válidas")
         intervals = sorted(self.opening_hours, key=lambda item: (item.weekday, item.opens))
         for before, after in zip(intervals, intervals[1:]):
@@ -192,16 +192,20 @@ def configured_public(tenant, niche):
     return delivery_preview_enabled(tenant, niche) and str(tenant) in {value.strip() for value in values}
 
 
-def eligible(offering, item, *source_fields):
-    combined = " ".join(normalized_text(value) for value in (item.label, item.description, *source_fields))
-    combined = re.sub(r"\bagua\s+(?:com|sem)\s+gas\b", "agua", combined)
+def eligible(offering, item, source):
+    fields = ("name", "variant_name", "product_description", "category", "brand", "sku")
+    combined = " ".join(normalized_text(value) for value in
+                        (item.label, item.description, *(source.get(key) for key in fields)))
+    combined = re.sub(r"\baguas?(?:\s+miner(?:al|ais))?\s+(?:com|sem)\s+gas\b", "agua", combined)
+    if cooking_gas({**source, "label": item.label, "description": item.description}):
+        return item.kind == "household" and not RESTRICTED.search(LPG_TERMS.sub(" ", combined))
     return (not RESTRICTED.search(combined)
             and (offering != "gas_agua" or item.kind == "water" and bool(re.search(r"\bagua\b", combined))))
 
 
 PRODUCTS = """
     SELECT v.id AS variant_id,p.revision AS product_revision,v.revision AS variant_revision,
-        p.name,v.name AS variant_name,p.description AS product_description,d.category,
+        p.name,v.name AS variant_name,v.sku,p.description AS product_description,d.category,
         p.active AND v.active AS active,v.price_kind,v.unit_price_cents,
         d.allow_storefront,d.allow_pickup,d.allow_delivery,m.brand,m.preset_image,m.photo_url
     FROM commercial_variants v
@@ -212,7 +216,7 @@ PRODUCTS = """
 """
 ITEMS = """
     SELECT s.variant_id,s.label,s.description,s.kind,s.product_revision,s.variant_revision,
-        v.unit_price_cents,p.name,v.name AS variant_name,p.description AS product_description,d.category,s.sort_order,
+        v.unit_price_cents,p.name,v.name AS variant_name,v.sku,p.description AS product_description,d.category,s.sort_order,
         d.allow_pickup,d.allow_delivery,d.exchange_container_id,m.brand,m.preset_image,m.photo_url,
         i.mode,i.source,i.observed_at,i.valid_until,i.quantity_on_hand,i.reserved_quantity
     FROM delivery_storefront_items s
@@ -226,7 +230,7 @@ ITEMS = """
       AND s.product_revision=p.revision AND s.variant_revision=v.revision
 """
 
-STORE_OPTIONS = {
+STORE_OPTIONS: dict[str, bool | str | int | list[str] | None] = {
     "accepting_orders": True, "closed_message": None, "logo_url": None, "cover_url": None,
     "brand_color": "#2e7bf6", "public_phone": None, "layout": "grid", "hide_unavailable": False,
     "minimum_subtotal_cents": 0, "estimate_min_minutes": None, "estimate_max_minutes": None, "closed_dates": [],
@@ -253,6 +257,7 @@ async def store_state(db, tenant):
         SELECT s.variant_id,s.product_revision,s.variant_revision,s.label,s.description,s.kind,
             p.active AND v.active AND v.price_kind='fixed' AND d.allow_storefront AND
             s.product_revision=p.revision AND s.variant_revision=v.revision AS selection_valid,
+            p.name,v.name AS variant_name,p.description AS product_description,v.sku,d.category,
             m.preset_image,m.photo_url
         FROM delivery_storefront_items s
         JOIN commercial_variants v ON (v.tenant_id,v.id)=(s.tenant_id,s.variant_id)
@@ -272,6 +277,7 @@ async def store_state(db, tenant):
     current = {**defaults, **row["settings"], **{key: row[key] for key in ("slug", "enabled", "revision")}} if row else defaults
     available = configured_public(tenant, shop["niche"])
     selections = [{**{key: item[key] for key in PublicItem.model_fields}, "selection_valid": bool(item["selection_valid"]),
+                   "cooking_gas": cooking_gas(item),
                    "image_url": image_url(tenant, item["preset_image"], item["photo_url"])} for item in items]
     return {**current, "items": selections, "publication_available": available,
             "public_url": canonical_public_origin() + "/loja/" + current["slug"] if current["enabled"] and available else None,
@@ -285,7 +291,8 @@ async def operator_items(db, tenant, search, offset):
         AND (:search='' OR position(lower(:search) in lower(concat_ws(' ',p.name,v.name)))>0)
         ORDER BY lower(p.name),lower(v.name),v.id LIMIT 26 OFFSET :offset
     """), {"tenant": tenant, "search": search, "offset": offset})).mappings().all()
-    return {"items": [{**row, "image_url": image_url(tenant, row["preset_image"], row["photo_url"])}
+    return {"items": [{**row, "cooking_gas": cooking_gas(row),
+                       "image_url": image_url(tenant, row["preset_image"], row["photo_url"])}
                       for row in rows[:25]], "has_more": len(rows) > 25}
 
 
@@ -335,8 +342,7 @@ async def save_store(db, tenant, access, payload):
             if item.model_dump() == old_selections.get(item.variant_id):
                 continue  # Keep an unchanged, hidden selection while repairing another one.
             commerce.conflict("Um produto foi alterado ou ficou indisponível. Selecione novamente a variação.")
-        if not eligible(shop["offering"], item, source["name"], source["variant_name"],
-                        source["product_description"], source["category"], source["brand"]):
+        if not eligible(shop["offering"], item, source):
             raise HTTPException(422, "A loja pública aceita somente as categorias de produtos autorizadas")
     await db.execute(text("""
         INSERT INTO delivery_storefronts (tenant_id,slug,enabled,revision,settings)
@@ -445,8 +451,7 @@ def is_open(shop, now):
 
 def available_item(shop, row):
     return eligible(shop["offering"], PublicItem.model_validate(
-        {key: row[key] for key in PublicItem.model_fields}),
-        row["name"], row["variant_name"], row["product_description"], row["category"], row["brand"])
+        {key: row[key] for key in PublicItem.model_fields}), row)
 
 
 def public_json(value, status=200):
@@ -488,7 +493,7 @@ def schedule_options(policy, shop, now):
     local = now.astimezone(zone)
     earliest = now + timedelta(minutes=policy["lead_minutes"])
     latest = now + timedelta(days=policy["horizon_days"])
-    options = []
+    options: list[dict[str, str]] = []
     for offset in range(min(14, policy["horizon_days"] + 1)):
         day = local.date() + timedelta(days=offset)
         if day.isoformat() in shop.get("closed_dates", ()):
@@ -532,6 +537,7 @@ async def catalogue(db, tenant, shop):
         items.append({
             **{key: row[key] for key in ("variant_id", "label", "description", "kind", "unit_price_cents",
                                         "allow_pickup", "allow_delivery", "brand")},
+            "display_kind": "cooking_gas" if cooking_gas(row) else row["kind"],
             "available": stock > 0, "available_quantity": min(max(stock, 0), 100),
             "requires_exchange": row["exchange_container_id"] is not None,
             "image_url": image_url(tenant, row["preset_image"], row["photo_url"]),
@@ -552,13 +558,22 @@ def signing_key():
     return hmac.digest(secret.encode(), b"orion-delivery-store-quote:v1", "sha256")
 
 
-def quote_signature(tenant, shop, payload, estimate, policy_revision, expires):
+def quote_signature(tenant, shop, payload, estimate, policy_revision, expires, *, source="storefront"):
     draft = CheckoutDraft.model_validate(payload.model_dump(include=set(CheckoutDraft.model_fields))).model_dump(mode="json")
     if draft["change_for_cents"] is None:
         del draft["change_for_cents"]
     if not draft["accept_exchange"]:
         del draft["accept_exchange"]
-    facts = [str(tenant), shop["slug"], shop["revision"], draft, estimate["estimate_version"], policy_revision, expires]
+    terms = estimate["estimate_version"]
+    if source == "whatsapp":
+        # Another customer's reservation changes an inventory revision without
+        # changing the offered terms. Stock is reread under lock in save_checkout.
+        keys = ("product_id", "variant_id", "product_revision", "variant_revision",
+                "product_name", "quantity", "unit_price_cents", "total_cents")
+        terms = ["whatsapp-v2", [[line[key] for key in keys] for line in estimate["items"]],
+                 estimate["delivery_fee_cents"], estimate["total_cents"], estimate["eta_minutes"],
+                 estimate["exchange_containers"]]
+    facts = [str(tenant), shop["slug"], shop["revision"], draft, terms, policy_revision, expires]
     return hmac.new(signing_key(), json.dumps(facts, sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
 
@@ -568,9 +583,9 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
         raise HTTPException(409, "A loja está fechada. Consulte os horários disponíveis.")
     if not shop["allow_"+payload.mode] or payload.payment_preference not in shop["payment_methods"]:
         raise HTTPException(422, "A forma de recebimento ou de pagamento está indisponível")
-    logistics = {"delivery_fee_cents": 0, "policy_revision": None, "area": None, "scheduled_at": None}
+    from app.delivery_logistics import DeliveryQuote, quote_delivery
+    logistics: DeliveryQuote = {"delivery_fee_cents": 0, "policy_revision": None, "area": None, "scheduled_at": None}
     if payload.mode == "delivery":
-        from app.delivery_logistics import quote_delivery
         if payload.scheduled_at and payload.scheduled_at.astimezone(ZoneInfo(shop["timezone"])).date().isoformat() in shop.get("closed_dates", ()):
             raise HTTPException(422, "A loja não atende na data escolhida")
         logistics = await quote_delivery(db, tenant, payload.address, payload.scheduled_at,
@@ -606,6 +621,9 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
     for item in estimate["items"]:
         public_item = visible[UUID(item["variant_id"])]
         item["product_name"] = public_item["label"]
+    if source == "whatsapp":
+        estimate["exchange_containers"] = [str(line["exchange_container_id"]) if line["exchange_container_id"]
+                                          else None for line in lines]
     return estimate, lines, logistics
 
 
@@ -627,6 +645,21 @@ async def public_quote(slug: str, payload: CheckoutDraft, request: Request):
     })
 
 
+class CheckoutAtCapacity(HTTPException):
+    def __init__(self):
+        super().__init__(429, "A loja está atendendo muitos pedidos. Tente novamente em instantes.",
+                         headers={"Retry-After": "60"})
+
+
+async def checkout_at_capacity(db, tenant, shop):
+    opened = (await db.execute(text("""
+        SELECT count(*) FROM delivery_storefront_orders s
+        JOIN commercial_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
+        WHERE s.tenant_id=:tenant AND o.status IN ('confirmed','dispatched')
+    """), {"tenant": tenant})).scalar_one()
+    return opened >= shop["max_open_orders"]
+
+
 async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
     from app import delivery_manual_pix as manual_pix
     async def write():
@@ -634,22 +667,22 @@ async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope,0))"),
                          {"scope": f"delivery-storefront-checkout:{tenant}"})
         await require_operational_ready(db, tenant, "product_orders")
-        open_orders = (await db.execute(text("""
-            SELECT count(*) FROM delivery_storefront_orders s
-            JOIN commercial_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
-            WHERE s.tenant_id=:tenant AND o.status IN ('confirmed','dispatched')
-        """), {"tenant": tenant})).scalar_one()
-        if open_orders >= shop["max_open_orders"]:
-            raise HTTPException(429, "A loja está atendendo muitos pedidos. Tente novamente em instantes.",
-                                headers={"Retry-After": "60"})
+        if await checkout_at_capacity(db, tenant, shop):
+            raise CheckoutAtCapacity()
         stamp, signature = payload.quote.split(".")
         expires = int(stamp)
         now = commerce.now_utc()
         if not int(now.timestamp()) < expires <= int(now.timestamp()) + 600:
             commerce.conflict("O resumo expirou. Confira novamente o seu pedido.")
         estimate, lines, logistics = await prepare_checkout(db, tenant, shop, payload, lock=True, source=source)
-        expected = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires)
-        if not hmac.compare_digest(expected, signature):
+        expected = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires, source=source)
+        matches = hmac.compare_digest(expected, signature)
+        if not matches and source == "whatsapp":
+            # Existing ten-minute summaries from the previous release used the
+            # inventory-sensitive fingerprint. Revalidate them on their own terms.
+            legacy = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires)
+            matches = hmac.compare_digest(legacy, signature)
+        if not matches:
             commerce.conflict("O carrinho, o estoque ou os dados da entrega mudaram. Confira novamente o resumo.")
         # The authenticated WhatsApp flow has a verified, normalized phone.
         # Link the CRM identity at confirmation, in this same transaction.

@@ -386,7 +386,7 @@ async def change_state(tenant_id: UUID, channel_id: UUID, payload: ChannelState,
     return jsonable_encoder(_connection_dto(dict(row), True))
 
 
-async def _channel(db, channel_id, credential, *, receipt_only=False):
+async def _channel(db, channel_id, credential, *, receipt_only=False, allow_reference=False):
     digest = credential_hash(credential)
     await _lock_membership(db, channel_id)
     row = (await db.execute(text("""SELECT c.*,clock_timestamp() AS server_now
@@ -394,7 +394,8 @@ async def _channel(db, channel_id, credential, *, receipt_only=False):
         JOIN tenants t ON t.id=c.tenant_id
         WHERE c.id=:id AND m.active AND m.role='owner'
           AND (:receipt OR (c.enabled AND t.status='active'))
-        FOR UPDATE OF c"""), {"id": channel_id, "receipt": receipt_only})).mappings().one_or_none()
+        """ + ("FOR NO KEY UPDATE OF c" if allow_reference else "FOR UPDATE OF c")),
+        {"id": channel_id, "receipt": receipt_only})).mappings().one_or_none()
     if not row or not secrets.compare_digest(row["credential_hash"], digest):
         raise HTTPException(401, "Canal não autorizado")
     return row

@@ -76,6 +76,55 @@ async def set_up_items(http, tenant, slug):
     }, listing("Botijão GLP P-13"), listing("Estoque privado")
 
 
+async def test_cooking_gas_delivery_from_public_catalogue_to_stock(storefront_setup):
+    ctx, tenant, actor = storefront_setup
+    slug = "gas-qa-" + uuid4().hex[:10]
+    public = "/api/v1/delivery-store/" + slug
+    async with ctx.migration.begin() as db:
+        await db.execute(text("""UPDATE business_onboarding SET configuration=configuration ||
+                           '{"delivery_offering":"gas_agua"}'::jsonb WHERE tenant_id=:t"""), {"t": tenant})
+    async with client(actor) as http:
+        admin, settings, bottle, _ = await set_up_items(http, tenant, slug)
+        packaging = await http.post(admin + "/containers", json={
+            "name": "Casco P13", "kind": "cylinder", "quantity": 0, "idempotency_key": uuid4().hex})
+        assert packaging.status_code == 201, packaging.text
+        async with ctx.migration.begin() as db:
+            await db.execute(text("""UPDATE delivery_variant_details SET exchange_container_id=:c
+                            WHERE tenant_id=:t AND variant_id=:v"""),
+                             {"c": packaging.json()["id"], "t": tenant, "v": bottle["variant_id"]})
+        candidates = (await http.get(admin + "/storefront/items")).json()["items"]
+        assert next(r for r in candidates if r["variant_id"] == bottle["variant_id"])["cooking_gas"]
+        policy = {"expected_revision": 0, "coverage_mode": "areas", "areas": [
+            {"city": "Cuiabá", "state": "MT", "neighborhood": "Centro", "fee_cents": 450}]}
+        assert (await http.put(admin + "/logistics", json=policy)).status_code == 200
+        listing = {**bottle, "kind": "household"}
+        saved = await http.put(admin + "/storefront", json={**settings, "allow_delivery": True,
+                                                            "items": [*settings["items"], listing]})
+        assert saved.status_code == 200, saved.text
+        published = (await http.get(public)).json()["items"]
+        gas = next(item for item in published if item["variant_id"] == bottle["variant_id"])
+        assert gas["display_kind"] == "cooking_gas" and gas["requires_exchange"] and gas["available_quantity"] == 5
+        line = {"variant_id": bottle["variant_id"], "quantity": 2}
+        draft = {"items": [line], "mode": "delivery", "payment_preference": "cash", "change_for_cents": 10000,
+                 "address": {"street": "Rua do Teste", "number": "12", "state": "MT",
+                             "city": "Cuiabá", "neighborhood": "Centro"}}
+        assert (await http.post(public + "/quote", json=draft)).status_code == 422
+        draft["accept_exchange"] = True
+        quote = await http.post(public + "/quote", json=draft)
+        assert quote.status_code == 200, quote.text
+        assert (quote.json()["total_cents"], quote.json()["change_cents"]) == (2950, 7050)
+        checkout = {**draft, "customer_name": "Cliente sintético", "customer_phone": "+5567900000101",
+                    "confirmed": True, "quote": quote.json()["quote"], "idempotency_key": str(uuid4())}
+        first, duplicate = await asyncio.gather(*(http.post(public + "/orders", json=checkout) for _ in range(2)))
+        assert first.status_code == duplicate.status_code == 201, (first.text, duplicate.text)
+        assert first.json() == duplicate.json()
+        rows = (await http.get(admin + "/orders")).json()["items"]
+        assert len(rows) == 1 and rows[0]["total_cents"] == 2950
+        public_row = next(r for r in (await http.get(public)).json()["items"] if r["variant_id"] == line["variant_id"])
+        assert public_row["available_quantity"] == 3
+        assert (await http.post(public + "/quote", json={**draft, "items": [{**line, "quantity": 4}]})).status_code == 409
+
+
 async def test_owner_publication_filters_draft_and_restricted_products(storefront_setup, monkeypatch):
     ctx, tenant, actor = storefront_setup
     slug = "loja-teste-" + uuid4().hex[:8]
@@ -413,7 +462,8 @@ async def test_public_store_at_required_widths_and_checkout_in_browser(storefron
     _, tenant, actor = storefront_setup
     slug = "loja-browser-" + uuid4().hex[:10]
     async with client(actor) as http:
-        admin, payload, _, _ = await set_up_items(http, tenant, slug)
+        admin, payload, bottle, _ = await set_up_items(http, tenant, slug)
+        payload["items"].append({**bottle, "kind": "household"})
         pix_key = str(uuid4())
         if method=="pix":
             monkeypatch.setenv("INTEGRATION_FERNET_KEY",Fernet.generate_key().decode())
@@ -451,8 +501,9 @@ async def test_public_store_at_required_widths_and_checkout_in_browser(storefron
             page.on("pageerror", lambda error: errors.append(str(error)))
             await page.goto(origin + "/loja/" + slug)
             await expect(page.get_by_role("heading", name="Água de avaliação")).to_be_visible()
-            await expect(page.locator(".store-product-photo")).to_have_attribute("src","/delivery-store-assets/products/agua-20l.webp")
-            await page.locator(".store-product-photo").evaluate("(image) => image.decode()")
+            photo = page.locator("article").filter(has=page.get_by_role("heading", name="Água de avaliação")).locator(".store-product-photo")
+            await expect(photo).to_have_attribute("src","/delivery-store-assets/products/agua-20l.webp")
+            await photo.evaluate("(image) => image.decode()")
             evidence = Path(os.getenv("DELIVERY_EVIDENCE_DIR", "artifacts/delivery-browser"))
             evidence.mkdir(parents=True, exist_ok=True)
             for width in (320, 375, 390, 430, 768, 1024, 1280, 1440, 1920):
@@ -461,7 +512,12 @@ async def test_public_store_at_required_widths_and_checkout_in_browser(storefron
                 if width in {390, 1440}:
                     await page.screenshot(path=evidence / f"loja-delivery-{width}.png", animations="disabled")
             await page.set_viewport_size({"width": 390, "height": 844})
-            await page.get_by_role("button", name="Adicionar Água de avaliação", exact=True).click()
+            selected_name = "Água de avaliação"
+            if method == "cash":
+                await page.get_by_role("button", name="Gás de cozinha", exact=True).click()
+                await expect(page.get_by_role("heading", name=selected_name)).to_have_count(0)
+                selected_name = bottle["label"]
+            await page.get_by_role("button", name="Adicionar " + selected_name, exact=True).click()
             await page.get_by_role("link", name="Ver pedido").click()
             await page.get_by_role("button", name="Continuar pedido").click()
             await page.get_by_label("Nome", exact=True).fill("Pessoa sintética")

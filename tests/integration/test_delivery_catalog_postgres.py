@@ -801,8 +801,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
             await portal.locator('#login [name="username"]').fill(driver_email)
             await portal.locator('#login [name="password"]').fill(driver_password)
             await portal.get_by_role("button",name="Entrar",exact=True).click()
-            await portal.get_by_role("button",name="Expediente",exact=True).click()
-            await portal.get_by_role("button",name="Iniciar expediente",exact=True).click()
+            await portal.locator("#view-home").get_by_role("button", name="Iniciar expediente", exact=True).click()
             await portal.get_by_role("navigation").get_by_role("button",name="Dashboard",exact=True).click()
             await expect(portal.locator("#shift-state")).to_have_text("Disponível para pedidos")
             async with client(actor) as manager:

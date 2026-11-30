@@ -3,7 +3,7 @@ import re
 
 from sqlalchemy import text
 
-from app.delivery_product_text import RESTRICTED, normalized_text
+from app.delivery_product_text import LPG_TERMS, OTHER_FUEL, RESTRICTED, cooking_gas, normalized_text
 
 
 # A saved public listing can supply a customer-facing name. Its absence must
@@ -36,18 +36,23 @@ CHANNEL_RESTRICTED = re.compile(
 )
 
 
-def restricted(value):
+def restricted(value, *, allow_cooking_gas=False):
     value = normalized_text(value).replace("_", " ")
     value = CARBONATED_WATER.sub("agua", value)
     value = ACCESSORY.sub(r"\1", value)
+    if allow_cooking_gas and LPG_TERMS.search(value):
+        if OTHER_FUEL.search(value):
+            return True
+        value = LPG_TERMS.sub(" ", value)
     return bool(RESTRICTED.search(value) or CHANNEL_RESTRICTED.search(value))
 
 
 def restricted_item(row):
     fields = ("name", "variant_name", "sku", "label", "description", "product_description", "category", "brand")
-    return ((row.get("preset_image") or "").startswith("gas-p")
-            or any(restricted(row.get(key)) for key in fields)
-            or any(restricted(alias) for alias in row.get("synonyms") or []))
+    domestic = cooking_gas(row)
+    return (not domestic and (row.get("preset_image") or "").startswith("gas-p")
+            or any(restricted(row.get(key), allow_cooking_gas=domestic) for key in fields)
+            or any(restricted(alias, allow_cooking_gas=domestic) for alias in row.get("synonyms") or []))
 
 
 async def catalogue(db, tenant, shop, ids=None):

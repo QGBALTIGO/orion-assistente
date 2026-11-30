@@ -63,3 +63,6 @@ tzdata==2026.5
 urllib3==2.8.0
 uvicorn==0.54.0
 uvloop==0.23.0
+# PDF fixture generation in the Delivery test suite.
+charset-normalizer==3.5.2
+reportlab==4.4.9

@@ -1,0 +1,18 @@
+FROM python:3.12-slim-bookworm AS python_runtime
+FROM postgres:16-bookworm
+COPY --from=python_runtime /usr/local/ /usr/local/
+ENV PG_BINDIR=/usr/lib/postgresql/16/bin PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      redis-server ffmpeg tesseract-ocr tesseract-ocr-por libexpat1 libffi8 libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /srv/app
+COPY pyproject.toml requirements.lock alembic.ini ./
+COPY app/ app/
+COPY alembic/ alembic/
+COPY scripts/ scripts/
+COPY infra/postgres/init/ infra/postgres/init/
+COPY tests/ tests/
+RUN python -m pip install --no-cache-dir -c requirements.lock '.[test]' && python -m pip check
+USER postgres
+ENTRYPOINT []
+CMD ["scripts/run_delivery_lab.sh", "bash", "scripts/qualify_delivery_dialogue.sh"]

@@ -1371,6 +1371,7 @@
         (!count?'<p class="od-assistant-notice">Em Produtos, marque as variações disponíveis para a Loja rápida. Confira as opções de entrega ou retirada da loja.</p>':'')+
         (item.enabled&&attention&&!repliesFailed?'<p class="od-assistant-notice">Confira o aviso da conexão acima.</p>':item.enabled&&!linked?'<p class="od-assistant-notice">Habilitado. Aguardando o vínculo do WhatsApp para responder.</p>':'')+
         '<div class="od-assistant-actions">'+(item.device_id?'<button type="button" class="os-button '+(item.enabled?'os-outline':'')+'" data-delivery-assistant-toggle aria-label="'+(item.enabled?'Pausar atendente':'Ativar atendente')+'" '+(busy||pending||!item.enabled&&!count?'disabled':'')+'>'+(item.enabled?pauseIcon:icon('check'))+(item.enabled?'Pausar':'Ativar')+'</button>':'')+
+        (item.device_id&&(item.audio_available||item.audio_enabled)?'<button type="button" class="os-button os-outline" data-delivery-audio-toggle aria-pressed="'+(item.audio_enabled===true)+'" '+(busy||pending||!item.enabled?'disabled':'')+'>'+(item.audio_enabled?'Desativar leitura de áudios':'Ativar leitura de áudios')+'</button>':'')+
         routeButton('Produtos',deliveryCatalogRoute,'os-outline','box')+routeButton('Pedidos',deliveryOrdersRoute,'os-outline','deliveryReceipt')+'</div>'+
         '<details class="od-assistant-help"><summary>'+icon('info')+'<span>Como funciona</span></summary><p>O atendente consulta os produtos habilitados, o estoque e o frete. O cliente revisa e confirma o pedido. Para falar com uma pessoa, o cliente pode escrever “atendente”.</p></details>'+
         '<div class="od-assistant-feedback" data-delivery-assistant-feedback aria-live="polite">'+esc(message)+'</div>';
@@ -1378,7 +1379,7 @@
       const focused=host.contains(document.activeElement)?document.activeElement:null;
       lastHTML=html;host.innerHTML=html;
       if(help)host.querySelector('.od-assistant-help').open=true;
-      if(focused?.matches('[data-delivery-assistant-toggle]'))host.querySelector('[data-delivery-assistant-toggle]:not(:disabled)')?.focus({preventScroll:true});
+      for(const selector of ['[data-delivery-assistant-toggle]','[data-delivery-audio-toggle]'])if(focused?.matches(selector))host.querySelector(selector+':not(:disabled)')?.focus({preventScroll:true});
     }
     async function read(){
       if(!valid())return;
@@ -1395,10 +1396,12 @@
     host.addEventListener('click',async event=>{
       if(!valid())return;
       if(event.target.closest('[data-assistant-retry]')){await read();return;}
-      const toggle=event.target.closest('[data-delivery-assistant-toggle]');
+      const toggle=event.target.closest('[data-delivery-assistant-toggle],[data-delivery-audio-toggle]');
       if(!toggle||toggle.disabled||busy||!item)return;
       const before=item;busy=true;message='';paint();
-      try{const saved=await request(path,'PUT',{enabled:!before.enabled,expected_revision:before.revision});if(valid()){item=saved;toast(before.enabled?'Atendente pausado.':'Atendente ativado.');}}
+      const audio=toggle.hasAttribute('data-delivery-audio-toggle');
+      const update=audio?{enabled:before.enabled,audio_enabled:!before.audio_enabled}:{enabled:!before.enabled};
+      try{const saved=await request(path,'PUT',{...update,expected_revision:before.revision});if(valid()){item=saved;toast(audio?(saved.audio_enabled?'Leitura de áudios ativada.':'Leitura de áudios desativada.'):(saved.enabled?'Atendente ativado.':'Atendente pausado.'));}}
       catch(ex){if(valid())message=ex.message||'Não foi possível alterar o atendente.';}
       finally{busy=false;if(valid()){paint();if(readAgain){readAgain=false;void read();}}}
     });

@@ -85,6 +85,7 @@
       const oldReply=host.querySelector('[data-central-reply]');if(oldReply)s.replySelection=oldReply.value;
       const findValue=s.renderedKey===key()?(host.querySelector('#centralFind')?.value||''):'';
       const c=s.detail?.control||null;
+      const nativeReply=s.detail?.native_reply===true;
       const owned=!!s.account&&!!c&&['human','waiting'].includes(c.mode)&&c.assigned_account_id===s.account;
       const canControl=!!c&&!!s.account&&canWrite&&!s.busy&&!c.pending_operation;
       const selected=s.items.find(x=>s.selected&&x.channel_id===s.selected.channel_id&&x.contact_e164===s.selected.contact_e164)||s.selected;
@@ -139,7 +140,7 @@
       const historyTools=s.detail?.has_more?'<div class="os-central-timeline-tools">'+btn('Carregar mensagens anteriores','older',s.busy)+'</div>':'';
       const replies=s.replies.length&&s.detail?.customer_id?'<details class="os-central-quick-reply"'+(s.openSections.has('os-central-quick-reply')?' open':'')+'><summary>Usar resposta rápida</summary><div class="os-central-quick-reply-form"><label for="centralReplySelect">Modelo de resposta</label><div><select id="centralReplySelect" data-central-reply><option value="">Escolher resposta salva</option>'+s.replies.map(r=>'<option value="'+esc(r.id)+'" '+(s.replySelection===r.id?'selected':'')+'>'+esc(r.title)+'</option>').join('')+'</select>'+btn('Inserir no texto','prepare',s.busy)+'</div></div></details>':'';
       const composer='<footer class="os-central-compose">'+replies+
-        '<form data-central-compose><label class="os-sr-only" for="centralText">Mensagem</label><textarea id="centralText" name="text" rows="2" maxlength="1200" placeholder="Escreva uma mensagem…" '+(!canWrite?'readonly':'')+'>'+esc(draft().text)+'</textarea><div class="os-central-compose-footer"><span class="os-central-composer-hint">'+esc(!s.sendEnabled?'O envio de mensagens está desativado.':!s.account?'Seu acesso está disponível somente para consulta.':!owned?'Assuma o atendimento para responder.':c?.pending_operation?'Aguarde a verificação do envio.':'Revise o texto antes de enviar.')+'</span><button type="submit" class="os-button" aria-label="'+(draft().operation?'Verificar envio':'Enviar mensagem')+'" '+(!canWrite||!owned||s.busy||!!c?.pending_operation||!s.sendEnabled?'disabled':'')+'>'+ico('send')+'<span>'+(draft().operation?'Verificar envio':'Enviar')+'</span></button></div></form></footer>';
+        '<form data-central-compose><label class="os-sr-only" for="centralText">Mensagem</label><textarea id="centralText" name="text" rows="2" maxlength="1200" placeholder="Escreva uma mensagem…" '+(!canWrite||nativeReply?'readonly':'')+'>'+esc(draft().text)+'</textarea><div class="os-central-compose-footer"><span class="os-central-composer-hint">'+esc(nativeReply?'Responda pelo WhatsApp conectado à loja. O controle do atendimento fica nesta Central.':!s.sendEnabled?'O envio de mensagens está desativado.':!s.account?'Seu acesso está disponível somente para consulta.':!owned?'Assuma o atendimento para responder.':c?.pending_operation?'Aguarde a verificação do envio.':'Revise o texto antes de enviar.')+'</span><button type="submit" class="os-button" aria-label="'+(draft().operation?'Verificar envio':'Enviar mensagem')+'" '+(!canWrite||!owned||s.busy||!!c?.pending_operation||!s.sendEnabled||nativeReply?'disabled':'')+'>'+ico('send')+'<span>'+(draft().operation?'Verificar envio':'Enviar')+'</span></button></div></form></footer>';
       const thread=s.selected&&c?'<div class="os-central-thread-body">'+
         '<header class="os-central-thread-header" tabindex="-1" aria-label="Conversa com '+esc(name)+'"><button type="button" class="os-icon-button os-central-back" data-central-action="back" aria-label="Voltar para conversas">'+ico('back')+'</button><span class="os-central-avatar" aria-hidden="true">'+esc(initials(name))+'</span><div class="os-central-selected-copy"><h2 title="'+esc(name)+'">'+esc(name)+'</h2><p>'+esc(contactLabel(selected?.contact_e164))+'</p><small class="os-central-owner">'+esc(ownerText)+'</small></div><span class="os-central-state-badge os-central-state-'+modeClass(c.mode)+'">'+esc(controlLabel)+'</span></header>'+
         '<div class="os-central-control-bar"><div class="os-central-control-buttons">'+primary+management+'</div></div>'+
@@ -179,7 +180,8 @@
         last=day;
         const from=m.source==='customer'?'Cliente':m.source==='manual'?'Atendente':m.source==='assistant'?'Orion IA':'Automação';
         const body=m.body||(m.kind==='audio'?'Áudio recebido · reprodução indisponível':'Mensagem sem texto');
-        return heading+'<li class="os-central-message" data-direction="'+esc(m.direction)+'"><div class="os-central-message-meta"><span>'+esc(from)+'</span><time>'+esc(clock(m.created_at))+'</time></div><p>'+esc(body)+'</p><small class="os-central-receipt">'+esc(receipts[m.status]||m.status||'')+'</small></li>';
+        const handoff=m.delivery_handoff?'<details><summary>Motivo e contexto do atendimento</summary><p class="os-inbox-text">'+esc(m.delivery_handoff)+'</p></details>':'';
+        return heading+'<li class="os-central-message" data-direction="'+esc(m.direction)+'"><div class="os-central-message-meta"><span>'+esc(from)+'</span><time>'+esc(clock(m.created_at))+'</time></div><p>'+esc(body)+'</p>'+handoff+'<small class="os-central-receipt">'+esc(receipts[m.status]||m.status||'')+'</small></li>';
       }).join('');
     }
     function preservedHTML(){
@@ -260,7 +262,7 @@
         s.searchDraft=s.q;s.unread=v.unread==='on';s.offset=0;
         void work(load);
       }
-      if(f.matches('[data-central-compose]')&&canWrite&&s.account&&s.sendEnabled&&s.detail&&s.selected&&!s.detail.control.pending_operation&&['human','waiting'].includes(s.detail.control.mode)&&s.detail.control.assigned_account_id===s.account){
+      if(f.matches('[data-central-compose]')&&canWrite&&s.account&&s.sendEnabled&&s.detail&&!s.detail.native_reply&&s.selected&&!s.detail.control.pending_operation&&['human','waiting'].includes(s.detail.control.mode)&&s.detail.control.assigned_account_id===s.account){
         const d=draft();if(!d.text.trim())return;
         d.operation=d.operation||crypto.randomUUID();s.drafts.set(key(),d);
         const selection=key(),data={contact_e164:s.selected.contact_e164,expected_revision:s.detail.control.revision,operation_id:d.operation,text:d.text};
