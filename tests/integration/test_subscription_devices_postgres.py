@@ -549,7 +549,8 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
         assert "registrado" in await talk("CONFIRMO",contact=another)
         assert sorted(await orders())==[("whatsapp",2500,"confirmed"),("whatsapp",3750,"confirmed")]
     gas_contact = "5567900000130"
-    assert "nome" in (await talk("Manda 2 P13", contact=gas_contact)).lower()
+    assert "nome" in (await talk("Manda um P13", contact=gas_contact)).lower()
+    assert "nome" in (await talk("Na verdade, quero 2 botijões P13", contact=gas_contact)).lower()
     await talk("Cliente do gás", contact=gas_contact)
     await talk("retirada", contact=gas_contact)
     gas_summary = await talk("dinheiro, troco pra 100 reais", contact=gas_contact)

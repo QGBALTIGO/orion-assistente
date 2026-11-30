@@ -126,10 +126,13 @@ def catalog_text(value):
     value = re.sub(r"\bgaz\b", "gas", value)
     value = re.sub(r"\bp[ -]+(\d{1,3})\b", r"p\1", value)
     value = gas_order_words(value)
-    return re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg|gramas?|g)\b",
-                  lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l")
-                                     else "g" if m[2].startswith("g") else "kg"),
-                  value)
+    value = re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg|gramas?|g)\b",
+                   lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l")
+                                      else "g" if m[2].startswith("g") else "kg"), value)
+    # A cylinder and its size are one reference. This keeps the quantity
+    # attached to the variant when the buyer corrects an earlier selection.
+    return re.sub(r"\b(?:botijao\s+)+(?:de\s+)?(?:p(\d{1,3})|(\d{1,3})kg)\b",
+                  lambda match: "p" + (match[1] or match[2]), value)
 
 
 def selected_catalog(items):

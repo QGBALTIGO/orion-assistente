@@ -53,6 +53,13 @@ def test_multiple_cylinders_and_missing_sizes():
     assert wa.interpret_items("quero gás P45", items).ambiguous_products
 
 
+@pytest.mark.parametrize("message", ["Na verdade, quero 2 botijões P13", "Melhor dois gás de 13 kg"])
+def test_correction_preserves_the_new_quantity(message):
+    original = [{"variant_id": "p13", "quantity": 1}]
+    updated = wa.interpret_items(message, [P13, P8], previous=original)
+    assert not updated.ambiguous_products and updated.items == [{"variant_id": "p13", "quantity": 2}]
+
+
 def test_gas_leak_still_takes_priority():
     assert wa.emergency("Quero um P13, o gás está vazando")
 
