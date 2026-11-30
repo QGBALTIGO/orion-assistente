@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from typing import Literal
 import unicodedata
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import Field, StrictBool, StrictInt, field_validator, model_validator
 from sqlalchemy import text
 
-from app import commercial_service as commerce
+from app import commercial_service as commerce, delivery_fleet as fleet
 from app.business_profile_schemas import ProfileModel
 from app.catalog_api import audit
 from app.commercial_schemas import IdempotencyKey
@@ -96,6 +96,8 @@ class Courier(ProfileModel):
     name: str = Field(min_length=1, max_length=120)
     phone: str | None = Field(default=None, max_length=40)
     active: StrictBool = True
+    vehicles: list[fleet.Vehicle] | None = Field(default=None,max_length=12)
+    active_vehicle_id: UUID | None = None
 
     _phone = field_validator("phone")(normalize_phone)
 
@@ -260,7 +262,7 @@ async def list_couriers(db, tenant, *, search="", active_only=False, offset=0):
         ORDER BY lower(name),id LIMIT :limit OFFSET :offset
     """), {"tenant": tenant, "active_only": active_only, "search": search.strip(),
              "limit": LIMIT+1, "offset": offset})).mappings().all()
-    return {"items": [dict(row) for row in rows[:LIMIT]], "limit": LIMIT,
+    return {"items": await fleet.attach(db,tenant,[dict(row) for row in rows[:LIMIT]]), "limit": LIMIT,
             "offset": offset, "has_more": len(rows) > LIMIT}
 
 
@@ -276,15 +278,17 @@ async def active_courier(db, tenant, courier_id, *, lock=False):
 
 
 async def create_courier(db, tenant, access, payload):
+    await lock_policy(db,tenant,exclusive=True)
     async def write():
         row = (await db.execute(text(f"""
             INSERT INTO delivery_couriers (tenant_id,id,name,phone,active)
             VALUES (:tenant,:id,:name,:phone,:active) RETURNING {COURIER_FIELDS}
         """), {"tenant": tenant, "id": uuid4(),
-                 **payload.model_dump(exclude={"idempotency_key"})})).mappings().one()
+                 **payload.model_dump(exclude={"idempotency_key","vehicles","active_vehicle_id"})})).mappings().one()
+        await fleet.save_config(db,tenant,row["id"],payload.vehicles,payload.active_vehicle_id)
         await audit(db, tenant, "delivery_courier_created", "delivery_courier", row["id"])
-        return dict(row)
-    return await run_once(db, tenant, payload, "courier_create", None, write)
+        return (await fleet.attach(db,tenant,[dict(row)]))[0]
+    return await run_once(db, tenant, payload, "courier_create", None, write,optional_defaults={"vehicles":None,"active_vehicle_id":None})
 
 
 async def update_courier(db, tenant, access, courier_id, payload):
@@ -300,6 +304,9 @@ async def update_courier(db, tenant, access, courier_id, payload):
         if current is None:
             raise HTTPException(404, "Entregador não encontrado")
         commerce.conflict("O cadastro do entregador mudou. Atualize a tela e confira.")
+    if not row["active"] and await fleet.config(db,tenant,courier_id):
+        await fleet.ensure_idle(db,tenant,courier_id)
+    await fleet.save_config(db,tenant,courier_id,payload.vehicles,payload.active_vehicle_id)
     if not row["active"]:
         from app import delivery_route_batches
         await delivery_route_batches.release_reservations(db,tenant,courier_id)
@@ -307,4 +314,4 @@ async def update_courier(db, tenant, access, courier_id, payload):
             latitude=NULL,longitude=NULL,location_at=NULL,sharing_key=NULL,revision=revision+1
             WHERE tenant_id=:tenant AND courier_id=:id"""),{"tenant":tenant,"id":courier_id})
     await audit(db, tenant, "delivery_courier_updated", "delivery_courier", row["id"])
-    return dict(row)
+    return (await fleet.attach(db,tenant,[dict(row)]))[0]

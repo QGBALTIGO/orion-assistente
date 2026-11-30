@@ -1,0 +1,62 @@
+name: Orion - Dashboard do entregador padronizado
+on:
+  pull_request:
+    branches: [codex/fiscal-ms-20261129]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualification:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/driver-dashboard-fiscal-integrated-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DRIVER_REVISION: ${{ github.event.pull_request.head.sha }}
+      DRIVER_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:driver-dashboard-integrated-${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DRIVER_REVISION }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Qualificar sobre a imagem ativa
+        run: python scripts/package_driver_dashboard_parity.py
+      - name: Sintaxe e regressoes Delivery
+        run: |
+          set -euo pipefail
+          node --check app/static/orion-delivery-driver.js
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/delivery-*.test.mjs ui-tests/orion-finance-mobile.test.mjs ui-tests/orion-suite.test.mjs
+      - name: Chromium e WebKit - expediente, carga, rota e responsividade
+        run: |
+          set -euo pipefail
+          python -m pip install -r tests/e2e/requirements.txt pytest
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q -ra tests/e2e/test_driver_dashboard_parity.py tests/e2e/test_delivery_fleet.py
+          python tests/e2e/driver_route_portal_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: driver-dashboard-screenshots
+          path: artifacts/driver-dashboard
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Publicar somente imagem aprovada
+        run: |
+          set -euo pipefail
+          docker push "$DRIVER_IMAGE"
+          digest="$(docker image inspect "$DRIVER_IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/qgbaltigo/orion-assistente-api@sha256:[a-f0-9]{64}$ ]]
+          echo "RepoDigest=$digest" | tee -a "$GITHUB_STEP_SUMMARY"

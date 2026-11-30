@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, field_validato
 from sqlalchemy import text
 
 from app import commercial_service as commerce, delivery_catalog as catalog, delivery_logistics as logistics
-from app import delivery_route_batches as route_batches
+from app import delivery_route_batches as route_batches, delivery_fleet as fleet
 from app import email_outbox, email_transport
 from app.business_profile_schemas import ProfileModel
 from app.commercial_schemas import IdempotencyKey
@@ -56,7 +56,7 @@ class Position(ProfileModel):
 
 
 async def start_position(db,tenant,person):
-    if not person["shift_started_at"]: raise HTTPException(409,"Inicie o expediente antes de compartilhar a posição.")
+    if not person["shift_started_at"] or not person["available"]: raise HTTPException(409,"Fique disponível para compartilhar a posição.")
     key=uuid4()
     await db.execute(text("""UPDATE delivery_driver_access SET sharing_key=:key,latitude=NULL,longitude=NULL,location_at=NULL
         WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"],"key":key})
@@ -64,12 +64,12 @@ async def start_position(db,tenant,person):
 
 
 async def set_position(db,tenant,person,payload):
-    if not person["shift_started_at"]: raise HTTPException(409,"Inicie o expediente antes de compartilhar a posição.")
+    if not person["shift_started_at"] or not person["available"]: raise HTTPException(409,"Fique disponível para compartilhar a posição.")
     now=commerce.now_utc()
-    if payload.observed_at < max(person["shift_started_at"],now-timedelta(minutes=2)) or payload.observed_at>now+timedelta(seconds=10):
+    if payload.observed_at < max(person["shift_started_at"],now-timedelta(seconds=30)) or payload.observed_at>now+timedelta(seconds=10):
         raise HTTPException(422,"A posição precisa ter sido observada recentemente, durante o expediente.")
     updated=await db.scalar(text("""UPDATE delivery_driver_access SET latitude=:lat,longitude=:lon,location_at=:stamp
-        WHERE tenant_id=:t AND courier_id=:c AND sharing_key=:key AND (location_at IS NULL OR location_at<=:stamp) RETURNING true"""),
+        WHERE tenant_id=:t AND courier_id=:c AND available AND sharing_key=:key AND (location_at IS NULL OR location_at<:stamp) RETURNING true"""),
         {"t":tenant,"c":person["courier_id"],"lat":payload.latitude,"lon":payload.longitude,"stamp":payload.observed_at,"key":payload.sharing_key})
     if not updated: raise HTTPException(409,"O compartilhamento encerrou ou já existe uma posição mais recente.")
     return {"ok":True}
@@ -119,8 +119,11 @@ async def positions(db,tenant):
             SELECT reserved_to AS courier_id,count(*) AS waiting_load FROM queue
             WHERE reserved_to IS NOT NULL GROUP BY reserved_to
         )
-        SELECT c.name,a.courier_id,a.available,a.shift_started_at,a.latitude,a.longitude,a.location_at,
-            a.location_at<now()-interval '3 minutes' AS stale,
+        SELECT c.name,a.courier_id,a.available,a.shift_started_at,
+            CASE WHEN a.available AND a.sharing_key IS NOT NULL AND a.location_at>=now()-interval '30 seconds' THEN a.latitude END AS latitude,
+            CASE WHEN a.available AND a.sharing_key IS NOT NULL AND a.location_at>=now()-interval '30 seconds' THEN a.longitude END AS longitude,
+            CASE WHEN a.available AND a.sharing_key IS NOT NULL THEN a.location_at END AS location_at,
+            a.location_at<now()-interval '30 seconds' AS stale,
             coalesce(w.on_route,0) AS on_route,coalesce(f.waiting_acceptance,0) AS waiting_acceptance,
             coalesce(l.waiting_load,0) AS waiting_load
         FROM delivery_driver_access a JOIN delivery_couriers c
@@ -172,6 +175,7 @@ async def set_grant(db,tenant,access,courier,payload):
                               {"t":tenant,"c":courier})).mappings().first()
     if prior and prior["revision"] == payload.expected_revision and prior["email"] == payload.email:
         return await grant_state(db,tenant,courier)
+    # Security revocation is never blocked by cargo; physical load stays recorded.
     await route_batches.release_reservations(db,tenant,courier)
     args={"t":tenant,"c":courier,"email":payload.email,"actor":access.account_id,"rev":payload.expected_revision}
     if payload.expected_revision==0:
@@ -210,13 +214,19 @@ async def identity(db,tenant,claims):
 
 async def shift(db,tenant,person,payload):
     active=payload.state!="off"
+    if active and payload.state=="available":
+        vehicle=await fleet.status(db,tenant,person["courier_id"])
+        if vehicle["managed"] and not vehicle["active_vehicle"]:
+            raise HTTPException(409,vehicle["reason"])
+    if not active:
+        await fleet.end_shift(db,tenant,person["courier_id"])
     if not active and (route_batches.enabled(tenant) or await db.scalar(text("SELECT 1 FROM delivery_driver_assignments WHERE tenant_id=:t AND courier_id=:c AND status='reserved' LIMIT 1"),{"t":tenant,"c":person['courier_id']})):
         if await route_batches.active_count(db,tenant,person):
             raise HTTPException(409,"Conclua ou libere os pedidos antes de encerrar o expediente.")
     await db.execute(text("""UPDATE delivery_driver_access SET account_id=:account,
         shift_started_at=CASE WHEN :active THEN coalesce(shift_started_at,now()) ELSE NULL END,available=:available,
-        latitude=CASE WHEN :active THEN latitude END,longitude=CASE WHEN :active THEN longitude END,
-        location_at=CASE WHEN :active THEN location_at END,sharing_key=CASE WHEN :active THEN sharing_key END
+        latitude=CASE WHEN :available AND available THEN latitude END,longitude=CASE WHEN :available AND available THEN longitude END,
+        location_at=CASE WHEN :available AND available THEN location_at END,sharing_key=CASE WHEN :available AND available THEN sharing_key END
         WHERE tenant_id=:t AND courier_id=:c"""),{"t":tenant,"c":person["courier_id"],"account":person["account_id"],"active":active,"available":payload.state=="available"})
     await audit(db,tenant,"driver_shift_"+payload.state,"delivery_courier",person["courier_id"])
     return {"state":payload.state}
@@ -228,6 +238,7 @@ async def offer(db,tenant,order,courier):
         AND c.active AND a.available AND a.shift_started_at IS NOT NULL AND a.account_id IS NOT NULL FOR SHARE OF a,c"""),
         {"t":tenant,"c":courier})
     if not ready: raise HTTPException(409,"O entregador precisa estar em expediente e disponível no aplicativo.")
+    await fleet.ensure_order(db,tenant,courier,order)
     expires=await db.scalar(text("""INSERT INTO delivery_driver_assignments(tenant_id,order_id,courier_id,access_revision,status,expires_at)
         VALUES (:t,:o,:c,:rev,'offered',now()+interval '5 minutes')
         ON CONFLICT(tenant_id,order_id) DO UPDATE SET courier_id=excluded.courier_id,status='offered',
@@ -273,10 +284,11 @@ async def dashboard(db,tenant,person):
                 OR (a.status='reserved' AND o.status='confirmed')
                 OR (a.status IN ('accepted','arrived') AND o.status='dispatched'))
             ORDER BY a.route_position NULLS LAST,a.offered_at,a.order_id"""),{"t":tenant,"c":person["courier_id"],"rev":person["revision"]})).mappings().all()
-    return {"name":person["name"],"state":"off" if not person["shift_started_at"] else "available" if person["available"] else "unavailable",
+    capacity=await fleet.status(db,tenant,person["courier_id"])
+    return {"vehicle_capacity":capacity,"name":person["name"],"state":"off" if not person["shift_started_at"] else "available" if person["available"] else "unavailable",
             "shift_started_at":person["shift_started_at"],"orders":[dict(r) for r in rows],
             "route_v2":route_batches.enabled(tenant) or any(r['status']=='reserved' for r in rows),
-            "available_orders":await route_batches.available(db,tenant,person),"max_stops":route_batches.MAX_STOPS}
+            "available_orders":fleet.annotate_available(capacity,await route_batches.available(db,tenant,person)),"max_stops":route_batches.MAX_STOPS}
 
 
 async def order_action(db,tenant,person,order,payload):
@@ -387,7 +399,7 @@ async def access_directory(db,tenant,*,search="",active_only=False,offset=0):
         FROM delivery_couriers c LEFT JOIN delivery_driver_access a
           ON (a.tenant_id,a.courier_id)=(c.tenant_id,c.id) WHERE c.tenant_id=:t
     """),params)).mappings().one()
-    return {"items":[dict(r) for r in rows[:limit]],"limit":limit,"offset":offset,
+    return {"items":await fleet.attach(db,tenant,[dict(r) for r in rows[:limit]]),"limit":limit,"offset":offset,
             "has_more":len(rows)>limit,"summary":dict(summary),"portal_path":f"/entregador/{tenant}/"}
 
 
@@ -399,8 +411,20 @@ async def enroll(db,tenant,access,payload):
             raise HTTPException(422,"Ative o entregador antes de liberar seu acesso.")
         key=str(uuid5(NAMESPACE_URL,f"orion:courier-enroll:{tenant}:{payload.idempotency_key}"))
         courier=await logistics.create_courier(db,tenant,access,logistics.CourierCreate(
-            name=payload.name,phone=payload.phone,active=True,idempotency_key=key))
+            name=payload.name,phone=payload.phone,active=True,idempotency_key=key,vehicles=payload.vehicles,active_vehicle_id=payload.active_vehicle_id))
         grant=await set_grant(db,tenant,access,courier["id"],Grant(email=payload.email,expected_revision=0))
         return {**courier,"email":grant["email"],"access_revision":grant["revision"],"portal_path":grant["portal_path"],
                 "email_delivery":grant["email_delivery"]}
-    return await catalog.run_once(db,tenant,payload,"courier_enroll",None,write)
+    return await catalog.run_once(db,tenant,payload,"courier_enroll",None,write,optional_defaults={"vehicles":None,"active_vehicle_id":None})
+
+
+async def choose_vehicle(db,tenant,person,payload):
+    result=await fleet.choose(db,tenant,person["courier_id"],payload.vehicle_id)
+    await audit(db,tenant,"driver_vehicle_selected","delivery_courier",person["courier_id"])
+    return result
+
+
+async def unload_vehicle(db,tenant,person,payload):
+    result=await fleet.unload(db,tenant,person["courier_id"],payload)
+    await audit(db,tenant,"driver_vehicle_unloaded","delivery_courier",person["courier_id"])
+    return result

@@ -1,0 +1,9 @@
+# Veículos e capacidade Delivery
+
+Nove ilustrações WebP transparentes, reutilizando os cartões da biblioteca de produtos. O cadastro aceita até 12 veículos por entregador, placa brasileira opcional e regras individuais por variante de produto. A carga útil disponível informada deve considerar ocupantes e implementos; nenhuma imagem define uma capacidade homologada.
+
+O backend verifica ofertas, reservas em lote, aceite e despacho. Cada veículo tem um limite em gramas inteiras e um limite em unidades por variante. A soma das frações de espaço por produto deve ser <= 1. Cargas mistas exigem confirmação expressa de compatibilidade; a fórmula é conservadora, não um modelo geométrico. Produtos sem regra bloqueiam a operação controlada. Vasilhames trocados permanecem ocupando carga até confirmação da descarga física; sem peso vazio informado usa-se o peso cheio. A troca de veículo e redução das capacidades exigem que a carga e as reservas estejam liberadas. O aplicativo apresenta carga comprometida, não leitura de uma balança. A validação definitiva é sempre transacional no servidor.
+
+Compatibilidade: entregadores antigos sem perfil continuam no fluxo legado, sem garantia de capacidade. O proprietário pode migrá-los ao editar o cadastro. Nesta etapa não há cadastro de frota compartilhada entre diferentes entregadores: placas duplicadas por empresa são bloqueadas. O limite operacional de paradas existente permanece separado do peso e do espaço. Não se trata de certificação técnica ou autorização de transporte de GLP.
+
+Migração aditiva em alembic -n fleet; backup privado antes do DDL e isolamento RLS. Reversão da aplicação preserva os registros; se houver rollback para a versão anterior, suspenda a atribuição de novas cargas controladas até restabelecer o validador. Não alterar workers, WhatsApp ou dados fiscais.

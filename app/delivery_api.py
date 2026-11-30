@@ -20,7 +20,7 @@ from app import delivery_reports as reports
 from app import delivery_reports_ops
 from app import delivery_registry
 from app import delivery_performance
-from app import delivery_driver
+from app import delivery_driver, delivery_fleet as fleet
 from app import delivery_purchasing as purchasing
 from app.catalog_api import Actor, authenticate
 from app.database import get_session_factory, tenant_transaction
@@ -389,6 +389,21 @@ async def add_courier(tenant_id: UUID, payload: logistics.CourierCreate, actor: 
 async def change_courier(tenant_id: UUID, courier_id: UUID, payload: logistics.CourierUpdate,
                           actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, logistics.update_courier, courier_id, payload, write=True)
+
+
+@router.get("/logistics/couriers/{courier_id}/vehicles")
+async def courier_vehicle_status(tenant_id: UUID,courier_id: UUID,actor: Actor=Depends(authenticate)):
+    return await run(actor,tenant_id,fleet.admin_status,courier_id)
+
+
+@router.put("/logistics/couriers/{courier_id}/vehicle")
+async def courier_choose_vehicle(tenant_id: UUID,courier_id: UUID,payload: fleet.Selection,actor: Actor=Depends(authenticate)):
+    return await run(actor,tenant_id,fleet.admin_choose,courier_id,payload,write=True)
+
+
+@router.post("/logistics/couriers/{courier_id}/vehicle/unload")
+async def courier_unload_vehicle(tenant_id: UUID,courier_id: UUID,payload: fleet.Unload,actor: Actor=Depends(authenticate)):
+    return await run(actor,tenant_id,fleet.admin_unload,courier_id,payload,write=True)
 
 
 delivery_reports_ops.register(router, run)

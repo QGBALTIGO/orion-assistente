@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import Field, StrictInt, StrictBool, model_validator
 from sqlalchemy import text
 
-from app import commercial_service as commerce, delivery_catalog as catalog
+from app import commercial_service as commerce, delivery_catalog as catalog, delivery_fleet as fleet
 from app.business_profile_schemas import ProfileModel
 from app.commercial_schemas import IdempotencyKey
 from app.tenant_access import TenantAccess
@@ -108,6 +108,7 @@ async def reserve_locked(db, tenant, person, ref, *, offered=False, capacity_che
         raise HTTPException(409,"O horário da entrega ainda não chegou.")
     if not capacity_checked and await active_count(db,tenant,person)>=MAX_STOPS:
         raise HTTPException(409,"Limite de pedidos simultâneos atingido.")
+    await fleet.ensure_order(db,tenant,person["courier_id"],ref.order_id)
     params={"t":tenant,"o":ref.order_id,"c":person["courier_id"],"rev":person["revision"],"offered":offered}
     # Tenant-wide logistics advisory lock is held before this order row.
     # ON CONFLICT is the last line of defence against a competing assignment.

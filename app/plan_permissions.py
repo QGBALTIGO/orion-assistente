@@ -152,6 +152,9 @@ def derive_plan(snapshot, now=None):
         "manual_assignment": manual_view, "commercial_subscription": commercial, "trial": trial}
     if delivery_preview:
         result["delivery_catalog_preview"] = True
+        from app.workspace_policy import fiscal_workspace_enabled
+        if fiscal_workspace_enabled() and snapshot.get("tenant_status") == "active" and not financial_hold:
+            result["fiscal_workspace"] = True
     if scheduled is not None:
         result["scheduled_manual_assignment"] = scheduled
     if billing:

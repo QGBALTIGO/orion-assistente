@@ -127,6 +127,7 @@
   const deliveryDispatchRoute='entregas-delivery';
   const deliveryContainersRoute='vasilhames-delivery';
   const deliveryCreditRoute='vendas-prazo-delivery';
+  const deliveryFiscalRoute='fiscal-delivery';
   const deliveryReportRoute='relatorio-delivery';
   const deliveryLogisticsRoute='logistica-delivery';
   const deliveryCouriersRoute='entregadores-delivery';
@@ -137,13 +138,14 @@
   routeNames[deliveryDispatchRoute]='Entregas';
   routeNames[deliveryContainersRoute]='Vasilhames';
   routeNames[deliveryCreditRoute]='Vendas a prazo';
+  routeNames[deliveryFiscalRoute]='Fiscal';
   routeNames[deliveryReportRoute]='Relatórios';
   routeNames[deliveryLogisticsRoute]='Logística';
   routeNames[deliveryCouriersRoute]='Entregadores';
   routeNames[deliveryStoreRoute]='Loja rápida';
   routeNames[deliveryWhatsAppRoute]='Conectar WhatsApp';
   routeNames[deliveryDashboardRoute]='Dashboard';
-  const deliveryRoutes=[deliveryDashboardRoute,deliveryCatalogRoute,deliveryOrdersRoute,deliveryDispatchRoute,deliveryContainersRoute,deliveryCreditRoute,deliveryReportRoute,deliveryLogisticsRoute,deliveryCouriersRoute,deliveryStoreRoute,deliveryWhatsAppRoute];
+  const deliveryRoutes=[deliveryFiscalRoute,deliveryDashboardRoute,deliveryCatalogRoute,deliveryOrdersRoute,deliveryDispatchRoute,deliveryContainersRoute,deliveryCreditRoute,deliveryReportRoute,deliveryLogisticsRoute,deliveryCouriersRoute,deliveryStoreRoute,deliveryWhatsAppRoute];
   const mainNav=[['verificador-numeros','check'],['link-whatsapp','link'],['contatos','users'],['grupos-contatos','list'],['dispositivos','phone'],['chatbot','bot'],['testar-chatbot','flask'],['templates','layers'],['mensagens-enviadas','fileCheck'],['diagnosticos','activity'],['campanhas','megaphone'],['programadas','calendarClock'],['massa','broadcast'],['enviar-mensagem','send'],['aquecimento','flame'],['evitar-banimento','shieldCheck'],['resolver-banimento','shieldAlert'],['extrator-contatos','usersSearch'],['adicionar-ao-grupo','userPlus'],['dashboard','dashboard'],['agenda','calendar'],['clientes','users'],['clinica','tooth'],['pacientes-odonto','users'],['proteses-odonto','prosthesis'],['estoque-odonto','box'],['vendas-odonto','layers'],['ajustes-odonto','settings'],['inbox','chat'],['servicos','scissors'],['funcionarios','badgeUser'],['financeiro','wallet'],['desempenho','chart'],['marketing','sparkles'],['site','globe'],['fidelizacao','gift'],['consultor','brain'],['plano','credit'],['configuracoes','settings']];
   const subscriptionNavigation=[
     ['Gestão',['dashboard']],
@@ -207,6 +209,7 @@
   const permitted=feature=>!feature||platformWorkspace()||(!affiliateWorkspace()||['account.manage','business.setup','devices.manage'].includes(feature))&&(!subscriptionWorkspace()||['account.manage','business.setup','devices.manage','chatbot.manage','templates.manage','sent_messages.manage','diagnostics.manage','campaigns.manage','scheduled_messages.manage','bulk_messages.manage','direct_messages.manage','whatsapp_guidance.view','group_contacts.manage','group_add.manage','number_check.manage','whatsapp_link.manage','audience.manage'].includes(feature))&&state.entitlements?.permissions?.[feature]===true;
   const routePermitted=route=>{
     if(route===deliveryWhatsAppRoute)return deliveryPreview()&&tenant()?.role==='owner'&&state.bridge.user?.role==='member'&&!state.bridge.user?.maintenance?.active&&permitted('devices.manage');
+    if(route===deliveryFiscalRoute)return deliveryPreview()&&writable(true)&&state.entitlements?.fiscal_workspace===true;
     if(deliveryRoutes.includes(route))return deliveryPreview();
     if(affiliateWorkspace())return affiliatePanelRoute(route)||route==='afiliados-whatsapp'&&affiliateDevices()||['novidades','ajuda','member'].includes(route)||
       route==='configuracoes'&&permitted('account.manage')||route==='perfil'&&appLayoutEnabled();
@@ -505,7 +508,7 @@
   function title(titleText,subtitle,actions=''){
     const delivery=deliveryPreview()&&state.route!=='dashboard-delivery';
     const symbols={'pedidos-delivery':'deliveryReceipt','entregas-delivery':'deliveryTruck','produtos-delivery':'box',
-      'vasilhames-delivery':'deliveryVessel','vendas-prazo-delivery':'deliveryDeferred','relatorio-delivery':'chart',
+      'vasilhames-delivery':'deliveryVessel','vendas-prazo-delivery':'deliveryDeferred','relatorio-delivery':'chart','fiscal-delivery':'fileCheck',
       'logistica-delivery':'deliveryRoute','entregadores-delivery':'users','loja-delivery':'deliveryStorefront','whatsapp-delivery':'phone',
       clientes:'users',financeiro:'wallet',inbox:'chat',configuracoes:'settings'};
     const symbol=delivery?symbols[state.route]:null;
@@ -655,7 +658,7 @@
       const icons=new Map(mainNav);
       for(const [heading,routes] of subscriptionNavigation)nav+=navGroup(heading,routes.map(route=>[route,icons.get(route)]));
     }else if(delivery){
-      nav+=navGroup('Gestão',[[deliveryDashboardRoute,'dashboard'],[deliveryOrdersRoute,'deliveryReceipt'],[deliveryDispatchRoute,'deliveryTruck'],[deliveryCouriersRoute,'users'],[deliveryCatalogRoute,'box'],[deliveryContainersRoute,'deliveryVessel'],['clientes','users']]);
+      nav+=navGroup('Gestão',[[deliveryDashboardRoute,'dashboard'],[deliveryOrdersRoute,'deliveryReceipt'],[deliveryDispatchRoute,'deliveryTruck'],[deliveryCouriersRoute,'users'],[deliveryCatalogRoute,'box'],[deliveryContainersRoute,'deliveryVessel'],['clientes','users'],...(routePermitted(deliveryFiscalRoute)?[[deliveryFiscalRoute,'fileCheck']]:[])]);
       nav+=navGroup('Atendimento',[[deliveryStoreRoute,'deliveryStorefront'],[deliveryWhatsAppRoute,'phone'],['inbox','chat']]);
       nav+=navGroup('Financeiro',[[deliveryCreditRoute,'deliveryDeferred'],['financeiro','wallet'],[deliveryReportRoute,'chart']]);
       nav+=navGroup('Administração',[[deliveryLogisticsRoute,'deliveryRoute'],['configuracoes','settings']]);
@@ -987,6 +990,7 @@
     if(state.route===deliveryDashboardRoute)html='<div id="osPageBody">'+loading('Carregando o dashboard…')+'</div>';
     if(state.route===deliveryContainersRoute)html='<div id="osPageBody">'+loading('Carregando vasilhames…')+'</div>';
     if(state.route===deliveryCreditRoute)html='<div id="osPageBody">'+loading('Carregando vendas a prazo…')+'</div>';
+    if(state.route===deliveryFiscalRoute)html='<div id="osPageBody">'+loading('Carregando documentos fiscais…')+'</div>';
     if(state.route===deliveryReportRoute)html='<div id="osPageBody">'+loading('Carregando o relatório…')+'</div>';
     if(state.route===deliveryLogisticsRoute)html='<div id="osPageBody">'+loading('Carregando logística…')+'</div>';
     if(state.route===deliveryCouriersRoute)html='<div id="osPageBody">'+loading('Carregando entregadores…')+'</div>';
@@ -1318,7 +1322,7 @@
     return {
       host:$('osPageBody'),call:(path,method,data)=>request(apiPath('/delivery'+path),method,data),
       allowed:()=>current(c)&&deliveryPreview(),canWrite,canManagePolicy:()=>writable(true),notify:toast,
-      ui:{esc,icon,title,button,field,moneyField,selectField,textField,checkField,empty,loading,badge,money,fmtDate,dateKey,timeLabel,query,brazilianStates,metric,seriesChart,routeButton,requestKey,localISO,imageUploadField},
+      ui:{fiscalEnabled:()=>routePermitted(deliveryFiscalRoute),esc,icon,title,button,field,moneyField,selectField,textField,checkField,empty,loading,badge,money,fmtDate,dateKey,timeLabel,query,brazilianStates,metric,seriesChart,routeButton,requestKey,localISO,imageUploadField},
       openDetails:(heading,content)=>showDialog('delivery-details',heading,content),
       openEditor:(heading,content,submit,message,{label='Salvar',bind}={})=>{
         if(showDialog('delivery-editor',heading,dialogForm('delivery-editor',content,label),
@@ -1349,6 +1353,10 @@
           ...deliveryView(c),filters:state.filters.deliveryDashboard??={},company:tenant()?.name,
           openPage:openFromDeliveryDashboard,
         });
+        break;
+      case deliveryFiscalRoute:
+        await window.OrionFiscal.mount({...deliveryView(c),filters:state.filters.fiscal??={},
+          basePath:apiPath('/delivery/fiscal'),orderId:options.fiscalOrder,variant:options.fiscalVariant});
         break;
       case deliveryReportRoute:
         await window.OrionDeliveryReports.mount({
@@ -6002,6 +6010,10 @@
       case 'finance-clear-filters':f.financeKind='';f.financeStatus='';f.financeOffset=0;f.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});break;
       case 'finance-prev':case 'finance-next':{const month=dayDate(f.periodStart);month.setUTCDate(1);f.financeChartGroup='';f.financeChartIndex=null;month.setUTCMonth(month.getUTCMonth()+(name==='finance-prev'?-1:1));setMonth(month.toISOString().slice(0,7));f.financeRangeChoice={type:'month',start:f.periodStart,end:f.periodEnd};await open('financeiro',{keepScroll:true});break;}
       case 'finance-today':resetPeriod();f.financeOffset=0;await open('financeiro',{keepScroll:true});break;
+      case 'delivery-fiscal-order':
+        if(routePermitted(deliveryFiscalRoute)){closeDialog();await open(deliveryFiscalRoute,{fiscalOrder:element.dataset.order});}break;
+      case 'delivery-fiscal-variant':
+        if(routePermitted(deliveryFiscalRoute)){closeDialog();await open(deliveryFiscalRoute,{fiscalVariant:element.dataset.variant});}break;
       case 'finance-range':if(deliveryPreview()&&state.route==='financeiro'&&setDeliveryFinanceRange(element.dataset.financeRange))await open('financeiro',{keepScroll:true});break;
       case 'finance-chart-group':if(deliveryPreview()&&state.route==='financeiro'&&['day','week','month'].includes(element.dataset.financeGroup)){f.financeChartGroup=element.dataset.financeGroup;f.financeChartIndex=null;const host=$('osFinanceCashChart');if(host){const aggregate=state.data.financeSummary||{};host.innerHTML=deliveryFinanceCashChart(aggregate);bindDeliveryFinanceChart(host,aggregate);host.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});}}break;
       case 'finance-quick-filter':if(deliveryPreview()&&state.route==='financeiro'&&['all','income','expense','pending'].includes(element.dataset.financeFilter)){const key=element.dataset.financeFilter;f.financeKind=['income','expense'].includes(key)?key:'';f.financeStatus=key==='pending'?'pending':'';f.financeOffset=0;await open('financeiro',{keepScroll:true});}break;

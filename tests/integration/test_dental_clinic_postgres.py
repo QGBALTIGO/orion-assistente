@@ -1596,8 +1596,9 @@ async def test_dental_sales_opportunity_is_private_repeatable_and_paged(clinic_a
     from app.catalog_api import Actor, authenticate
     from app.dental_clinic_api import router
     from scripts.check_dental_key_history import ciphertext_exists
-    from scripts.backup_and_migrate_dental_workflows import workflows_ready
-    from scripts.backup_and_migrate_fixed_client_monthly import schema_ready
+    from scripts.backup_and_migrate_dental_workflows import RECEPTION_CONTRACT
+    from scripts.backup_and_migrate_subscription_audience import preserved_contract, read_contract
+    from scripts.wait_for_fixed_client_monthly_schema import CONTRACT_QUERY
 
     d = clinic_api_db
     web = FastAPI()
@@ -1607,7 +1608,10 @@ async def test_dental_sales_opportunity_is_private_repeatable_and_paged(clinic_a
     path = f"/api/v1/tenants/{d['a']}/dental/sales/opportunities"
     other = path.replace(str(d["a"]), str(d["b"]))
     migration_url = os.environ["MIGRATION_DATABASE_URL"]
-    assert workflows_ready(migration_url) and schema_ready(migration_url)
+    # The application contract survives additive migrations. The original deployment
+    # entry points intentionally accept only the revisions they were written to publish.
+    assert preserved_contract(migration_url)
+    assert read_contract(migration_url, RECEPTION_CONTRACT) and read_contract(migration_url, CONTRACT_QUERY)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="https://synthetic.test") as client:
         assert (await client.get(path)).json() == {"items": [], "next": None}
         assert (await client.get(other)).status_code == 403

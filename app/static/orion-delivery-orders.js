@@ -525,7 +525,7 @@
         '<div class="os-actions os-delivery-contact"><a class="os-button os-outline" href="https://wa.me/'+esc(contact.slice(1))+
         '" target="_blank" rel="noopener noreferrer">'+ui.icon('phone')+'Abrir conversa no WhatsApp</a></div>':'';
       openDetails('Pedido '+code({id}),'<div class="os-delivery-detail-summary">'+statusBadge(result.status,badge)+'<strong>'+money(result.total_cents)+'</strong></div>'+
-        sourceText+chat+paymentInstructions(result,money)+(note?'<p>Observação: '+esc(note)+'</p>':'')+addressText+
+        sourceText+chat+(ui.fiscalEnabled?.()?'<div class="os-actions">'+ui.button('Documento fiscal','delivery-fiscal-order','os-outline os-small','fileCheck','data-order="'+esc(id)+'"')+'</div>':'')+paymentInstructions(result,money)+(note?'<p>Observação: '+esc(note)+'</p>':'')+addressText+
         '<ul class="os-delivery-order-items">'+result.items.map(item=>
         '<li>'+picture(item,esc)+esc(item.quantity+' × '+item.product_name+' · '+item.variant_name)+' · '+money(item.total_cents)+'</li>').join('')+
         '</ul>'+(containerUi?.summary(result.container_plan,ui)||'')+'<h3>Histórico</h3><ul>'+result.history.map(event=>

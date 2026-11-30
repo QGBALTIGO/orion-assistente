@@ -7,6 +7,9 @@
   const days=['Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado','Domingo'];
   const weekdays=days.map((name,index)=>[index,name]);
   const currencyLimit=1000000000;
+  const vehicleModels=[['sidecar','Moto com sidecar'],['tricycle','Triciclo de carga'],['motocar','Motocar elétrico'],['pickup','Picape'],['utility','Utilitário'],['light-truck','Caminhão leve'],['medium-truck','Caminhão toco'],['heavy-truck','Caminhão truck'],['tractor-trailer','Carreta']];
+  const vehicleLabels=Object.fromEntries(vehicleModels);
+  const vehicleImage=kind=>'/panel-assets/delivery-vehicles/'+kind+'.webp';
 
   async function mount({host,filters,call,allowed,canWrite,canManagePolicy=canWrite,ui,openEditor,couriersOnly=false}) {
     if (!host||!allowed()) return;
@@ -137,12 +140,14 @@
         const key=nameAttr('courier',c.id);
         let actions=canWrite()?command('Editar','logistics-edit-courier','edit',key):'';
         if(authorized&&c.active)actions+=command(c.email?'Gerenciar acesso':'Criar acesso','logistics-driver-access','lock',key);
+        if(canWrite()&&c.active&&c.vehicle_capacity_managed)actions+=command('Carga e veículo','logistics-vehicle-status','deliveryTruck',key);
         return '<article class="od-courier-row'+(authorized?' od-courier-authorized':'')+'">'+
           '<div class="od-courier-profile"><span class="od-courier-avatar" aria-hidden="true">'+esc(initials)+'</span><div class="od-courier-identity"><h3>'+esc(c.name)+'</h3><p>'+icon('phone')+'<span>'+esc(c.phone?window.OrionFields.phoneDisplay(c.phone):'Telefone não informado')+'</span></p></div>'+
           '<div class="od-courier-status">'+compactBadge(tone,status,statusIcon)+'</div></div>'+
           (authorized?'<div class="od-courier-details"><div class="od-courier-access"><span class="od-courier-label">'+icon('shieldCheck')+'Acesso ao aplicativo</span>'+compactBadge(accessTone,access,accessIcon)+
             (c.email?'<small>'+esc(c.email)+'</small>':'')+(c.active&&c.email&&!c.linked?'<small>Aguardando primeiro acesso</small>':'')+
             '</div><div class="od-courier-orders"><span class="od-courier-label">'+icon('deliveryReceipt')+'Pedidos em aberto</span><strong>'+esc(String(c.open_orders??0))+'</strong></div></div>':'')+
+          ((c.vehicles||[]).length?'<div class="od-fleet-summary">'+c.vehicles.map(v=>'<span><img src="'+vehicleImage(v.kind)+'" alt="">'+esc(v.label||vehicleLabels[v.kind])+(v.plate?' · '+esc(v.plate):'')+(String(v.id)===String(c.active_vehicle_id)?' · Em uso':'')+'</span>').join('')+'</div>':'')+
           (actions?'<div class="os-actions od-courier-actions">'+actions+'</div>':'')+'</article>';
       });
       const filtered=!!(filters.search||filters.active_only);
@@ -189,14 +194,15 @@
           '<div class="os-card"><span class="os-square-icon">'+icon('calendar')+'</span><div><small>Agendamento</small><strong>'+(policy.scheduling_enabled?'Ativo':'Desativado')+'</strong></div></div>'+
           '<div class="os-card"><span class="os-square-icon">'+icon('users')+'</span><div><small>Entregadores nesta página</small><strong>'+esc(String(couriers.items.length))+'</strong></div></div></div>'+
           coverage()+scheduling()+courierList()+
-          (canManagePolicy()?'<section class="os-card os-section-gap os-delivery-monitor"><div class="os-card-header"><div><h2>Central operacional</h2><p>Pedidos em andamento e última posição compartilhada pelos entregadores.</p></div>'+
+          (canManagePolicy()?'<section class="os-card os-section-gap os-delivery-monitor"><div class="os-card-header"><div><h2>Central operacional</h2><p>Pedidos em andamento e posições recentes dos entregadores disponíveis.</p></div>'+
             command('Consultar operação','logistics-positions','pin')+'</div>'+
-            '<label class="os-check"><input type="checkbox" data-logistics-auto> Atualizar a cada 20 segundos enquanto esta tela estiver aberta</label>'+
-            '<div data-logistics-positions aria-live="polite"><p class="os-help">Consulte a operação para acompanhar a fila e os entregadores em expediente.</p></div></section>':'')+
+            '<label class="os-check"><input type="checkbox" data-logistics-auto checked> Atualizar a cada 5 segundos enquanto esta tela estiver aberta</label>'+
+            '<div data-logistics-positions aria-live="polite"><p class="os-help">Carregando a operação em tempo real…</p></div></section>':'')+
           (canManagePolicy()&&policy.offering==='gas_agua'?'<section class="os-card os-section-gap"><div class="os-card-header">'+
             '<h2>Cadastro da revenda de GLP</h2>'+command('Consultar ANP','logistics-registry','search')+
             '</div><div data-logistics-registry aria-live="polite"></div></section>':'');
         window.OrionFields.refresh(output);
+        if(canManagePolicy())void readMonitor(output.querySelector('[data-logistics-positions]'));
       } catch (ex) {
         if (current()&&ticket===version) {
           const target=previousResults||output;
@@ -204,6 +210,20 @@
           target.removeAttribute('aria-busy');
         }
       }
+    }
+
+    function livePositionsPlot(rows){
+      const points=rows.filter(r=>r.available&&!r.stale&&r.location_at&&Number.isFinite(r.latitude)&&Number.isFinite(r.longitude));
+      if(!points.length)return '';
+      const minLat=Math.min(...points.map(r=>r.latitude)),maxLat=Math.max(...points.map(r=>r.latitude)),
+        minLon=Math.min(...points.map(r=>r.longitude)),maxLon=Math.max(...points.map(r=>r.longitude));
+      const dx=Math.max(maxLon-minLon,0.002),dy=Math.max(maxLat-minLat,0.002);
+      const cx=(minLon+maxLon)/2,cy=(minLat+maxLat)/2;
+      const markers=points.map((r,i)=>{
+        const x=250+(r.longitude-cx)/dx*380,y=125-(r.latitude-cy)/dy*170;
+        return '<g><title>'+esc(r.name)+'</title><circle cx="'+x+'" cy="'+y+'" r="12" fill="#2563eb" stroke="white" stroke-width="2"/><text x="'+x+'" y="'+(y+4)+'" fill="white" font-size="11" text-anchor="middle">'+(i+1)+'</text></g>';
+      }).join('');
+      return '<figure class="os-card"><figcaption>Posições simultâneas · '+points.length+' com GPS recente</figcaption><svg width="100%" viewBox="0 0 500 250" role="img" aria-label="Posições relativas dos entregadores, sem ruas"><rect x="1" y="1" width="498" height="248" rx="12" fill="none" stroke="currentColor" opacity=".3"/><path d="M250 15V235 M15 125H485" stroke="currentColor" stroke-dasharray="4 6" opacity=".2"/><text x="250" y="15" text-anchor="middle" fill="currentColor" font-size="10">Norte</text>'+markers+'</svg><p class="os-help">Visão relativa, sem ruas ou escala de distância. Abra a posição individual no mapa de ruas.</p><ol>'+points.map(r=>'<li>'+esc(r.name)+'</li>').join('')+'</ol></figure>';
     }
 
     async function readMonitor(region){
@@ -229,13 +249,14 @@
           (a.scheduled_past_due?'<p class="os-help">Atenção: '+esc(n(a.scheduled_past_due))+' entrega(s) agendada(s) com horário passado e ainda em aberto.</p>':'')+
           (a.unlinked_on_route?'<p class="os-help">'+esc(n(a.unlinked_on_route))+' entrega(s) em rota sem entregador cadastrado vinculado.</p>':'')+
           '<p class="os-help">Consulta em '+esc(stamp(a.observed_at))+' · '+esc(n(a.fresh_positions))+' posição(ões) recente(s).</p>'+
+          livePositionsPlot(result.items)+
           (result.items.length?table(['Entregador','Disponibilidade','Em rota','Aguardando aceite','Aguardando carga','Última posição'],result.items.map(row=>[
             esc(row.name)+'<br><small>Expediente desde '+esc(stamp(row.shift_started_at))+'</small>',
             esc(row.available?'Disponível':'Indisponível'),esc(n(row.on_route)),esc(n(row.waiting_acceptance)),esc(n(row.waiting_load??0)),
-            row.location_at&&Number.isFinite(row.latitude)&&Number.isFinite(row.longitude)?
-              '<span>'+esc((row.stale?'Desatualizada · ':'')+stamp(row.location_at))+'</span><br><a rel="noreferrer" target="_blank" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(row.latitude)+'&amp;mlon='+encodeURIComponent(row.longitude)+'">Ver posição no mapa</a>':
-              'Sem localização compartilhada'])):'<p class="os-help">Nenhum entregador em expediente.</p>')+
-          '<p class="os-help">A posição depende do compartilhamento voluntário com o aplicativo aberto. A partir de 3 minutos, é sinalizada como desatualizada. Disponibilidade não comprova estoque ou capacidade do veículo.</p>'+
+            row.available&&!row.stale&&row.location_at&&Number.isFinite(row.latitude)&&Number.isFinite(row.longitude)?
+              '<span>'+esc('GPS recente · '+stamp(row.location_at))+'</span><br><a rel="noreferrer" target="_blank" href="https://www.openstreetmap.org/?mlat='+encodeURIComponent(row.latitude)+'&amp;mlon='+encodeURIComponent(row.longitude)+'#map=17/'+encodeURIComponent(row.latitude)+'/'+encodeURIComponent(row.longitude)+'">Ver posição no mapa</a>':
+              row.stale?'Desatualizada · aguardando GPS':row.available?'Sem localização compartilhada':'GPS pausado'])):'<p class="os-help">Nenhum entregador em expediente.</p>')+
+          '<p class="os-help">A posição depende do GPS autorizado. Após 30 segundos sem atualização, as coordenadas são ocultadas. A disponibilidade não comprova capacidade do veículo.</p>'+
           (routeButton?'<div class="os-actions">'+routeButton('Ver entregas','entregas-delivery','os-outline os-small','deliveryTruck')+'</div>':'');
         region.dataset.loaded='true';
       }catch(ex){
@@ -246,10 +267,10 @@
           if(auto.checked){
             const tick=()=>{
               if(!current()||!region.isConnected||!auto.checked||!canManagePolicy())return;
-              if(document.visibilityState==='hidden'){monitorTimer=setTimeout(tick,20000);return;}
+              if(document.visibilityState==='hidden'){monitorTimer=setTimeout(tick,5000);return;}
               void readMonitor(region);
             };
-            monitorTimer=setTimeout(tick,20000);
+            monitorTimer=setTimeout(tick,5000);
           }
         }
       }
@@ -348,16 +369,81 @@
       if(status&&status!=='manual')return prefix+' Envio indisponível. Confira o convite em Gerenciar acesso.';
       return prefix;
     }
+    function vehicleEditor(courier){
+      const vehicles=(courier?.vehicles||[]).map(v=>({...v,rules:(v.rules||[]).map(r=>({...r}))})),products=new Map();
+      let host,loadingProducts=false,loaded=false,feedback='';
+      const html='<section class="od-courier-editor-section"><h3>'+icon('deliveryTruck')+'Veículos do entregador</h3><div class="os-delivery-image-grid" role="group" aria-label="Adicionar veículo">'+vehicleModels.map(([kind,label])=>'<button type="button" class="os-service-option" data-fleet-add="'+kind+'"><img class="os-delivery-preset-image" src="'+vehicleImage(kind)+'" alt="" loading="lazy"><span>'+esc(label)+'</span></button>').join('')+'</div><div data-fleet-vehicles class="od-fleet-vehicles"></div><p class="os-help" data-fleet-feedback role="status"></p></section>';
+      const kg=g=>g==null?'':String(g/1000);
+      const grams=value=>{const s=String(value||'').trim().replace(',','.');const g=Number(s)*1000;return s&&Number.isFinite(g)&&g>0&&Math.abs(g-Math.round(g))<1e-6?Math.round(g):null;};
+      const input=(key,value,label,attrs='')=>'<label class="os-field"><span>'+esc(label)+'</span><input data-fleet-field="'+key+'" value="'+esc(value??'')+'" '+attrs+'></label>';
+      const options=id=>[['','Selecione o produto'],...[...products.values()].map(r=>[r.variant_id,[r.name,r.variant_name].filter(Boolean).join(' · ')]),...(id&&!products.has(id)?[[id,'Produto cadastrado anteriormente']]:[])].map(([key,label])=>'<option value="'+esc(key)+'"'+(id===key?' selected':'')+'>'+esc(label)+'</option>').join('');
+      function draw(){
+        if(!host?.isConnected)return;
+        host.querySelector('[data-fleet-feedback]').textContent=feedback||(!vehicles.length?'Nenhum veículo selecionado.':loadingProducts?'Carregando produtos…':'');
+        host.querySelector('[data-fleet-vehicles]').innerHTML=vehicles.map((v,i)=>'<section class="os-card od-fleet-vehicle" data-fleet-index="'+i+'"><header class="od-fleet-head"><img src="'+vehicleImage(v.kind)+'" alt=""><div><strong>'+esc(vehicleLabels[v.kind])+'</strong><small>Veículo '+(i+1)+'</small></div><button type="button" class="os-button os-ghost os-small" data-fleet-remove aria-label="Remover veículo '+(i+1)+'">'+icon('trash')+'</button></header><div class="os-form-grid od-fleet-fields">'+input('name',v.name,'Apelido (opcional)','maxlength="80"')+input('plate',v.plate,'Placa (opcional)','maxlength="12" placeholder="ABC1D23"')+input('max_weight_g',kg(v.max_weight_g),'Carga útil disponível (kg)','inputmode="decimal" placeholder="Ex.: 112"')+'</div><h4>Capacidade por produto</h4><div class="od-fleet-rules">'+v.rules.map((r,j)=>'<div class="od-fleet-rule" data-fleet-rule="'+j+'"><div class="od-fleet-rule-top"><label class="os-field"><span>Produto</span><select data-fleet-field="variant_id">'+options(r.variant_id)+'</select></label><button type="button" class="os-button os-ghost os-small" data-fleet-remove-rule="'+j+'" aria-label="Remover produto">'+icon('trash')+'</button></div><div class="os-form-grid od-fleet-fields">'+input('max_units',r.max_units,'Limite (un.)','inputmode="numeric"')+input('unit_weight_g',kg(r.unit_weight_g),'Peso cheio/un. (kg)','inputmode="decimal"')+input('return_weight_g',kg(r.return_weight_g),'Peso vazio (opcional, kg)','inputmode="decimal"')+'</div></div>').join('')+'</div><button type="button" class="os-button os-outline os-small" data-fleet-add-rule>'+icon('plus')+'Adicionar produto</button><label class="os-check"><input data-fleet-field="allow_mixed" type="checkbox" '+(v.allow_mixed?'checked':'')+'> Permitir carga mista compatível</label><label class="os-check"><input data-fleet-field="confirmed" type="checkbox" '+(v.confirmed?'checked':'')+'> Confirmo os limites reais, o espaço, a fixação e a homologação.</label></section>').join('');
+      }
+      async function loadProducts(){
+        if(loaded||loadingProducts||!host?.isConnected)return;
+        loadingProducts=true;feedback='';draw();
+        try{let offset=0;for(let page=0;page<40;page++){
+          const result=await call('/catalog?'+query({state:'active',offset}));
+          if(!host?.isConnected)return;
+          for(const row of result.items||[])products.set(row.variant_id,row);
+          if(!result.has_more){loaded=true;break;}
+          offset+=result.limit||25;
+        }
+        if(!products.size)feedback='Cadastre produtos antes de configurar a carga.';
+        else if(!loaded)feedback='Exibindo até 1.000 variações do catálogo.';
+        }catch{feedback='Não foi possível consultar produtos. Selecione um veículo novamente para tentar.';}
+        finally{loadingProducts=false;draw();}
+      }
+      function store(node){
+        const card=node.closest('[data-fleet-index]'),key=node.dataset.fleetField;if(!card||!key)return;
+        const v=vehicles[Number(card.dataset.fleetIndex)],rule=node.closest('[data-fleet-rule]'),target=rule?v.rules[Number(rule.dataset.fleetRule)]:v;
+        if(!target)return;
+        if(node.type==='checkbox')target[key]=node.checked;
+        else if(key.endsWith('_g'))target[key]=grams(node.value);
+        else if(key==='max_units')target[key]=/^[1-9]\d*$/.test(node.value)?Number(node.value):null;
+        else target[key]=node.value;
+        if(!['confirmed','name','plate'].includes(key)){v.confirmed=false;card.querySelector('[data-fleet-field=confirmed]').checked=false;}
+      }
+      return {html,bind(dialog){
+        host=dialog.querySelector('[data-fleet-vehicles]')?.parentElement;if(!host)return;draw();
+        host.addEventListener('input',e=>store(e.target));
+        host.addEventListener('change',e=>{if(e.target.matches('select,input[type=checkbox]'))store(e.target);});
+        host.addEventListener('click',event=>{
+          const b=event.target.closest('button');if(!b||!host.contains(b))return;
+          const card=b.closest('[data-fleet-index]'),v=card&&vehicles[Number(card.dataset.fleetIndex)];
+          if(b.dataset.fleetAdd){
+            if(vehicles.length>=12){feedback='Até 12 veículos por entregador.';draw();return;}
+            vehicles.push({id:crypto.randomUUID(),kind:b.dataset.fleetAdd,name:'',plate:'',max_weight_g:null,allow_mixed:false,confirmed:false,rules:[{variant_id:'',max_units:null,unit_weight_g:null,return_weight_g:null}]});draw();void loadProducts();
+          }else if(b.hasAttribute('data-fleet-remove')&&v){vehicles.splice(Number(card.dataset.fleetIndex),1);draw();}
+          else if(b.hasAttribute('data-fleet-add-rule')&&v){if(v.rules.length>=150)return;v.rules.push({variant_id:'',max_units:null,unit_weight_g:null,return_weight_g:null});v.confirmed=false;draw();}
+          else if(b.hasAttribute('data-fleet-remove-rule')&&v){v.rules.splice(Number(b.dataset.fleetRemoveRule),1);v.confirmed=false;draw();}
+        });
+        if(vehicles.length)void loadProducts();
+      },value(){
+        if(!vehicles.length&&!courier?.vehicle_capacity_managed&&!courier?.vehicles?.length)return undefined;
+        if(!vehicles.length)throw Error('Mantenha ao menos um veículo para controlar a capacidade.');
+        for(const v of vehicles){
+          if(!v.max_weight_g||!v.confirmed||!v.rules.length||v.rules.some(r=>!r.variant_id||!r.unit_weight_g||!r.max_units))throw Error('Confira a capacidade, os produtos, os pesos e a confirmação de cada veículo.');
+          if(new Set(v.rules.map(r=>r.variant_id)).size!==v.rules.length)throw Error('Não repita o mesmo produto no veículo.');
+        }
+        return vehicles.map(v=>({id:v.id,kind:v.kind,name:v.name?.trim()||null,plate:v.plate?.trim()||null,max_weight_g:v.max_weight_g,allow_mixed:!!v.allow_mixed,confirmed:!!v.confirmed,rules:v.rules.map(r=>({variant_id:r.variant_id,unit_weight_g:r.unit_weight_g,max_units:r.max_units,return_weight_g:r.return_weight_g||null}))}));
+      }};
+    }
     function editCourier(courier) {
+      const fleet=vehicleEditor(courier);
       const content=(couriersOnly?'<div class="od-courier-editor">':'')+
         '<div class="'+(couriersOnly?'od-courier-editor-fields':'os-form-grid')+'">'+field('Nome','logistics_courier_name','text',courier?.name||'','required maxlength="120" placeholder="Nome completo"')+
         field('Telefone','logistics_courier_phone','tel',courier?.phone||'','autocomplete="tel" maxlength="40"')+'</div>'+
-        checkField('Entregador ativo','logistics_courier_active',courier?.active??true)+
+        checkField('Entregador ativo','logistics_courier_active',courier?.active??true)+fleet.html+
         (!courier&&couriersOnly&&canManagePolicy()?'<section class="od-courier-editor-section"><h3>'+icon('shieldCheck')+'Acesso ao aplicativo</h3>'+field('E-mail do entregador (opcional)','driver_email','email','','maxlength="254" autocomplete="off"')+'<p class="os-help">Ao salvar com e-mail, a Orion envia o convite automaticamente. O entregador confirma o e-mail e cria a própria senha.</p></section>':'')+
         (couriersOnly?'</div>':'');
       openEditor(courier?'Editar entregador':'Novo entregador',content,async(form,values,key)=>{
         const data={name:values.logistics_courier_name,phone:values.logistics_courier_phone||null,
           active:form.elements.logistics_courier_active.checked};
+        const vehicles=fleet.value();if(vehicles!==undefined)data.vehicles=vehicles;
         const email=values.driver_email?.trim().toLowerCase();
         if(email&&!data.active)throw Error('Ative o entregador para liberar o acesso.');
         const enrollment={...data,email};
@@ -366,7 +452,7 @@
         if (!saved?.id) throw Error('Confira o cadastro antes de repetir.');
         if (!courier) Object.assign(filters,{search:'',offset:0,active_only:false});
         return saved;
-      },saved=>invitationSaved('Entregador salvo.',saved));
+      },saved=>invitationSaved('Entregador salvo.',saved),{bind:dialog=>fleet.bind(dialog)});
     }
 
     host.addEventListener('submit',event=>{
@@ -451,7 +537,7 @@
         filters.offset=Math.max(0,couriers.offset+(action==='logistics-courier-next'?couriers.limit:-couriers.limit));
         void read();return;
       }
-      const courierAction=action==='logistics-new-courier'||action==='logistics-edit-courier';
+      const courierAction=action==='logistics-new-courier'||action==='logistics-edit-courier'||action==='logistics-vehicle-status';
       if (!(courierAction?canWrite():canManagePolicy())) return;
       const area=Number(node.dataset.osLogisticsArea),windowIndex=Number(node.dataset.osLogisticsWindow);
       switch (action) {
@@ -463,6 +549,21 @@
         case 'logistics-new-window':editWindow();break;
         case 'logistics-edit-window':editWindow(windowIndex);break;
         case 'logistics-remove-window':remove(windowIndex,'windows','janela');break;
+        case 'logistics-vehicle-status':{
+          const id=node.dataset.osLogisticsCourier,path='/logistics/couriers/'+encodeURIComponent(id);
+          void call(path+'/vehicles').then(data=>{
+            if(!current()||!node.isConnected)return;
+            const v=data.active_vehicle,kg=g=>g==null?'—':new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3}).format(g/1000)+' kg',pct=n=>n==null?'—':new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(n)+'%';
+            const content='<div class="od-courier-editor"><section class="os-card od-fleet-vehicle">'+(v?'<header class="od-fleet-head"><img src="'+vehicleImage(v.kind)+'" alt=""><div><strong>'+esc(v.label)+'</strong><small>'+esc(v.plate||'Sem placa')+'</small></div></header><div class="os-form-grid od-fleet-fields"><div><small>Carga comprometida</small><br><strong>'+kg(data.weight_g)+'</strong></div><div><small>Peso restante</small><br><strong>'+kg(data.remaining_g)+'</strong></div><div><small>Peso utilizado</small><br><strong>'+pct(data.used_percent)+'</strong></div><div><small>Espaço utilizado</small><br><strong>'+pct(data.space_percent)+'</strong></div></div>':'<p>Selecione o veículo em uso.</p>')+(data.reason?'<p class="os-help">'+esc(data.reason)+'</p>':'')+'</section>'+
+              (data.can_switch?selectField('Veículo em uso','fleet_vehicle_id',[['','Selecione'],...data.vehicles.map(v=>[v.id,v.label+(v.plate?' · '+v.plate:'')])],v?.id||''):'<p class="os-help">Conclua os pedidos e confirme a descarga antes de trocar de veículo.</p>')+
+              ((data.return_ids||[]).length&&!data.open_orders?checkField('Confirmo a descarga física dos vasilhames recolhidos','fleet_unload',false):'')+'</div>';
+            openEditor('Carga e veículo',content,async(form,values)=>{
+              if(form.elements.fleet_unload?.checked)await call(path+'/vehicle/unload','POST',{orders:data.return_ids,checked:true});
+              if(values.fleet_vehicle_id&&values.fleet_vehicle_id!==v?.id)await call(path+'/vehicle','PUT',{vehicle_id:values.fleet_vehicle_id});
+              return {id};
+            },'Carga atualizada.');
+          }).catch(err=>{if(current())node.insertAdjacentHTML('afterend',error(err.message));});break;
+        }
         case 'logistics-new-courier':editCourier();break;
         case 'logistics-edit-courier':editCourier(couriers.items.find(row=>row.id===node.dataset.osLogisticsCourier));break;
       }
