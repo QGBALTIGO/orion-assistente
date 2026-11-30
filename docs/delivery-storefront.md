@@ -6,7 +6,7 @@ A loja usa a rota `/loja/<slug>` e o estoque compartilhado no painel de Delivery
 
 - A empresa precisa concluir a configuração operacional de Delivery. O ambiente precisa incluir seu UUID em `ORION_DELIVERY_PREVIEW_TENANTS` e `ORION_DELIVERY_PUBLIC_TENANTS`. O segundo controle autoriza que o proprietário publique a vitrine.
 - O checkout usa `PUBLIC_SITE_SIGNING_KEY` com chave de pelo menos 32 caracteres e separação criptográfica dos tokens de agendamento. O limitador usa o Redis de produção já configurado.
-- A publicação valida preço fixo e revisões atuais dos itens. Alterações no produto ou na variação exigem nova aprovação na vitrine. As classes de produtos habilitadas para publicação são água, comida pronta, mercado e utilidades. O segmento Gás e Água aceita apenas água na loja. GLP e outros produtos restritos ficam fora desse checkout.
+- A vitrine valida o preço fixo, a seleção do lojista e as revisões do produto e da variação. O P13 aparece na categoria Gás de cozinha. A categoria é identificada pelos dados do produto e usa a família doméstica já existente no banco.
 - O proprietário pode despublicar a vitrine pelo painel. Os pedidos com estoque reservado continuam na fila operacional para conclusão ou cancelamento.
 
 ## Fluxo e verificação
@@ -23,6 +23,6 @@ O checkout público coleta CEP quando preenchido pelo cliente. A seleção de ba
 
 Em Produtos, o controle **Disponível para a Loja rápida** habilita a variação no atendente da empresa. O catálogo usa o preço fixo vigente e exige que o produto e a variação estejam ativos, com entrega ou retirada compatível. O estoque reservado ou vencido impede a confirmação. A loja precisa ter as condições de atendimento salvas e pode permanecer em rascunho. A publicação da vitrine e a escolha de seus itens continuam sob controle do lojista.
 
-A etiqueta WhatsApp no produto informa a disponibilidade e a restrição do canal. O atendente aceita, por exemplo, água mineral, gelo e acessórios domésticos permitidos. Na solicitação de GLP junto de outro produto, pergunta se o cliente quer continuar com os itens disponíveis. O cliente ainda revisa o resumo e confirma a compra. Indícios de vazamento mantêm prioridade no atendimento. [Política de Mensagens do WhatsApp Business](https://business.whatsapp.com/policy?lang=pt_BR).
+A etiqueta WhatsApp em Produtos reflete a disponibilidade da variação no atendente. O cliente pode pedir um P13 e água no mesmo carrinho, consultar o preço ou escolher entre os tamanhos cadastrados. A confirmação revalida estoque, preço, entrega e devolução do vasilhame. Um relato de vazamento interrompe a compra.
 
 Para verificar a integração, o teste de conexão e checkout em `tests/integration/test_subscription_devices_postgres.py` usa empresa, cliente e contatos sintéticos. Ele percorre o catálogo sem vitrine publicada, pedido misto, consentimento parcial, consulta de preço, revalidação depois da alteração de um produto e confirmação pelo broker com PostgreSQL. A qualificação de interface usa `tests/e2e/browser_delivery_inventory.py` e `tests/e2e/browser_delivery_simple_whatsapp.py`. A publicação envolve somente a API. O digest indicado em `BASE` no workflow do catálogo permite restaurar a versão anterior sem migration.
