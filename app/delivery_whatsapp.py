@@ -5,11 +5,11 @@ the exact same signed quote, stock reservation, and manual Pix as the store.
 No external send, language-model call or provider I/O runs in a transaction.
 """
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 import json
 import re
 from time import monotonic
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import InvalidToken
@@ -49,15 +49,22 @@ CONFIRMATION_STALE = "Esse botão não corresponde ao resumo atual. Nenhum novo 
 PAYMENTS = {"cash": "dinheiro", "pix": "Pix manual", "debit_card": "cartão de débito",
             "credit_card": "cartão de crédito"}
 HELP = "Se quiser falar com nossa equipe, é só escrever *atendente*."
+WEEKDAYS = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
+HOUR_DAY = re.compile(r"\b(" + "|".join(WEEKDAYS) + r")\b")
+PICKUP_WORDS = re.compile(r"\b(?:retirada|retirar|buscar|balcao|pegar ai|pegar no local)\b")
 BUSINESS_HOURS = re.compile(
     r"\b(?:(?:que horas|quando) (?:voces |vcs |a loja )?(?:abrem?|abrir|fecham?|fechar)|"
+    r"(?:abrem?|fecham?) (?:(?:hoje|amanha) )?que horas|"
+    r"(?:abrem?|fecham?|funcionam?) (?:aos? )?(?:" + "|".join(WEEKDAYS) + r")|"
     r"(?:ate que horas|quando) (?:voces |vcs |a loja )?funcionam?|"
     r"(?:loja|voces|vcs) (?:esta[m]? )?(?:abert|fechad)[oa]s?|"
-    r"(?:esta|estao|ta|tao) (?:abert|fechad)[oa]s? (?:agora|hoje|amanha)|"
+    r"(?:ainda )?(?:esta|estao|ta|tao) (?:abert|fechad)[oa]s?(?: (?:agora|hoje|amanha)|$)|"
     r"horarios? (?:de (?:funcionamento|atendimento|retirada|abertura|fechamento)|da loja|do balcao)|"
     r"(?:qual (?:e )?o|quais (?:sao )?os) horarios?(?! de entrega)|"
-    r"(?:ate |a partir de )?que horas (?:da (?:pra|para) )?(?:retir\w*|busc\w*|pegar))\b"
+    r"(?:ate |a partir de )?que horas (?:(?:da (?:pra|para)|posso|podemos|pode|consigo) )?(?:retirar|buscar|pegar)|"
+    r"ainda (?:da (?:pra|para)|posso|podemos|consigo) (?:retirar|buscar|pegar))\b"
 )
+DELIVERY_QUESTION = re.compile(r"^(?:(?:voces|vcs|ces|a loja) )?(?:faz(?:em)? entregas?|entregam|entrega em casa)$")
 DELIVERY_FEE = re.compile(
     r"\b(?:frete|taxa de entrega|(?:quanto (?:custa|fica|e)|valor|preco) (?:a |da |de )?entregar?)\b"
 )
@@ -246,7 +253,7 @@ def product_inquiry(value):
 
 
 def product_price_question(value):
-    clauses = re.split(r"[!?;\n]+|\s+e\s+(?=(?:qual|quanto|qto|qt|qnto|qnt)\b)", value)
+    clauses = re.split(r"[!?;\n]+|\s+e\s+(?=(?:qual|quanto|qto|qt|qnto|qnt|o frete|a taxa de entrega)\b)", value)
     return any(not DELIVERY_FEE.search(clause) and product_inquiry(clause) == "price" for clause in clauses)
 
 
@@ -572,25 +579,45 @@ def business_hours_reply(value, shop, now):
 
     local = now.astimezone(ZoneInfo(shop["timezone"]))
     tomorrow = bool(re.search(r"\bamanha\b", value))
-    date = local.date() + timedelta(days=int(tomorrow))
+    requested_weekday = HOUR_DAY.search(value)
+    days_ahead = int(tomorrow)
     day = "Amanhã" if tomorrow else "Hoje"
+    if not tomorrow and requested_weekday and not re.search(r"\bhoje\b", value):
+        days_ahead = (WEEKDAYS.index(requested_weekday[1]) - local.weekday()) % 7
+        day = {"terca": "Terça", "sabado": "Sábado"}.get(requested_weekday[1], requested_weekday[1].capitalize())
+    date = local.date() + timedelta(days=days_ahead)
     if date.isoformat() in shop.get("closed_dates", ()):
-        return f"{day} a loja está fechada." if not tomorrow else "Amanhã a loja estará fechada."
+        return f"{day} a loja está fechada." if not days_ahead else f"{day} a loja estará fechada."
     hours = shop.get("opening_hours", ())
     if not hours:
-        status = "Estamos *atendendo agora*, mas " if not tomorrow and is_open(shop, now) else ""
+        status = "Estamos *atendendo agora*, mas " if not days_ahead and is_open(shop, now) else ""
         return status + ("não tenho horário de abertura ou fechamento cadastrado para te passar." if status else
                          "Não tenho horário de abertura ou fechamento cadastrado para te passar.")
-    slots = sorted((slot["opens"][:5], slot["closes"][:5]) for slot in hours if slot["weekday"] == date.weekday())
+    slots = sorted((time.fromisoformat(slot["opens"]), time.fromisoformat(slot["closes"]))
+                   for slot in hours if slot["weekday"] == date.weekday())
     if not slots:
         return f"{day} a loja não tem atendimento programado."
-    if not tomorrow and re.search(r"\b(?:ate que horas|fecham?|fechamento)\b", value):
-        local_clock = local.strftime("%H:%M")
+    local_clock = local.time()
+    if day == "Hoje" and re.search(r"\b(?:ate que horas|fecham?|fechamento)\b", value):
         active = next((closes for opens, closes in slots if opens <= local_clock < closes), None)
         if active and len(slots) == 1:
-            return f"Hoje a loja fecha às *{active}*."
-    periods = " e ".join(f"{opens} às {closes}" for opens, closes in slots)
+            return f"Hoje a loja fecha às *{active:%H:%M}*."
+    periods = " e ".join(f"{opens:%H:%M} às {closes:%H:%M}" for opens, closes in slots)
+    if day == "Hoje" and re.search(r"\b(?:ainda|agora|abert[oa]s?)\b", value):
+        if local_clock >= slots[-1][1]:
+            return f"A loja já fechou hoje. O atendimento de hoje foi das *{periods}*."
+        if local_clock < slots[0][0]:
+            return f"A loja ainda não abriu hoje. O atendimento começa às *{slots[0][0]:%H:%M}*."
+        if is_open(shop, now):
+            return f"Estamos atendendo agora. Hoje, o atendimento é das *{periods}*."
+        next_open = next(opens for opens, _ in slots if opens > local_clock)
+        return f"Estamos em uma pausa. O atendimento volta às *{next_open:%H:%M}*."
     return f"{day}, o atendimento é das *{periods}*."
+
+
+def has_incomplete_order(state):
+    return any(state.get(key) for key in (*progress.TRACKED, "paused", "on_hold",
+                                         "repeat_offer", "repeat_reference", "order_case"))
 
 
 def catalogue_price_reply(body, items, state, now):
@@ -630,6 +657,8 @@ def catalogue_price_reply(body, items, state, now):
     if len(prices) == 1:
         state["price_reference"], row = next(iter(prices.items()))
         balance = available_quantity(row, now)
+        if balance is not None and balance > 0 and not has_incomplete_order(state):
+            state["price_purchase_reference"] = state["price_reference"]
         availability = (" Preciso conferir o estoque." if balance is None else
                         " Está indisponível no momento." if balance == 0 else "")
         return f"{row['label']} custa *{money(row['unit_price_cents'])}* por unidade.{availability}"
@@ -643,7 +672,7 @@ def information_reply(body, shop, items, state, now):
     hours = bool(BUSINESS_HOURS.search(value))
     fee = bool(DELIVERY_FEE.search(value))
     price = product_price_question(value)
-    question = hours or price or "?" in body or bool(re.search(
+    question = hours or price or DELIVERY_QUESTION.fullmatch(value) or "?" in body or bool(re.search(
         r"\b(?:quanto\w*|qual|quais|como|onde|quando|posso|pode|voces tem|tem desconto|aceita\w*)\b", value))
     # Never reinterpret a direct order as a question merely because the
     # customer says "pode mandar".
@@ -655,9 +684,11 @@ def information_reply(body, shop, items, state, now):
         answers.append(catalogue_price_reply(body, items, state, now))
     if hours:
         answers.append(business_hours_reply(value, shop, now))
+        if PICKUP_WORDS.search(value) and not shop.get("allow_pickup"):
+            answers.append("A loja não oferece retirada no local.")
     if re.search(r"\b(?:desconto|promoc\w*|cupom|mais barato|abatimento)\b", value):
         answers.append("Sobre desconto: não tenho nenhuma condição especial cadastrada para te oferecer agora. Posso encaminhar à equipe se você quiser negociar.")
-    if not hours and re.search(r"\b(?:retirada|retirar|buscar|balcao|pegar ai|pegar no local)\b", value):
+    if not hours and PICKUP_WORDS.search(value):
         if shop.get("allow_pickup"):
             reply = "Sim, você pode *retirar no local*!"
             if shop.get("pickup_details"):
@@ -700,7 +731,7 @@ def information_reply(body, shop, items, state, now):
         return "\n\n".join(answers)
     stage = state.get("stage")
     if stage == "confirm":
-        answers.append("Seu pedido ainda está aguardando confirmação.\n\n" + state["summary"])
+        answers.append("Seu pedido aguarda confirmação. Para conferir os itens, escreva *ver resumo*.")
     elif stage and stage != "offer":
         answers.append(state_question(stage, state, shop, items))
     elif stage == "offer":
@@ -942,6 +973,7 @@ async def answer(db, tenant, phone, body, state, summary_delivered):
 async def _answer(db, tenant, phone, body, state, summary_delivered):
     from app import delivery_storefront as store
     value = clean(body)
+    price_purchase_reference = state.pop("price_purchase_reference", None)
     # Emergency assistance takes precedence over every order stage.
     if emergency(body):
         return ("⚠️ *Sua segurança vem primeiro.*\n\n"
@@ -979,6 +1011,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         if info:
             state.pop("repeat_offer", None)
             state.pop("repeat_reference", None)
+            if stage == "confirm":
+                state["_preserve_delivery_review"] = True
             return info, state
     if state.get("price_reference") and re.fullmatch(
             r"(?:(?:ta bom|beleza|certo|tranquilo|valeu)[, ]+)?(?:so queria saber(?: mesmo)?|so (?:estou|to) pesquisando)", value):
@@ -1060,6 +1094,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             draft = cart_edits.without_offer(state)
             draft["stage"] = "offer"
             return closed + " Este pedido não foi registrado. Quando reabrirmos, posso conferir os itens e o preço de novo.", draft
+        if order_confirmation(body) and re.search(r"\b(?:confirm\w*|pode fechar)\b", value) and not state.get("last_order"):
+            return closed + " Nenhum novo pedido foi registrado. Quando a loja reabrir, posso te ajudar a continuar.", state
         return (info + "\n\n" if info else "") + closed + "\n\n" + HELP,state
     resolution = receiving.resolve(body, state, shop, items)
     if resolution is not None:
@@ -1086,6 +1122,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             r"queria pedir\b|manda\b|pode separar\b)", value
         )
         if stage or not statement or interpret_items(body, items).intent != "order":
+            if stage == "confirm":
+                state["_preserve_delivery_review"] = True
             return info, state
     if re.search(r"\bou\b", value) and interpret_items(body, items).intent == "choose_product":
         draft = cart_edits.without_offer(state)
@@ -1191,6 +1229,17 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
     else:
         indexed = {str(row["variant_id"]): row for row in items}
         plan = interpret_items(body, items)
+        contextual_purchase = False
+        if (not plan.relevant and not plan.items and not plan.ambiguous_products and not plan.invalid_quantity
+                and isinstance(price_purchase_reference, str) and price_purchase_reference in indexed
+                and not has_incomplete_order(state) and "?" not in body):
+            explicit = re.fullmatch(r"(?:quero|vou querer|vou levar|pode separar)\s+(.+?)(?:\s+unidades?)?", value)
+            if explicit:
+                raw = explicit[1]
+                amount = int(raw) if re.fullmatch(r"\d{1,3}", raw) else QUANTITY_PHRASES.get(raw)
+                if amount and 1 <= amount <= 100:
+                    plan = CommercePlan(intent="order", items=[{"variant_id": price_purchase_reference, "quantity": amount}])
+                    contextual_purchase = True
         pending_quantity = state.get("quantity_for")
         if pending_quantity:
             supplied = re.fullmatch(r"(?:quero |entao |so )?(.+?)(?: unidades?)?", value)
@@ -1236,7 +1285,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         if plan.intent == "unavailable_product":
             return missing_product_reply(body), cart_edits.without_offer(state)
         clauses = re.split(r"\s+(?:e|mais)\s+(?=(?:\d+|um|uma|duas|dois|três|tres)\b)", body, flags=re.IGNORECASE)
-        if len(clauses) > 1:
+        if not contextual_purchase and len(clauses) > 1:
             parts = [interpret_items(clause, items) for clause in clauses]
             if any(not (part.items or part.ambiguous_products) for part in parts):
                 return partial_offer("Não encontrei todos os produtos que você pediu.", plan, items, state, now)
@@ -1321,6 +1370,8 @@ async def record_event(db, device, payload, *, recognized_voice=False, voice_sou
     delivered=False
     accepted_provider_id=None
     review_delivered=False
+    summary_event = None
+    summary_reference = "delivery_accepted_summary_event"
     if last:
         if events.out_of_order(payload, last):
             from app import delivery_late_messages
@@ -1336,15 +1387,23 @@ async def record_event(db, device, payload, *, recognized_voice=False, voice_sou
                 state=json.loads(decoded)
             except (InvalidToken,ValueError,TypeError):
                 pass
-        if old.get("delivery_summary") is True or old.get("delivery_audio_review") is True:
-            accepted=(await db.execute(text("""SELECT provider_id FROM subscription_device_effects
-                WHERE tenant_id=:t AND device_id=:d AND generation=:g AND event_id=:event
-                  AND purpose=:purpose AND status='accepted' AND settings_revision=:revision
-                  AND payload->>'phone'=:phone"""),
-                {**params,"event":last["id"],"purpose":PURPOSE,"revision":device["revision"]})).mappings().one_or_none()
-            delivered=accepted is not None and old.get("delivery_summary") is True
-            review_delivered=accepted is not None and old.get("delivery_audio_review") is True
-            accepted_provider_id=accepted["provider_id"] if accepted else None
+        remembered = state.pop(summary_reference, None)
+        if state.get("stage") == "confirm" and state.get("proposal") and not state.get("partial_items"):
+            if old.get("delivery_summary") is True:
+                summary_event = last["id"]
+            elif isinstance(remembered, str) and re.fullmatch(r"[a-f0-9]{32}", remembered):
+                summary_event = UUID(hex=remembered)
+        audio_event = last["id"] if old.get("delivery_audio_review") is True else None
+        if summary_event is not None or audio_event is not None:
+            accepted = dict((await db.execute(text("""SELECT event_id,provider_id FROM subscription_device_effects
+                WHERE tenant_id=:t AND device_id=:d AND generation=:g
+                  AND event_id IN (:summary_event,:audio_event) AND purpose=:purpose
+                  AND status='accepted' AND settings_revision=:revision AND payload->>'phone'=:phone"""),
+                {**params, "summary_event": summary_event, "audio_event": audio_event,
+                 "purpose": PURPOSE, "revision": device["revision"]})).all())
+            delivered = summary_event in accepted
+            review_delivered = audio_event in accepted
+            accepted_provider_id = accepted.get(summary_event)
     if media and (media.type=="sticker" or media.type=="live_location" and state.get("delivery_live_pin_requested")):
         await events.record_late(db,params,payload,reason="passive_media")
         return {"effects":[],"duplicate":False}
@@ -1369,10 +1428,13 @@ async def record_event(db, device, payload, *, recognized_voice=False, voice_sou
     if payload.selection_id and not long_text:
         body = confirmation_selection(state, payload.selection_id, payload.quoted_message_id, accepted_provider_id)
     draft_summary = state.get("summary")
+    draft_proposal = json.dumps(state["proposal"], sort_keys=True) if delivered else None
+    draft_presentation = state.get("delivery_presentation_id")
     transcribe = False
     review = None
     preference = None
     handoff_notice = False
+    ordinary_text = False
     central = delivery_handoff.inbox_control.enabled()
     previous_central = bool(last and last["payload"].get("delivery_central"))
     async with get_session_factory()() as runtime, tenant_transaction(runtime, device["tenant_id"]):
@@ -1416,18 +1478,32 @@ async def record_event(db, device, payload, *, recognized_voice=False, voice_sou
             reply=await voice_price_reply(runtime,device["tenant_id"],body)
         elif body:
             reply,state=await answer(runtime,device["tenant_id"],phone,body,state,delivered)
+            ordinary_text = payload.kind == "text" and not recognized_voice and not payload.selection_id
         elif state.get("paused"):
             reply = None
         else:
             reply = CONFIRMATION_STALE
             if state.get("stage") == "confirm" and state.get("summary") and not state.get("partial_items"):
                 reply += "\n\n" + state["summary"]
+        if not ordinary_text:
+            state.pop("price_purchase_reference", None)
         if control and not muted:
             state, reply, handoff_notice = await delivery_handoff.register_request(
                 runtime, device, control, state, reply, voice_source_id or payload.message_id or payload.event_id, draft_summary)
     order_receipt = bool(prior_stage == "confirm" and state.get("last_order") and
                          state["last_order"] != previous_order and reply)
-    presentation = confirmation_presentation(reply, state)
+    # A standalone information reply does not replace a previously accepted
+    # review. Keep its original provider binding only if the draft is identical.
+    preserve_review = state.pop("_preserve_delivery_review", False)
+    if (delivered and ordinary_text and preserve_review and reply and draft_summary
+            and draft_summary not in reply and state.get("stage") == "confirm" and not state.get("partial_items")
+            and not state.get("paused") and not state.get("on_hold")
+            and state.get("summary") == draft_summary and state.get("delivery_presentation_id") == draft_presentation
+            and json.dumps(state.get("proposal"), sort_keys=True) == draft_proposal):
+        state[summary_reference] = summary_event.hex
+        presentation = None
+    else:
+        presentation = confirmation_presentation(reply, state)
     data={"delivery":True,"phone":payload.phone,"message_id":payload.message_id,
           "settings_revision":device["revision"],"delivery_paused":state.get("paused") is True,
           "delivery_summary": bool(reply and not state.get("partial_items") and state.get("stage")=="confirm"

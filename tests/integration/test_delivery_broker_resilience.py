@@ -83,6 +83,40 @@ async def to_confirmation(case, phone):
     assert "Para confirmar," in reply
 
 
+@pytest.mark.parametrize("confirmation,acknowledge", [("text", True), ("button", True), ("button", False)])
+async def test_information_preserves_only_the_accepted_current_review(delivery_device, confirmation, acknowledge):
+    case = delivery_device
+    phone = "5567900000693"
+    await send(case, phone, "Quero uma água de 20 litros para retirar")
+    await send(case, phone, "Cliente da Simulação")
+    effect = await send(case, phone, "dinheiro sem troco", acknowledge=False)
+    grant = await permit(case, effect)
+    assert grant["authorized"]
+    button = grant["payload"]["delivery_presentation"]["action"]["buttons"][0]["id"]
+    provider = uuid4().hex
+    if acknowledge:
+        await finish(case, effect, "accepted", provider_id=provider)
+
+    for phrase, expected in (("Quanto custa a água de 20 litros?", "R$ 11,90"),
+                             ("Qual o horário de retirada?", "horário"),
+                             ("Aceita Pix?", "Formas de pagamento")):
+        answer = await send(case, phone, phrase)
+        assert expected in answer and "Seu pedido*" not in answer
+
+    if confirmation == "button":
+        result = await event(case, phone=phone, message_id=uuid4().hex,
+                            selection_id=button, quoted_message_id=provider)
+        receipt = await permit(case, result["effects"][0])
+        assert receipt["authorized"]
+        answer = receipt["payload"]["text"]
+    else:
+        answer = await send(case, phone, "sim")
+    assert ("registrado!" if acknowledge else "não corresponde") in answer
+    async with case.ctx.migration.connect() as db:
+        assert await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"),
+                               {"t": case.tenant}) == int(acknowledge)
+
+
 async def test_shop_at_capacity_preserves_cart_until_explicit_retry(delivery_device):
     case = delivery_device
     first, second = "5567900000691", "5567900000692"

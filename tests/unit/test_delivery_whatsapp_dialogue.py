@@ -48,10 +48,11 @@ def test_delivery_does_not_invent_time_or_freight():
     assert "*20 a 40 min*" in wa.information_reply("Quanto tempo leva a entrega?", shop, [WATER], {}, NOW)
 
 
-def test_price_and_delivery_fee_can_be_answered_in_one_message():
+@pytest.mark.parametrize("ending", ["e qual o valor da entrega?", "e o frete?", "e a taxa de entrega?"])
+def test_price_and_delivery_fee_can_be_answered_in_one_message(ending):
     shop = {**SHOP, "allow_delivery": True}
     reply = wa.information_reply(
-        "Quanto custa uma água e qual o valor da entrega?", shop, [WATER], {}, NOW
+        f"Quanto custa uma água {ending}", shop, [WATER], {}, NOW
     )
     assert "custa *R$ 10,00*" in reply
     assert "valor da entrega depende do endereço" in reply
@@ -81,7 +82,7 @@ def test_order_consent_does_not_accept_conditions_questions_or_edits(message):
 def test_questions_preserve_confirmation_and_quote():
     state = {**CART, "stage": "confirm", "summary": "📝 *Seu pedido*\n\n*CONFIRMO*"}
     result = wa.information_reply("Aceita Pix?", SHOP, [WATER], state, NOW)
-    assert state["summary"] in result
+    assert state["summary"] not in result and "ver resumo" in result
     assert state["items"][0]["quantity"] == 2
     assert wa.information_reply("Confirmo", SHOP, [WATER], state, NOW) is None
 
@@ -90,11 +91,12 @@ def test_pure_price_query_does_not_initiate_purchase():
     state = {}
     reply = wa.information_reply("Quanto custa uma água?", SHOP, [WATER], state, NOW)
     assert reply == "Água mineral 20 L custa *R$ 10,00* por unidade."
-    assert state == {"price_reference": WATER["variant_id"]}
+    assert state == {"price_reference": WATER["variant_id"], "price_purchase_reference": WATER["variant_id"]}
     assert "*R$ 10,00*" in wa.information_reply("Qual o preço?", SHOP, [WATER], CART, NOW)
 
 
-@pytest.mark.parametrize("phrase", ["Valeu. E que horas fecha hoje?", "Qual o horário de fechamento?"])
+@pytest.mark.parametrize("phrase", ["Valeu. E que horas fecha hoje?", "Qual o horário de fechamento?",
+                                    "Até que horas posso retirar hoje?", "Vocês fecham que horas?"])
 def test_business_hours_report_the_local_schedule_instead_of_delivery(phrase):
     shop = {**SHOP, "opening_hours": [{"weekday": 4, "opens": "08:30:00", "closes": "19:45:00"}]}
     assert wa.information_reply(phrase, shop, [], {}, NOW) == "Hoje a loja fecha às *19:45*."
@@ -109,6 +111,40 @@ def test_unconfigured_or_closed_hours_do_not_guess_a_schedule():
     shop = {**SHOP, "closed_dates": ["2026-11-28"]}
     assert wa.information_reply("Que horas abre amanhã?", shop, [], {}, NOW) == "Amanhã a loja estará fechada."
     assert "pausou" in wa.information_reply("Que horas fecha hoje?", {**SHOP, "accepting_orders": False}, [], {}, NOW)
+
+
+def test_pickup_hours_explain_when_the_store_does_not_offer_pickup():
+    reply = wa.information_reply("Até que horas posso retirar hoje?", {**SHOP, "allow_pickup": False}, [], {}, NOW)
+    assert "não oferece retirada" in reply
+
+
+def test_open_status_and_requested_weekday_use_the_store_schedule():
+    shop = {**SHOP, "opening_hours": [
+        {"weekday": 4, "opens": "08:30:00", "closes": "12:00:00"},
+        {"weekday": 4, "opens": "14:00:00", "closes": "19:45:00"},
+        {"weekday": 6, "opens": "09:00:00", "closes": "11:00:00"},
+    ]}
+    assert "atendendo agora" in wa.information_reply("Tá aberto?", shop, [], {}, NOW)
+    assert "já fechou" in wa.information_reply("Ainda dá pra buscar?", shop, [], {}, NOW + timedelta(hours=2))
+    assert "volta às *14:00*" in wa.information_reply("Tá aberto?", shop, [], {}, NOW - timedelta(hours=5))
+    assert wa.information_reply("Vocês abrem domingo?", shop, [], {}, NOW) == (
+        "Domingo, o atendimento é das *09:00 às 11:00*."
+    )
+    assert wa.information_reply("Que horas abrem domingo?", {**shop, "closed_dates": ["2026-11-29"]}, [], {}, NOW) == (
+        "Domingo a loja estará fechada."
+    )
+    assert "não estamos fazendo entregas" in wa.information_reply("Cês entregam", shop, [], {}, NOW)
+
+
+async def test_confirming_a_draft_while_closed_explains_no_order_was_registered(monkeypatch):
+    async def shop_and_items(*args, **kwargs):
+        return {**SHOP, "accepting_orders": False}, [WATER]
+
+    monkeypatch.setattr(wa, "shop_and_items", shop_and_items)
+    draft = {**CART, "stage": "offer"}
+    reply, updated = await wa.answer(None, None, "+5567900000001", "Pode confirmar", draft, True)
+    assert "Nenhum novo pedido foi registrado" in reply
+    assert updated["items"] == draft["items"] and not updated.get("last_order")
 
 
 async def test_real_price_and_hours_queries_keep_the_draft_and_follow_the_previous_product(monkeypatch):
@@ -299,3 +335,89 @@ def test_stock_explains_reserved_and_external_and_future_counts():
     assert "confira o estoque" in message(valid_until=NOW)
     assert not message(source=DELIVERY_LEDGER, valid_until=NOW)
     assert "confira o estoque" in message(source=DELIVERY_LEDGER, observed_at=NOW + timedelta(minutes=5))
+
+
+@pytest.fixture
+def contextual_price_purchase(monkeypatch):
+    now = datetime.now(timezone.utc)
+    products = [{**WATER, "quantity_on_hand": 30,
+                 "observed_at": now - timedelta(hours=1), "valid_until": now + timedelta(hours=1)}]
+
+    async def catalogue(*args, **kwargs):
+        return SHOP, products
+
+    async def no_customer(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(wa, "shop_and_items", catalogue)
+    monkeypatch.setattr(wa, "customer_for_phone", no_customer)
+    monkeypatch.setattr(wa, "previous_verified_name", no_customer)
+
+    async def say(body, state=None):
+        return await wa.answer(None, None, "+5567900000001", body, state or {}, False)
+
+    return say, products
+
+
+@pytest.mark.parametrize(("phrase", "quantity"), [
+    ("Quero duas", 2), ("Vou levar 2 unidades!", 2), ("Pode separar vinte e dois", 22),
+])
+async def test_explicit_quantity_immediately_after_price_enters_normal_checkout(contextual_price_purchase, phrase, quantity):
+    say, _ = contextual_price_purchase
+    _, price_state = await say("Quanto custa a água de 20 litros?")
+    assert price_state == {"price_reference": WATER["variant_id"], "price_purchase_reference": WATER["variant_id"]}
+
+    reply, order_state = await say(phrase, price_state)
+
+    assert f"{quantity} × Água mineral 20 L" in reply
+    assert order_state == {"stage": "name", "items": [{"variant_id": WATER["variant_id"], "quantity": quantity}]}
+
+
+@pytest.mark.parametrize("phrase", ["2", "Quero duas?", "Não quero duas", "Quero duas ou três", "Quero 0", "Quero 101"])
+async def test_contextual_price_purchase_requires_unambiguous_consent(contextual_price_purchase, phrase):
+    say, _ = contextual_price_purchase
+    _, price_state = await say("Quanto custa a água de 20 litros?")
+
+    _, updated = await say(phrase, price_state)
+
+    assert updated == {"price_reference": WATER["variant_id"]}
+
+
+async def test_intervening_question_expires_only_the_purchase_reference(contextual_price_purchase):
+    say, _ = contextual_price_purchase
+    _, price_state = await say("Quanto custa a água de 20 litros?")
+    _, updated = await say("Aceita Pix?", price_state)
+    assert updated == {"price_reference": WATER["variant_id"]}
+
+    _, final = await say("Quero duas", updated)
+
+    assert final == updated
+
+
+async def test_contextual_price_purchase_does_not_reuse_ambiguous_or_removed_item(contextual_price_purchase):
+    say, products = contextual_price_purchase
+    _, price_state = await say("Quanto custa a água de 20 litros?")
+    products.append({**products[0], "variant_id": "small", "name": "Água mineral 10 L", "label": "Água mineral 10 L"})
+    reply, ambiguous_state = await say("Quanto custa a água?", price_state)
+    assert "10 L" in reply and "20 L" in reply
+    assert ambiguous_state == {"price_reference": WATER["variant_id"]}
+
+    products.pop(0)
+    _, removed_state = await say("Quero duas", price_state)
+
+    assert removed_state == {"price_reference": WATER["variant_id"]}
+
+
+async def test_contextual_price_purchase_rechecks_stock_and_preserves_active_cart(contextual_price_purchase):
+    say, products = contextual_price_purchase
+    _, price_state = await say("Quanto custa a água de 20 litros?")
+    products[0]["quantity_on_hand"] = 1
+
+    reply, short_state = await say("Quero duas", price_state)
+
+    assert "1 unidade disponível" in reply
+    assert short_state == {"quantity_for": {"id": WATER["variant_id"], "items": CART["items"], "intent": "order"}}
+
+    _, draft_state = await say("Quanto custa a água de 20 litros?", {**CART, "stage": "payment"})
+
+    assert draft_state == {**CART, "stage": "payment", "price_reference": WATER["variant_id"]}

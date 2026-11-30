@@ -29,7 +29,8 @@ jobs:
         ports: ['6379:6379']
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
-      ORION_COMBINED_FISCAL: ${{ github.ref == 'refs/heads/codex/delivery-imagem-20261130-combinada' }}
+      ORION_COMBINED_FISCAL: ${{ github.ref == 'refs/heads/codex/delivery-imagem-20261130-combinada' || github.ref == 'refs/heads/codex/delivery-imagem-20261130-qualidade' }}
+      ORION_WHATSAPP_QUALITY: ${{ github.ref == 'refs/heads/codex/delivery-imagem-20261130-qualidade' }}
       API_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:121f48cd09cb2a2dd923eef5edf3e826bc3f842f5ea6c4e1553ceb131dc34386
       BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4580a86c16bb345fa4a25c937d9e025ad4359b871a5b09b416dd6c7d539d7c10
       API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:atendimento-${{ github.sha }}
@@ -59,7 +60,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/runtime
-          if [[ "$ORION_COMBINED_FISCAL" == true ]]; then
+          if [[ "$ORION_WHATSAPP_QUALITY" == true ]]; then
+            python scripts/package_delivery_whatsapp_quality.py --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json
+          elif [[ "$ORION_COMBINED_FISCAL" == true ]]; then
             python scripts/package_delivery_fiscal_candidate.py --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json
           else
             python scripts/package_delivery_dialogue_candidate.py --service api --base-image "$API_BASE" --base-ref 00e2948286b7700e173b64197d929e76e804120c --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json

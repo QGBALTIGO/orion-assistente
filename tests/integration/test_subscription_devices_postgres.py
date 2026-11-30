@@ -453,16 +453,19 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
     first_buttons=summary["delivery_presentation"]["action"]["buttons"]
     assert [b["title"] for b in first_buttons]==["Confirmar pedido","Cancelar"]
     assert await orders()==[]
-    questions, second_provider = await talk("Aceita Pix?",full=True)
-    assert "Formas de pagamento" in questions["text"] and "Para confirmar, pode dizer *sim*" in questions["text"]
+    questions, _ = await talk("Aceita Pix?",full=True)
+    assert "Formas de pagamento" in questions["text"] and "Para confirmar, pode dizer *sim*" not in questions["text"]
+    assert "delivery_presentation" not in questions
     assert await orders()==[]
     assert "não corresponde" in await talk(selection=first_buttons[0]["id"],quoted=first_provider,contact="5567999999903")
     assert await orders()==[]
+    reviewed, _ = await talk("rever resumo",full=True)
+    assert reviewed["delivery_presentation"]["id"] != summary["delivery_presentation"]["id"]
     stale, current_provider=await talk(selection=first_buttons[0]["id"],quoted=first_provider,full=True)
     assert "não corresponde" in stale["text"] and "Para confirmar, pode dizer *sim*" in stale["text"]
     assert await orders()==[]
     current_buttons=stale["delivery_presentation"]["action"]["buttons"]
-    assert current_buttons[0]["id"]!=questions["delivery_presentation"]["action"]["buttons"][0]["id"]
+    assert current_buttons[0]["id"]!=reviewed["delivery_presentation"]["action"]["buttons"][0]["id"]
     identity=uuid4().hex
     assert "registrado" in await talk(selection=current_buttons[0]["id"],quoted=current_provider,message=identity)
     assert "não corresponde" in await talk(selection=current_buttons[0]["id"],quoted=current_provider)
