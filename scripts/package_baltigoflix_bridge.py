@@ -15,7 +15,7 @@ PR_BASE = "7e6c030e4a541024d08b887e23f3322d6cf37ecb"
 PR_HEAD = "9e2d3350e333c687bd96a548efa1d895aeff3103"
 RUNTIME = "src/device-runtime.mjs"
 LIVE_RUNTIME_SHA = "4d78164dfc7a8e9a4aa7faf59d99984f161a94205abb01a796d24a8bbec29925"
-PATCHED_RUNTIME_SHA = "ef1657a7d952739d29ac72eef6662633e6a0ae7bab0cca82df13979000c2dded"
+PATCHED_RUNTIME_SHA = "816ba49dfb1208be1332493957b7ddc595c64872f329641a9c55d508e6b19bab"
 RUNTIME_TEST = "qr-bridge/test/device-runtime.test.mjs"
 PACKAGE_FILES = ("package.json", "package-lock.json")
 LIVE_PACKAGE_SHA = "e126c3080ebabb45bb2c5e777d930e5dbff8a1b1d4e8f56fa61c86e6a6b19e36"
@@ -40,8 +40,10 @@ def apply_reviewed_patch(live, scratch):
     path = scratch / source
     path.parent.mkdir(parents=True)
     path.write_bytes(live)
-    subprocess.run(["git", "apply", "--check", "-"], cwd=scratch, input=patch, check=True)
-    subprocess.run(["git", "apply", "-"], cwd=scratch, input=patch, check=True)
+    # Keep the live Linux file's LF bytes even when the local Git defaults to CRLF.
+    apply = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "apply", "--whitespace=error"]
+    subprocess.run([*apply, "--check", "-"], cwd=scratch, input=patch, check=True)
+    subprocess.run([*apply, "-"], cwd=scratch, input=patch, check=True)
     candidate = path.read_bytes()
     if sha(candidate) != PATCHED_RUNTIME_SHA or candidate.count(b"archiveObsoleteScope") != 2:
         raise ValueError("The exact patch must retain the live archiveObsoleteScope integration")
