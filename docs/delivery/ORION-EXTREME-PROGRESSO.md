@@ -43,8 +43,35 @@ A campanha usa PostgreSQL descartável, catálogo, preços, clientes, estoques e
 - fast-check e Faker foram examinados para geração combinatória e dados fictícios. A rodada atual mantém as sementes e os catálogos reproduzíveis do repositório. [fast-check](https://github.com/dubzzz/fast-check) · [Faker](https://github.com/faker-js/faker)
 - A documentação da Meta é a referência para as modalidades do WhatsApp. A compatibilidade da ponte local requer verificação própria em cada cliente. [WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/)
 
-### Pendências de aceite e publicação
+### Resultado da campanha de 1.000 conversas
 
-Ainda faltam o fechamento da campanha expandida, a cobertura multimodal, a operação de entrega completa, a revisão independente de experiência, as verificações visuais e a qualificação do candidato. A aprovação exige as taxas e os limites descritos no briefing, incluindo 95% na avaliação de experiência e 95% na avaliação visual. Este registro acompanha as contagens e os resultados de cada execução.
+O PostgreSQL 16.16 processou 1.068 conversas completas e 702 mensagens avulsas, com 1.770 identidades sintéticas e 20 famílias de cenário. Todas passaram e o código permaneceu fixo durante a execução. Foram 6.055 entradas de cliente e 510 pedidos de teste, dos quais 274 para entrega e 236 para retirada. A campanha conferiu 174 desistências de rascunho ou resumo sem pedido registrado. As operações foram revertidas no ambiente descartável depois de cada caso.
 
-A ordem de implantação, após aprovação, é validar a ponte compatível com as duas versões do texto, validar a API, verificar o sistema publicado e repetir as consultas com a Astra. O ambiente público usa versões fixadas por digest, preservadas para retorno à versão anterior.
+O tempo por entrada nas conversas sequenciais foi de 25,1 ms na mediana, 288,9 ms no p95 e 541,1 ms no p99. Esse recorte mede atendimento e banco no laboratório. A confirmação de envio é simulada.
+
+No caminho autenticado, foram aprovadas 100 de 100 condições de recuperação, com 20 pedidos esperados conferidos no banco. No lote de 45 testes de integração, 44 passaram de primeira. O caso de revalidação da última unidade e do preço recebeu “Posse do canal expirada” durante testes paralelos e passou quando reexecutado sozinho.
+
+### Carga concorrente
+
+O broker autenticado completou as rodadas de 1, 5, 10, 20, 50, 100 e 200 clientes simultâneos em PostgreSQL e Redis descartáveis. As verificações independentes de pedidos e reservas passaram em cada rodada.
+
+| Clientes | Primeira resposta p95 | Conversa p95 | Pedidos registrados |
+| --- | ---: | ---: | ---: |
+| 20 | 1,33 s | 9,05 s | 6 |
+| 50 | 6,69 s | 23,62 s | 18 |
+| 100 | 12,84 s | 46,10 s | 36 |
+| 200 | 18,39 s | 89,11 s | 66 |
+
+A rodada de 200 chegou a 200 efeitos na fila, 13 sessões aguardando bloqueio no PostgreSQL, 19 conexões amostradas e 0,77 MiB no Redis. O processo da API usou 28,67 s de CPU. Esses tempos incluem a fila e o recibo simulado. A aplicação e seus testes usam Windows com serviços locais. A espera por bloqueios e o tamanho da fila indicam o ponto a investigar na próxima rodada. A política de geração e autorização do canal permanece necessária para preservar a ordem dos eventos e evitar envios duplicados.
+
+### Experiência e apresentação
+
+O pacote cego foi avaliado em 20 conversas pelo modelo local Qwen3 4B. O avaliador marcou pelo menos uma dimensão como reprovada em todos os casos. A conferência encontrou comentários objetivamente incorretos. Ele disse que a mensagem do caso 0067 não informava que o pedido fora registrado. A transcrição inclui “Pedido 19B276E4 registrado!”. No caso 0222, ele sugeriu um registro após o cancelamento, enquanto o banco mostrou zero pedidos. O julgamento automático requer calibração. O aceite de experiência de 95% segue pendente. A revisão local usou o formato estruturado do Ollama. [Documentação de saídas estruturadas](https://docs.ollama.com/capabilities/structured-outputs)
+
+O teste de interface com 40 configurações de navegador passou. Ainda é preciso conferir as mensagens e os botões em clientes do WhatsApp e realizar os casos de áudio, imagem e localização no ambiente autorizado. A auditoria de tipos de rotas de performance registrou seis diagnósticos em código idêntico à referência publicada. O lint focado passou.
+
+### Estado de publicação
+
+O trabalho está no [PR 415](https://github.com/QGBALTIGO/orion-assistente/pull/415). A [primeira homologação em Linux](https://github.com/QGBALTIGO/orion-assistente/actions/runs/46417332246) detectou que a imagem-base da ponte, fixada por digest, não continha o módulo de confirmação que já constava no Git. O empacotamento passou a tratar essa adição pelo caminho verificado e a exigir que o runtime chame o módulo. A nova qualificação precisa passar na íntegra.
+
+No Railway, a API e a ponte continuavam nas revisões aprovadas anteriormente. A fachada da Vercel estava pronta. A versão candidata depende do aceite operacional e das metas de experiência e apresentação do briefing. A ordem de implantação, após aprovação, é validar a ponte compatível com as duas versões do texto, validar a API, verificar o sistema publicado e repetir as consultas com a Astra. O ambiente público usa versões fixadas por digest para reversão.
