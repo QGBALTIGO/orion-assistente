@@ -24,6 +24,7 @@ HOSE = product("mangueira", "Mangueira para gás", "Acessórios")
     ("Gás de cozinha P13", "Gás e água", False), ("Gás", "Água e gás", False),
     ("Recarga P13 com troca de botijão vazio", "GLP", False),
     ("Gás de cozinha P45", "GLP", False), ("Gás P20 para empilhadeira", "GLP", True),
+    ("Botijão GLP P45", "GLP", False), ("Gás industrial P45", "GLP", True),
     ("Oxigênio industrial P13", "Gás", True), ("Propano a granel", "Gás", True),
     ("Gás natural veicular", "Gás", True), ("Gás medicinal", "Gás", True),
     ("Gás P13 e gasolina", "GLP", True), ("P13 e cerveja", "GLP", True),

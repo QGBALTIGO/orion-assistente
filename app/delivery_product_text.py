@@ -78,8 +78,6 @@ def cooking_gas(row):
     if sizes - {"2", "5", "8", "13", "45"}:
         return False
     explicit = bool(re.search(r"\b(?:gas|glp|botijao)(?: de| para)? cozinha\b", identity))
-    if "45" in sizes and not (explicit or re.search(r"\bcozinha[s]?\b", source)):
-        return False
     gas_category = mixed_category or category in {"gas", "glp", "gas de cozinha", "botijoes", "gas glp"}
     if explicit:
         return True
