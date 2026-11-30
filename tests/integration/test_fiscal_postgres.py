@@ -165,7 +165,7 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
     assert created.status_code == 201, created.text
     order = created.json()
     readiness = (await http.get(path + "/orders/" + order["id"] + "/readiness")).json()
-    assert readiness["sales_channel"] == "counter"
+    assert readiness["sales_channel"] == "manual"
     assert readiness["mode"] == "counter"
     assert readiness["tax_review_required"] is True
     assert readiness["production_enabled"] is False
