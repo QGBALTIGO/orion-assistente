@@ -63,6 +63,10 @@ def preference(body, *, choosing=False):
     denied: set[str] = set()
     for clause in clauses:
         clause = clause.strip()
+        if "?" in value and re.match(
+                r"^(?:(?:eu )?(?:posso|consigo)|da (?:para|pra)|tem como|e possivel|(?:voce[s]?|vcs) entrega[m]?)\b",
+                clause):
+            continue
         hits = sorted((m.start(), m.end(), mode) for mode, pattern in (("pickup", PICKUP), ("delivery", DELIVERY))
                       for m in pattern.finditer(clause))
         for idx, (start, end, mode) in enumerate(hits):

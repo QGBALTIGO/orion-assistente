@@ -17,7 +17,8 @@
   const trackingForm = byId('store-tracking-form');
   const trackingFeedback = byId('store-tracking-feedback');
   const cart = new Map();
-  const kinds = { water: 'Água', prepared_food: 'Comida pronta', grocery: 'Mercado', household: 'Utilidades' };
+  const kinds = { water: 'Água', cooking_gas: 'Gás de cozinha', prepared_food: 'Comida pronta', grocery: 'Mercado', household: 'Utilidades' };
+  const categoryOf = item => item.display_kind || item.kind;
   const methods = { cash: 'Dinheiro', debit_card: 'Cartão de débito', credit_card: 'Cartão de crédito', pix: 'Pix com conferência pela loja' };
   const days = ['Segunda','Terça','Quarta','Quinta','Sexta','Sábado','Domingo'];
   const flow = { confirmed: 'Recebido', dispatched: 'Em rota', fulfilled: 'Concluído', cancelled: 'Cancelado' };
@@ -77,7 +78,7 @@
   }
 
   function renderCategories() {
-    const tags = ['', ...new Set(store.items.map(item => item.kind))];
+    const tags = ['', ...new Set(store.items.map(categoryOf))];
     byId('store-categories').replaceChildren(...tags.map(key => {
       const filter = button(kinds[key] || 'Todos', 'category', () => {
         category = key;
@@ -94,7 +95,7 @@
 
   function renderProducts() {
     const query = normalized(byId('store-search').value.trim());
-    const visible = store.items.filter(item => (!category || item.kind === category) &&
+    const visible = store.items.filter(item => (!category || categoryOf(item) === category) &&
       normalized([item.label,item.brand,item.description].filter(Boolean).join(' ')).includes(query));
     const cards = visible.map(item => {
       const result = element('article', 'service-card store-product');

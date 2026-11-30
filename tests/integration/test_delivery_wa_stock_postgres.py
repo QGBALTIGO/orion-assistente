@@ -48,9 +48,9 @@ async def test_demo_catalogue_clock_replay_and_external_observation(onboarding_d
         await qa.exercise(db, tenant)
         inv = await catalog.locked_inventory(db, tenant, water)
         assert (inv["quantity_on_hand"], inv["reserved_quantity"], inv["source"]) == (10,1,DELIVERY_LEDGER)
-        assert await db.scalar(text("SELECT count(*) FROM commercial_products WHERE tenant_id=:t"), {"t":tenant}) == 7
+        assert await db.scalar(text("SELECT count(*) FROM commercial_products WHERE tenant_id=:t"), {"t":tenant}) == 1 + len(qa.PRODUCTS)
         assert await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"), {"t":tenant}) == 0
-        assert await db.scalar(text("SELECT count(*) FROM delivery_catalog_operations WHERE tenant_id=:t AND operation_key LIKE 'qa-demo-stock-v1:%'"), {"t":tenant}) == 7
+        assert await db.scalar(text("SELECT count(*) FROM delivery_catalog_operations WHERE tenant_id=:t AND operation_key LIKE 'qa-demo-stock-v1:%'"), {"t":tenant}) == 1 + len(qa.PRODUCTS)
         page = await catalog.list_items(db, tenant, search="", category="", status_filter="all", low_stock=False, offset=0, include_channels=True)
         assert {r["whatsapp_catalogue_status"] for r in page["items"]} == {"ready", "stock_empty"}
         low = await catalog.list_items(db, tenant, search="", category="", status_filter="all", low_stock=True, offset=0)

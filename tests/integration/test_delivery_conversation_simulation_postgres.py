@@ -128,6 +128,18 @@ async def configure(db, tenant, owner, company):
             idempotency_key="sim-" + company + "-jug-20l",
         ),
     )
+    cylinder = await containers.create(
+        db,
+        tenant,
+        access,
+        containers.ContainerCreate(
+            kind="cylinder",
+            name="Casco sintético P13",
+            quantity=16,
+            idempotency_key="sim-" + company + "-casco-p13",
+        ),
+    )
+    exchange_containers = {"water20": jug["id"], "p13": cylinder["id"]}
     ids, prices = {}, {}
     for key, item in PRODUCTS.items():
         price = item.cents + (110 if delivery else 0)
@@ -146,7 +158,7 @@ async def configure(db, tenant, owner, company):
                 },
                 details={
                     "category": item.category,
-                    "exchange_container_id": jug["id"] if key == "water20" else None,
+                    "exchange_container_id": exchange_containers.get(key),
                 },
                 initial_quantity=item.quantity,
                 idempotency_key="sim-" + company + "-product-" + key,

@@ -354,7 +354,7 @@ def expected_order(goal, fixture, person, phone, number):
     )
     return {
         "items": items,
-        "exchange": {"water20": items["water20"]} if "water20" in items else {},
+        "exchange": {key: qty for key, qty in items.items() if key in {"water20", "p13"}},
         "mode": goal.mode,
         "payment_preference": method,
         "pix_waiting_review": method == "pix",
@@ -638,7 +638,7 @@ async def run_journey(con, goal, person, number):
         elif kind == "address":
             sentence = f"Rua das Flores, {number}, {goal.hood}, Campo Grande, MS"
         elif kind == "exchange":
-            needed = expected["exchange"]["water20"]
+            needed = sum(expected["exchange"].values())
             sentence = (
                 "Sim, tenho o vazio para trocar"
                 if needed == 1
@@ -803,7 +803,7 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
             "synthetic_companies": len(fixtures),
             "catalog_skus_per_company": len(PRODUCTS),
             "couriers_and_vehicles_per_company": 2,
-            "returnable_skus_per_company": 1,
+            "returnable_skus_per_company": 2,
             "conversation_families": len(PERSONAS),
             "external_sends": 0,
         },

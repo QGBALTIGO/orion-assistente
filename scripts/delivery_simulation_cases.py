@@ -55,7 +55,7 @@ PRODUCTS = {
         805,
     ),
 }
-PURCHASABLE = ("water5", "water10", "water20", "juice", "ice", "soda", "cup")
+PURCHASABLE = ("water5", "water10", "water20", "juice", "ice", "soda", "cup", "p13", "p45")
 METHODS = {
     "pix": "Pix",
     "cash": "Dinheiro, sem troco",
@@ -215,7 +215,7 @@ def journeys(per_family=48, seed=409):
         pool = []
         keys = ("water5", "water10", "water20") if family == "size" else PURCHASABLE
         if family == "no_exchange":
-            keys = ("water20",)
+            keys = ("water20", "p13")
         for key, qty, (company, mode), method, returning in product(
             keys,
             (1, 2, 3),

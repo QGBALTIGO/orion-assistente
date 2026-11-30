@@ -550,7 +550,7 @@ async def handle(db, tenant, phone, body, state, shop, items, now):
             return await wa.next_step(db, tenant, shop, items, updated, phone)
     # Defer channel restrictions unless the person is explicitly correcting
     # or removing a selection. Never add a restricted item through cart edits.
-    if wa.channel_catalog.restricted(body):
+    if wa.channel_catalog.restricted(body, allow_cooking_gas=any(wa.cooking_gas(row) for row in items)):
         if protected or cmd and cmd[0] == "remove":
             return (
                 "Esse item tem restrição neste canal. Qual item do carrinho você quer manter ou tirar?",

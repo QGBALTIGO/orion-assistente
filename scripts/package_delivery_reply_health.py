@@ -6,6 +6,11 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 SERVICES = {
+    "cooking_gas": ("/srv/app/", "", [
+        "app/delivery_product_text.py", "app/delivery_storefront.py", "app/delivery_whatsapp.py",
+        "app/delivery_whatsapp_catalog.py", "app/static/orion-delivery-store-admin.js",
+        "app/static/orion-delivery-store.js", "scripts/qualify_delivery_test_store.py",
+    ]),
     "api": ("/srv/app/", "", [
         "app/subscription_devices.py",
         "app/static/orion-subscription-devices.js",
@@ -80,7 +85,7 @@ def build():
                            f'LABEL org.opencontainers.image.base.name="{base}"'])
         (root / "Dockerfile").write_text("\n".join(dockerfile)+"\n")
         run("docker", "build", "--platform", "linux/amd64", "-t", image, str(root))
-        if kind in {"api", "catalog", "stock"}:
+        if kind in {"api", "catalog", "stock", "cooking_gas"}:
             cid = subprocess.check_output(["docker", "create", image], text=True).strip()
             try:
                 run("docker", "cp", f"{cid}:/srv/app/app/static/.", "app/static/")

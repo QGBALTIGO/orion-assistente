@@ -17,7 +17,7 @@ Missão ativa: atendimento WhatsApp, CRM persistente, laboratório de homologaç
 3. Confirmar cadastro no CRM e vínculo histórico; implementar e verificar múltiplos endereços, recuperação autorizada, alterações e preferências sem sobrescrita silenciosa.
 4. Completar o laboratório de testes com catálogo/estoques sintéticos, entregadores, áreas, taxas e clientes. Não realizar pagamentos, entregas, mensagens a terceiros nem testes de carga no banco compartilhado.
 5. Áudio: o broker de Delivery ainda aceita somente texto. Reaproveitar ASR existente com autorização de modalidade, isolamento, quotas e recuperação; testar mídia real. Imagens/localização/chamadas dependem de eventos e integrações apropriados; não declarar recebimento sem prova.
-6. Catálogo: atualmente apenas itens de água explicitamente aprovados podem ser processados automaticamente; gás e demais itens restritos são encaminhados à equipe. Preservar controles de segurança, revisão de elegibilidade e encaminhamento em emergências.
+6. O catálogo do atendente aceita as variações de gás de cozinha habilitadas para a Loja rápida. O cliente pode combinar um botijão com água. O fluxo consulta preço e saldo, solicita a troca quando o produto exige vasilhame e reserva estoque após confirmação.
 7. Completar logística, pedidos simultâneos, estados operacionais, notificações, pós-venda, Pix manual e monitoramento. Testar falhas e garantir isolamento dos demais nichos.
 8. Matriz de 500 cenários distintos: registrar cenários reais, simulados, reprovados e bloqueados separadamente, com evidências. Não contar cenários planejados como executados.
 

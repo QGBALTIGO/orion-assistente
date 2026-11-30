@@ -29,6 +29,7 @@ from app import delivery_split_orders as split_orders
 from app import delivery_conversation_edits as cart_edits
 from app import delivery_conversation_exchange as exchange
 from app import delivery_repeat_orders as repeat_orders
+from app.delivery_product_text import LPG_TERMS, cooking_gas, cylinder_sizes, gas_order_words, item_sizes
 from app.business_profile_schemas import ProfileModel
 from app.database import get_session_factory, tenant_transaction
 from app.management_schemas import normalize_phone
@@ -129,10 +130,17 @@ async def catalogue_ready(tenant):
 def catalog_text(value):
     value = re.sub(r"\baguas\b", "agua", clean(value))
     value = re.sub(r"\bgarrafoes\b", "garrafao", value)
-    return re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg|gramas?|g)\b",
-                  lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l")
-                                     else "g" if m[2].startswith("g") else "kg"),
-                  value)
+    value = re.sub(r"\b(?:botijoes|bujoes|bujao)\b", "botijao", value)
+    value = re.sub(r"\bgaz\b", "gas", value)
+    value = re.sub(r"\bp[ -]+(\d{1,3})\b", r"p\1", value)
+    value = gas_order_words(value)
+    value = re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(mililitros?|ml|litros?|l|quilos?|kg|gramas?|g)\b",
+                   lambda m: m[1] + ("ml" if m[2].startswith("m") else "l" if m[2].startswith("l")
+                                      else "g" if m[2].startswith("g") else "kg"), value)
+    # A cylinder and its size are one reference. This keeps the quantity
+    # attached to the variant when the buyer corrects an earlier selection.
+    return re.sub(r"\b(?:botijao\s+)+(?:de\s+)?(?:p(\d{1,3})|(\d{1,3})kg)\b",
+                  lambda match: "p" + (match[1] or match[2]), value)
 
 
 def selected_catalog(items):
@@ -145,6 +153,13 @@ def selected_catalog(items):
         variants[identity] = {"id": identity, "name": catalog_text(row["label"]), "attributes": {}}
         names = {catalog_text(row["name"]), catalog_text(row["label"])}
         aliases = names | {catalog_text(alias) for alias in row.get("synonyms") or []}
+        if cooking_gas(row):
+            terms = {"botijao", "botijao de cozinha"}
+            aliases.update(terms)
+            for size in item_sizes(row):
+                aliases.update({"p" + size, size + "kg"})
+                aliases.update(f"{term} {suffix}" for term in terms
+                               for suffix in ("p" + size, size + "kg", "de " + size + "kg"))
         if any(re.match(r"^(?:agua|garrafao de agua)\b", name) for name in names):
             aliases.update(["agua", "garrafao"])
             modifiers = {m[0] for name in names for m in re.finditer(r"\b(?:com|sem) gas\b", name)}
@@ -200,6 +215,13 @@ def interpret_items(body, items, previous=None):
     if inquiry:
         plan = replace(plan, intent=inquiry)
 
+    for clause in re.split(r"\s+(?:e|mais)\s+|[,;](?!\d)", value):
+        sizes = cylinder_sizes(clause)
+        if not sizes or not LPG_TERMS.search(clause) or channel_catalog.ACCESSORY.search(clause):
+            continue
+        offered = {size for row in items if cooking_gas(row) for size in item_sizes(row)}
+        if not sizes <= offered:
+            return replace(plan, ambiguous_products=[*plan.ambiguous_products, clause])
     # An unmatched size or carbonation is not permission to substitute another SKU.
     selected = {line["variant_id"] for line in plan.items}
     for match in re.finditer(r"\b(?:agua|garrafao)(?: mineral)?(?: de)?"
@@ -222,7 +244,10 @@ def interpret_items(body, items, previous=None):
             ids = {line["variant_id"] for line in local.items}
             label_text = " ".join(catalog_text(row["name"] + " " + row["label"]) for row in items
                               if str(row["variant_id"]) in ids)
-            missing = [size for size in sizes if not re.search(r"\b" + re.escape(size) + r"\b", label_text)]
+            cylinder_weights = {size + "kg" for row in items if str(row["variant_id"]) in ids and cooking_gas(row)
+                                for size in item_sizes(row)}
+            missing = [size for size in sizes if size not in cylinder_weights
+                       and not re.search(r"\b" + re.escape(size) + r"\b", label_text)]
             if missing:
                 return replace(plan, ambiguous_products=[*plan.ambiguous_products, *missing])
     return plan
@@ -630,8 +655,8 @@ async def next_step(db, tenant, shop, items, state, phone):
 
 
 def channel_limit(body):
-    if re.search(r"\b(?:gas|glp|botij\w*|bujao|p[ -]?(?:13|20|45))\b", clean(body)):
-        return "A venda de botijões de gás não está disponível pelo WhatsApp."
+    if LPG_TERMS.search(clean(body)):
+        return "Não encontrei esse tipo de botijão entre os produtos disponíveis desta loja."
     return "Esse tipo de produto não está disponível para venda pelo WhatsApp."
 
 
@@ -660,12 +685,13 @@ def partial_offer(message, plan, items, state, now):
     return message + "\n\n" + partial_question(lines, indexed), {**pending, "partial_items": lines}
 
 
-def restricted_request(body, items, state, now):
+def restricted_request(body, items, state, now, *, allow_cooking_gas=False):
     # Interpret only unrestricted clauses. Phrases like "água sanitária" must
     # never create an order for drinking water through a partial name match.
     message = channel_limit(body)
     clauses = re.split(r"\s+(?:e|mais)\s+|\s*[,+;]\s*", body, flags=re.IGNORECASE)
-    allowed = [clause for clause in clauses if not channel_catalog.restricted(clause)]
+    allowed = [clause for clause in clauses
+               if not channel_catalog.restricted(clause, allow_cooking_gas=allow_cooking_gas)]
     pending = {k: v for k, v in state.items() if k != "partial_items"}
     if not allowed:
         return message + (" O seu pedido anterior continua em aberto." if pending.get("items") else ""), pending
@@ -810,8 +836,10 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         if channel_catalog.restricted(body):
             return channel_limit(body), state
         return "Ainda não tenho o catálogo disponível por aqui. " + HELP, state
-    if channel_catalog.restricted(body) and not (stage == "address" and destination.parse_parts(body, state.get("address_parts"), pending=True)):
-        return restricted_request(body, items, state, now)
+    has_cooking_gas = any(cooking_gas(row) for row in items)
+    if (channel_catalog.restricted(body, allow_cooking_gas=has_cooking_gas)
+            and not (stage == "address" and destination.parse_parts(body, state.get("address_parts"), pending=True))):
+        return restricted_request(body, items, state, now, allow_cooking_gas=has_cooking_gas)
     if value in {"menu", "catalogo", "ver catalogo", "ver produtos", "quais produtos", "quais produtos voces tem",
                  "quais produtos voces vendem", "o que voces vendem", "lista de produtos", "quais as opcoes"}:
         return list_products(items, now), {**state, "catalog_offset": 0}
