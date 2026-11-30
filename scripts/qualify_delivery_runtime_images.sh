@@ -138,6 +138,7 @@ runtime_container=$(docker create -i --network host --workdir /srv/app "${env_ap
     --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/delivery_simulation_cases.py,target=/srv/app/scripts/delivery_simulation_cases.py,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/simulate_delivery_conversations.py,target=/srv/app/scripts/simulate_delivery_conversations.py,readonly" \
+    --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/qualify_delivery_test_store.py,target=/srv/app/scripts/qualify_delivery_test_store.py,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/review_delivery_transcripts.py,target=/srv/app/scripts/review_delivery_transcripts.py,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/evaluate_delivery_audio.py,target=/srv/app/scripts/evaluate_delivery_audio.py,readonly" \
     --entrypoint sh "$api" -se -- "${suite[@]}")

@@ -448,18 +448,18 @@ async def test_delivery_whatsapp_connection_checkout_with_same_device_and_explic
     assert "retirada" in await talk("Cliente de teste")
     assert "pagar" in await talk("retirada")
     summary, first_provider=await talk("dinheiro, troco pra 50 reais",full=True)
-    assert "R$ 25,00" in summary["text"] and "CONFIRMO" in summary["text"],summary
+    assert "R$ 25,00" in summary["text"] and "Para confirmar, pode dizer *sim*" in summary["text"],summary
     assert "Troco previsto: R$ 25,00" in summary["text"]
     first_buttons=summary["delivery_presentation"]["action"]["buttons"]
     assert [b["title"] for b in first_buttons]==["Confirmar pedido","Cancelar"]
     assert await orders()==[]
     questions, second_provider = await talk("Aceita Pix?",full=True)
-    assert "Formas de pagamento" in questions["text"] and "CONFIRMO" in questions["text"]
+    assert "Formas de pagamento" in questions["text"] and "Para confirmar, pode dizer *sim*" in questions["text"]
     assert await orders()==[]
     assert "não corresponde" in await talk(selection=first_buttons[0]["id"],quoted=first_provider,contact="5567999999903")
     assert await orders()==[]
     stale, current_provider=await talk(selection=first_buttons[0]["id"],quoted=first_provider,full=True)
-    assert "não corresponde" in stale["text"] and "CONFIRMO" in stale["text"]
+    assert "não corresponde" in stale["text"] and "Para confirmar, pode dizer *sim*" in stale["text"]
     assert await orders()==[]
     current_buttons=stale["delivery_presentation"]["action"]["buttons"]
     assert current_buttons[0]["id"]!=questions["delivery_presentation"]["action"]["buttons"][0]["id"]

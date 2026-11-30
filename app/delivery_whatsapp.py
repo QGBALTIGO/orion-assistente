@@ -977,6 +977,8 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             return channel_limit(body), state
         info = information_reply(body, shop, items, state, now)
         if info:
+            state.pop("repeat_offer", None)
+            state.pop("repeat_reference", None)
             return info, state
     if state.get("price_reference") and re.fullmatch(
             r"(?:(?:ta bom|beleza|certo|tranquilo|valeu)[, ]+)?(?:so queria saber(?: mesmo)?|so (?:estou|to) pesquisando)", value):
