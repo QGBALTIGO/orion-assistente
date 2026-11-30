@@ -36,7 +36,7 @@ async def test_confirmed_order_retains_delayed_customer_correction_for_operator(
     await send(case, phone, 'Cliente da Simulação')
     await send(case, phone, 'Rua das Flores, 120, Centro, Campo Grande/MS')
     summary = await send(case, phone, 'dinheiro sem troco')
-    assert 'CONFIRMO' in summary and '120' in summary
+    assert 'Para confirmar,' in summary and '120' in summary
     at = datetime.now(timezone.utc)
     receipt = await send(case, phone, 'confirmo', occurred_at=at.isoformat(), ingress_order=10)
     assert 'registrado' in receipt

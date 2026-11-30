@@ -5,11 +5,12 @@ the exact same signed quote, stock reservation, and manual Pix as the store.
 No external send, language-model call or provider I/O runs in a transaction.
 """
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import re
 from time import monotonic
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
@@ -42,11 +43,25 @@ from app.workspace_policy import delivery_preview_enabled
 
 PURPOSE = "delivery_reply"
 STATE_TTL = 1800
-CONFIRMATION_FALLBACK = "\nResponda *CONFIRMO* para registrar o pedido ou *NÃO* para cancelar o resumo."
+CONFIRMATION_FALLBACK = "\nPara confirmar, pode dizer *sim* ou *pode confirmar*. Se quiser mudar algo ou cancelar, é só me dizer."
+LEGACY_CONFIRMATION_FALLBACK = "\nResponda *CONFIRMO* para registrar o pedido ou *NÃO* para cancelar o resumo."
 CONFIRMATION_STALE = "Esse botão não corresponde ao resumo atual. Nenhum novo pedido foi registrado."
 PAYMENTS = {"cash": "dinheiro", "pix": "Pix manual", "debit_card": "cartão de débito",
             "credit_card": "cartão de crédito"}
 HELP = "Se quiser falar com nossa equipe, é só escrever *atendente*."
+BUSINESS_HOURS = re.compile(
+    r"\b(?:(?:que horas|quando) (?:voces |vcs |a loja )?(?:abrem?|abrir|fecham?|fechar)|"
+    r"(?:ate que horas|quando) (?:voces |vcs |a loja )?funcionam?|"
+    r"(?:loja|voces|vcs) (?:esta[m]? )?(?:abert|fechad)[oa]s?|"
+    r"(?:esta|estao|ta|tao) (?:abert|fechad)[oa]s? (?:agora|hoje|amanha)|"
+    r"horarios? (?:de (?:funcionamento|atendimento|retirada|abertura|fechamento)|da loja|do balcao)|"
+    r"(?:qual (?:e )?o|quais (?:sao )?os) horarios?(?! de entrega)|"
+    r"(?:ate |a partir de )?que horas (?:da (?:pra|para) )?(?:retir\w*|busc\w*|pegar))\b"
+)
+DELIVERY_FEE = re.compile(
+    r"\b(?:frete|taxa de entrega|(?:quanto (?:custa|fica|e)|valor|preco) (?:a |da |de )?entregar?)\b"
+)
+PRICE_SIZE_REFERENCE = re.compile(r"\b(?:a|o) de (\d+(?:[.,]\d+)?(?:ml|l|kg|g))\b")
 
 
 class Settings(ProfileModel):
@@ -70,6 +85,19 @@ def clean(body):
 
 def affirmative(body):
     return contextual_response(body, awaiting_confirmation=True, confirmation_action="order").kind == "affirm"
+
+
+def order_confirmation(body):
+    """An order-specific affirmative still requires the signed and delivered summary."""
+    value = re.sub(r"[,.;!\s]+", " ", clean(body)).strip()
+    decision = contextual_response(body, awaiting_confirmation=True, confirmation_action="order")
+    if decision.kind == "affirm":
+        return value in {"confirmo", "confirmar", "pode confirmar", "sim", "s", "sm", "isso mesmo",
+                         "fechou", "de acordo", "tudo certo", "pode ser", "combinado", "ok pode confirmar"}
+    return decision.reason == "unresolved" and value in {
+        "sim pode confirmar", "isso pode confirmar", "tudo certo pode confirmar",
+        "pode fechar", "sim pode fechar", "confirmo o pedido", "confirmo esse pedido",
+    }
 
 
 def emergency(body):
@@ -207,12 +235,19 @@ def selected_catalog(items):
 def product_inquiry(value):
     """Questions about merchandise never authorize checkout or overwrite a cart."""
     if re.search(r"\b(?:quanto|qto|qt|qnto|qnt)\s+(?:ta|e|fica|sai|custa|cobra[m]?)\b|"
-                 r"\b(?:preco|valor)\b|\b(?:sai|fica|custa) (?:por |a )?quanto\b|"
+                 r"\bpreco\b|\b(?:sai|fica|custa) (?:por |a )?quanto\b|"
+                 r"\b(?:qual (?:e )?o|diz (?:o|qual o)|passa o|inform[ae] o|consultar o|saber o) valor\b|"
+                 r"(?:^|[.!?]\s*)valor (?:do|da|de|dos|das)\b|"
                  r"\bquanto (?:voces )?(?:cobram|querem)\b", value):
         return "price"
     if re.search(r"\b(?:ta tendo|ainda tem|tem (?:ai|por ai)|voces tem|vcs tem|disponivel|em estoque)\b", value):
         return "stock"
     return None
+
+
+def product_price_question(value):
+    clauses = re.split(r"[!?;\n]+|\s+e\s+(?=(?:qual|quanto|qto|qt|qnto|qnt)\b)", value)
+    return any(not DELIVERY_FEE.search(clause) and product_inquiry(clause) == "price" for clause in clauses)
 
 
 def missing_product_reply(body):
@@ -450,10 +485,13 @@ def confirmation_presentation(reply, state):
     state.pop("delivery_presentation_id", None)
     summary = state.get("summary")
     if (not isinstance(reply, str) or state.get("partial_items") or state.get("stage") != "confirm" or
-            not isinstance(summary, str) or not reply.endswith(summary) or
-            not reply.endswith(CONFIRMATION_FALLBACK)):
+            not isinstance(summary, str) or not reply.endswith(summary)):
         return None
-    native_text = reply[:-len(CONFIRMATION_FALLBACK)]
+    suffix = next((text for text in (CONFIRMATION_FALLBACK, LEGACY_CONFIRMATION_FALLBACK)
+                   if reply.endswith(text)), None)
+    if suffix is None:
+        return None
+    native_text = reply[:-len(suffix)]
     if not native_text.strip() or len(native_text.encode("utf-16-le")) // 2 > 1024:
         return None
     identity = uuid4().hex
@@ -527,10 +565,85 @@ async def voice_price_reply(db, tenant, body):
     return "\n".join(f"• {row['label']} — *{money(row['unit_price_cents'])}* por unidade" for row in matches)
 
 
+def business_hours_reply(value, shop, now):
+    if not shop.get("accepting_orders", True):
+        return "A loja pausou os pedidos por enquanto. Ainda não tenho uma previsão de retorno."
+    from app.delivery_storefront import is_open
+
+    local = now.astimezone(ZoneInfo(shop["timezone"]))
+    tomorrow = bool(re.search(r"\bamanha\b", value))
+    date = local.date() + timedelta(days=int(tomorrow))
+    day = "Amanhã" if tomorrow else "Hoje"
+    if date.isoformat() in shop.get("closed_dates", ()):
+        return f"{day} a loja está fechada." if not tomorrow else "Amanhã a loja estará fechada."
+    hours = shop.get("opening_hours", ())
+    if not hours:
+        status = "Estamos *atendendo agora*, mas " if not tomorrow and is_open(shop, now) else ""
+        return status + ("não tenho horário de abertura ou fechamento cadastrado para te passar." if status else
+                         "Não tenho horário de abertura ou fechamento cadastrado para te passar.")
+    slots = sorted((slot["opens"][:5], slot["closes"][:5]) for slot in hours if slot["weekday"] == date.weekday())
+    if not slots:
+        return f"{day} a loja não tem atendimento programado."
+    if not tomorrow and re.search(r"\b(?:ate que horas|fecham?|fechamento)\b", value):
+        local_clock = local.strftime("%H:%M")
+        active = next((closes for opens, closes in slots if opens <= local_clock < closes), None)
+        if active and len(slots) == 1:
+            return f"Hoje a loja fecha às *{active}*."
+    periods = " e ".join(f"{opens} às {closes}" for opens, closes in slots)
+    return f"{day}, o atendimento é das *{periods}*."
+
+
+def catalogue_price_reply(body, items, state, now):
+    value = catalog_text(body)
+    plan = interpret_items(body, items, previous=state.get("items", []))
+    indexed = {str(row["variant_id"]): row for row in items}
+    if plan.intent == "unavailable_product" or plan.invalid_quantity:
+        return "Não encontrei essa opção com preço no catálogo. Qual tamanho ou modelo você procura?"
+
+    matches = [indexed[line["variant_id"]] for line in plan.items if line["variant_id"] in indexed]
+    if plan.ambiguous_products:
+        groups = variant_choices(plan, items)
+        if not groups:
+            return "Não encontrei essa opção com preço no catálogo. Qual tamanho ou modelo você procura?"
+        matches.extend(indexed[key] for group in groups for key in group["ids"] if key in indexed)
+    if not matches:
+        cart_ids = {line["variant_id"] for line in state.get("items", [])}
+        reference = indexed.get(state.get("price_reference"))
+        if reference is None and len(cart_ids) == 1:
+            reference = indexed.get(next(iter(cart_ids)))
+        size = PRICE_SIZE_REFERENCE.search(value)
+        if reference and size:
+            # Same merchandise family, current catalog only. A volume alone
+            # must never select a different product or replace the active cart.
+            name_head = catalog_text(reference["name"]).partition(" ")[0]
+            family = [row for row in items if
+                      (reference.get("product_id") and row.get("product_id") == reference["product_id"])
+                      or (row.get("category") == reference.get("category")
+                          and catalog_text(row["name"]).partition(" ")[0] == name_head)]
+            matches = [row for row in family if re.search(
+                r"\b" + re.escape(size[1]) + r"\b", catalog_text(row["name"] + " " + row["label"]))]
+        elif reference and re.fullmatch(r"(?:qual (?:o )?preco|quanto (?:custa|fica|sai|e|ta))", value):
+            matches = [reference]
+    prices = {str(row["variant_id"]):row for row in matches}
+    if not prices or len(prices) > 8:
+        return "Qual produto e tamanho você quer consultar?"
+    if len(prices) == 1:
+        state["price_reference"], row = next(iter(prices.items()))
+        balance = available_quantity(row, now)
+        availability = (" Preciso conferir o estoque." if balance is None else
+                        " Está indisponível no momento." if balance == 0 else "")
+        return f"{row['label']} custa *{money(row['unit_price_cents'])}* por unidade.{availability}"
+    return "\n".join(f"• {row['label']} — *{money(row['unit_price_cents'])}* por unidade" +
+                     ("" if in_stock(row, now) else " · indisponível") for row in prices.values())
+
+
 def information_reply(body, shop, items, state, now):
     """Answer grounded FAQs without discarding a draft or accepting a sale."""
     value = clean(body)
-    question = "?" in body or bool(re.search(
+    hours = bool(BUSINESS_HOURS.search(value))
+    fee = bool(DELIVERY_FEE.search(value))
+    price = product_price_question(value)
+    question = hours or price or "?" in body or bool(re.search(
         r"\b(?:quanto\w*|qual|quais|como|onde|quando|posso|pode|voces tem|tem desconto|aceita\w*)\b", value))
     # Never reinterpret a direct order as a question merely because the
     # customer says "pode mandar".
@@ -538,9 +651,13 @@ def information_reply(body, shop, items, state, now):
                         and not re.search(r"\b(?:quanto|qual|onde|como|quando)\b", value)):
         return None
     answers = []
+    if price:
+        answers.append(catalogue_price_reply(body, items, state, now))
+    if hours:
+        answers.append(business_hours_reply(value, shop, now))
     if re.search(r"\b(?:desconto|promoc\w*|cupom|mais barato|abatimento)\b", value):
         answers.append("Sobre desconto: não tenho nenhuma condição especial cadastrada para te oferecer agora. Posso encaminhar à equipe se você quiser negociar.")
-    if re.search(r"\b(?:retirada|retirar|buscar|balcao|pegar ai|pegar no local)\b", value):
+    if not hours and re.search(r"\b(?:retirada|retirar|buscar|balcao|pegar ai|pegar no local)\b", value):
         if shop.get("allow_pickup"):
             reply = "Sim, você pode *retirar no local*!"
             if shop.get("pickup_details"):
@@ -551,9 +668,9 @@ def information_reply(body, shop, items, state, now):
         else:
             answers.append("Por enquanto, a retirada no local não está disponível.")
     delivery = bool(re.search(r"\b(?:entrega\w*|domicilio|em casa|frete|taxa)\b", value))
-    duration = bool(re.search(r"\b(?:tempo|demora\w*|prazo|minutos?|horas?|chega\w*)\b", value))
-    fee = bool(re.search(r"\b(?:frete|taxa|valor|quanto custa|quanto fica|gratis|gratuit\w*)\b", value))
-    if delivery or duration:
+    duration = bool(re.search(r"\b(?:quanto tempo|demora\w*|prazo|minutos?|chega\w*)\b", value))
+    free_delivery = delivery and bool(re.search(r"\b(?:gratis|gratuit\w*)\b", value))
+    if (delivery and not hours) or duration or fee or free_delivery:
         if not shop.get("allow_delivery"):
             answers.append("No momento, não estamos fazendo entregas." +
                            (" Você pode retirar no local." if shop.get("allow_pickup") else ""))
@@ -565,9 +682,9 @@ def information_reply(body, shop, items, state, now):
                     answers.append(f"⏱️ Nossa previsão geral é de *{estimate}*, mas o prazo pode variar conforme o endereço.")
                 else:
                     answers.append("Ainda não tenho uma previsão confirmada para a sua região. Posso consultar a entrega com o endereço.")
-            if fee:
+            if fee or free_delivery:
                 answers.append("🛵 O valor da entrega depende do endereço e dos bairros atendidos. A taxa é calculada com o endereço completo na preparação do pedido.")
-            if not duration and not fee:
+            if not duration and not fee and not free_delivery:
                 answers.append("Fazemos entrega nas áreas atendidas pela empresa. Posso preparar seu pedido e verificar a cobertura pelo endereço.")
     if re.search(r"\b(?:endereco|localizacao|onde fica|onde voces ficam)\b", value) and not delivery and not any("📍" in a for a in answers):
         answers.append("📍 " + (shop.get("pickup_details") or "O endereço de retirada ainda não está cadastrado no atendimento. Posso encaminhar à equipe."))
@@ -577,21 +694,10 @@ def information_reply(body, shop, items, state, now):
                        "Ainda não tenho uma forma de pagamento cadastrada."))
         if "pix" in value and "pix" in shop.get("payment_methods", []):
             answers.append("_O Pix é conferido manualmente pela equipe._")
-    if re.search(r"\b(?:funciona\w*|abre|fecha|aberto|fechado|horario\w*)\b", value) and not duration:
-        from app.delivery_storefront import is_open
-        opened = is_open(shop, now)
-        answers.append("Estamos *atendendo agora*. 😊" if opened else "Estamos fora do horário de atendimento no momento.")
-    if (answers or state.get("items")) and re.search(r"\b(?:preco|valor|quanto custa|quanto fica|custa)\b", value) and not (delivery and fee):
-        plan = interpret_items(body, items, previous=state.get("items", []))
-        selected = plan.items if not plan.invalid_quantity and not plan.ambiguous_products else []
-        indexed = {str(row["variant_id"]): row for row in items}
-        if not selected and not plan.ambiguous_products and not plan.invalid_quantity:
-            selected = state.get("items", [])
-        if selected and all(line["variant_id"] in indexed for line in selected):
-            answers.append("\n".join(f"• {indexed[line['variant_id']]['label']} — *{money(indexed[line['variant_id']]['unit_price_cents'])}* por unidade"
-                                     for line in selected))
     if not answers:
         return None
+    if hours or price:
+        return "\n\n".join(answers)
     stage = state.get("stage")
     if stage == "confirm":
         answers.append("Seu pedido ainda está aguardando confirmação.\n\n" + state["summary"])
@@ -704,9 +810,10 @@ async def next_step(db, tenant, shop, items, state, phone):
     address = draft.address
     destination_text = (f"{address.street}, {address.number or 's/n'}, {address.neighborhood}, {address.city}/{address.state}" +
                    (f" — {address.complement}" if address.complement else "")) if address else (shop.get("pickup_details") or "Retirada no estabelecimento")
+    delivery_fee = f"\nTaxa de entrega: {money(estimate['delivery_fee_cents'])}" if address else ""
     summary = ("📝 *Seu pedido*\n\n" + "\n".join(lines) +
                f"\n\n👤 *Nome:* {state['customer_name']}" +
-               f"\n\n📍 *{'Entrega' if address else 'Retirada'}:* {destination_text}\nTaxa: {money(estimate['delivery_fee_cents'])}"
+               f"\n\n📍 *{'Entrega' if address else 'Retirada'}:* {destination_text}{delivery_fee}"
                f"\n\n💰 *Total: {money(estimate['total_cents'])}*\nPagamento: {PAYMENTS[draft.payment_preference]}")
     if state.get("split_order"):
         summary = f"Pedido {state['split_order']['leg']} de 2\n" + summary
@@ -719,7 +826,7 @@ async def next_step(db, tenant, shop, items, state, phone):
     if draft.change_for_cents is not None:
         summary += "\nValor entregue em dinheiro: "+money(draft.change_for_cents)
         summary += "\nTroco previsto: "+money(draft.change_for_cents-estimate["total_cents"])
-    summary += "\n\nEstá tudo certinho? 😊" + CONFIRMATION_FALLBACK
+    summary += "\n\nEstá tudo certo com o pedido?" + CONFIRMATION_FALLBACK
     state.update(stage="confirm",proposal=proposal.model_dump(mode="json"),summary=summary)
     return summary,state
 
@@ -865,6 +972,17 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
     shop, items = await shop_and_items(db,tenant,lock=state.get("stage")=="confirm")
     now = datetime.now(timezone.utc)
     stage = state.get("stage")
+    if shop and (BUSINESS_HOURS.search(value) or product_price_question(value)):
+        if channel_catalog.restricted(body, allow_cooking_gas=any(cooking_gas(row) for row in items)):
+            return channel_limit(body), state
+        info = information_reply(body, shop, items, state, now)
+        if info:
+            state.pop("repeat_offer", None)
+            state.pop("repeat_reference", None)
+            return info, state
+    if state.get("price_reference") and re.fullmatch(
+            r"(?:(?:ta bom|beleza|certo|tranquilo|valeu)[, ]+)?(?:so queria saber(?: mesmo)?|so (?:estou|to) pesquisando)", value):
+        return "Tranquilo! Qualquer coisa, é só chamar.", state
     if shop and items and store.is_open(shop, now) and (state.get("split_order") or state.get("address_split")
                                                        or destination.SPLIT.search(value)):
         split_result = await split_orders.respond(db, tenant, phone, body, state, shop, receiving_modes(shop, items, state))
@@ -938,7 +1056,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
     info = information_reply(body, shop, items, state, now)
     if not store.is_open(shop, now):
         closed = shop.get("closed_message") or "No momento estamos fora do horário de atendimento."
-        if stage == "confirm" and affirmative(body):
+        if stage == "confirm" and order_confirmation(body):
             draft = cart_edits.without_offer(state)
             draft["stage"] = "offer"
             return closed + " Este pedido não foi registrado. Quando reabrirmos, posso conferir os itens e o preço de novo.", draft
@@ -961,7 +1079,14 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             return "Agora existe outra opção para esse pedido. " + receiving.modes_question(options), fresh
         return receiving.blocked(state, options, wanted, prior.get("refused", ()))
     if info:
-        return info,state
+        # A direct purchase can include delivery and payment phrases. The FAQ
+        # must not consume that request while no checkout step is pending.
+        statement = re.search(
+            r"(?:^|[.!?,]\s*)(?:eu )?(?:quero (?!saber\b)|vou levar\b|gostaria de pedir\b|"
+            r"queria pedir\b|manda\b|pode separar\b)", value
+        )
+        if stage or not statement or interpret_items(body, items).intent != "order":
+            return info, state
     if re.search(r"\bou\b", value) and interpret_items(body, items).intent == "choose_product":
         draft = cart_edits.without_offer(state)
         draft['stage'] = 'product_alternative'
@@ -988,7 +1113,7 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             return "Tudo bem! 😊 Cancelei o resumo. Nenhum pedido novo foi registrado.",{}
         if value in {"ver resumo","rever resumo","como ficou","mostra de novo"}:
             return state["summary"],state
-        if value in {"confirmo","confirmar","pode confirmar","sim","s","sm","isso mesmo","fechou","de acordo","tudo certo","pode ser","combinado","ok pode confirmar"} and affirmative(body):
+        if order_confirmation(body):
             if refreshed_payment := updated_payment_options(state, shop, items):
                 return refreshed_payment
             if not summary_delivered:

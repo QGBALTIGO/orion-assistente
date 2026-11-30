@@ -95,7 +95,7 @@ bridge_status=0
 docker run --rm --network none --workdir /srv/qr \
     --mount "type=bind,source=$GITHUB_WORKSPACE/qr-bridge/test,target=/srv/qr/test,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/tests/fixtures,target=/srv/tests/fixtures,readonly" \
-    --entrypoint node "$bridge" --test --test-reporter=tap test/delivery-input.test.mjs test/device-runtime.test.mjs test/chatbot-runtime.test.mjs \
+    --entrypoint node "$bridge" --test --test-reporter=tap test/delivery-input.test.mjs test/delivery-confirmation.test.mjs test/device-runtime.test.mjs test/chatbot-runtime.test.mjs \
     | tee "$evidence/bridge.tap" || bridge_status=$?
 if [[ $bridge_status == 0 ]]; then
     grep -Eq '^# pass [1-9][0-9]*$' "$evidence/bridge.tap" && grep -Eq '^# fail 0$' "$evidence/bridge.tap" || bridge_status=1
@@ -131,13 +131,15 @@ suite=(
     tests/unit/test_qr_barber_service_phrases.py tests/unit/test_dental_workspace_context.py
 )
 runtime_container=$(docker create -i --network host --workdir /srv/app "${env_api[@]}" \
-    -e ORION_DELIVERY_LOAD_CLIENTS=1,5,20,50,100 -e ORION_DELIVERY_LOAD_REPORT=/tmp/orion-test-evidence/load.json \
+    -e ORION_DELIVERY_LOAD_CLIENTS=1,5,20,50,100,200,500 -e ORION_DELIVERY_LOAD_REPORT=/tmp/orion-test-evidence/load.json \
     -e ORION_DELIVERY_RECOVERY_REPORT=/tmp/orion-test-evidence/recovery.json -e ORION_SIMULATION_OUTPUT=/tmp/orion-test-evidence/simulation \
     -e ORION_DELIVERY_CASH_EVIDENCE_DIR=/tmp/orion-test-evidence/cash -e ORION_DELIVERY_ADDRESS_EVIDENCE_DIR=/tmp/orion-test-evidence/addresses \
     -e PYTHONPATH=/opt/orion-test-deps --mount "type=bind,source=$test_deps,target=/opt/orion-test-deps,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/delivery_simulation_cases.py,target=/srv/app/scripts/delivery_simulation_cases.py,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/simulate_delivery_conversations.py,target=/srv/app/scripts/simulate_delivery_conversations.py,readonly" \
+    --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/qualify_delivery_test_store.py,target=/srv/app/scripts/qualify_delivery_test_store.py,readonly" \
+    --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/review_delivery_transcripts.py,target=/srv/app/scripts/review_delivery_transcripts.py,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/evaluate_delivery_audio.py,target=/srv/app/scripts/evaluate_delivery_audio.py,readonly" \
     --entrypoint sh "$api" -se -- "${suite[@]}")
 api_status=0
@@ -215,7 +217,7 @@ cases = ElementTree.parse(evidence/"pytest.xml").findall(".//testcase")
 if not cases or any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
     raise SystemExit("A required runtime test failed or skipped")
 load = json.loads((evidence/"load.json").read_text())["rounds"]
-if [r["clients"] for r in load] != [1,5,20,50,100] or not all(r["independent_database_assertions"] and not r["error_types"] for r in load):
+if [r["clients"] for r in load] != [1,5,20,50,100,200,500] or not all(r["independent_database_assertions"] and not r["error_types"] for r in load):
     raise SystemExit("Missing load levels or failed independent PostgreSQL verification")
 summary = json.loads((evidence/"simulation/summary.json").read_text())
 recovery = json.loads((evidence/"recovery.json").read_text())

@@ -18,6 +18,7 @@ pytestmark = pytest.mark.integration
     ("insuficiente", ["Sim, pra 5", "Só tenho uma nota de 100"], "cash", 10000),
     ("duas-notas", ["50 ou 100", "Na verdade, pra 50"], "cash", 5000),
     ("exato", ["Não, sem troco"], "cash", None),
+    ("valor-certo", ["Tenho o valor certo"], "cash", None),
     ("mudou-para-pix", ["Sim, pra 100", "Na verdade prefiro Pix"], "pix", None),
 ])
 async def test_real_cash_question_in_authenticated_delivery(delivery_device, case_name, turns, method, tender):
@@ -39,10 +40,10 @@ async def test_real_cash_question_in_authenticated_delivery(delivery_device, cas
         assert reply != initial, conversation
         if phrase in {"Sim", "50 ou 100"}:
             assert "valor" in reply.lower() or "nota" in reply.lower()
-            assert "CONFIRMO" not in reply
+            assert "Para confirmar," not in reply
         if phrase == "Sim, pra 5":
-            assert "menor" in reply and "CONFIRMO" not in reply
-    assert "CONFIRMO" in reply, conversation
+            assert "menor" in reply and "Para confirmar," not in reply
+    assert "Para confirmar," in reply, conversation
     if tender is None:
         assert "Troco previsto" not in reply
     else:
@@ -51,8 +52,8 @@ async def test_real_cash_question_in_authenticated_delivery(delivery_device, cas
     async with case.ctx.migration.connect() as db:
         assert await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"), {"t": case.tenant}) == 0
     ids = {"event_id": "confirm-cash-test", "message_id": "cash-confirmation"}
-    assert "registrado" in (await turn("confirmo", **ids)).lower()
-    duplicate = await event(case, phone=phone, text="confirmo", **ids)
+    assert "registrado" in (await turn("Sim, pode confirmar!", **ids)).lower()
+    duplicate = await event(case, phone=phone, text="Sim, pode confirmar!", **ids)
     assert duplicate["duplicate"] and not duplicate["effects"]
     async with case.ctx.migration.connect() as db:
         result = (await db.execute(text("""
@@ -86,16 +87,16 @@ async def test_store_removes_cash_mid_conversation(delivery_device, where):
     await send(case, phone, "Cliente da Simulação")
     await send(case, phone, "Dinheiro")
     if where == "confirm":
-        assert "CONFIRMO" in await send(case, phone, "Sim, pra 100")
+        assert "Para confirmar," in await send(case, phone, "Sim, pra 100")
     async with case.ctx.runtime() as db, tenant_transaction(db, case.tenant):
         await delivery_storefront.save_store(db, case.tenant, TenantAccess("owner", case.ctx.actor.account_id),
             delivery_storefront.Storefront(revision=1, slug="broker-qa-" + case.tenant.hex[:12], title="Distribuidora QA",
                 enabled=False, allow_pickup=True, pickup_details="Depósito de testes", payment_methods=["pix"], items=[]))
     reply = await send(case, phone, "Sim, pra 100" if where == "change" else "confirmo")
-    assert "Pix" in reply and "CONFIRMO" not in reply and "troco" not in reply.lower(), reply
+    assert "Pix" in reply and "Para confirmar," not in reply and "troco" not in reply.lower(), reply
     assert "registrado" not in reply.lower()
     async with case.ctx.migration.connect() as db:
         assert await db.scalar(text("SELECT count(*) FROM commercial_orders WHERE tenant_id=:t"), {"t": case.tenant}) == 0
     summary = await send(case, phone, "Pix")
-    assert "CONFIRMO" in summary and "Troco previsto" not in summary
+    assert "Para confirmar," in summary and "Troco previsto" not in summary
     assert "registrado" in (await send(case, phone, "confirmo")).lower()

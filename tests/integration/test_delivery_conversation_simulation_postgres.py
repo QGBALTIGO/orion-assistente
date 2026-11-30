@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import text
 from test_delivery_catalog_postgres import business, complete_delivery_setup
 from test_onboarding_postgres import onboarding_db  # noqa: F401
 
@@ -28,7 +29,7 @@ from app import (
 from app.catalog_api import Actor
 from app.database import tenant_transaction
 from app.tenant_access import TenantAccess
-from scripts.delivery_simulation_cases import NEIGHBORHOODS, PRODUCTS
+from scripts.delivery_simulation_cases import NEIGHBORHOODS, PRODUCTS, SHOPS, STANDARD_PRODUCTS
 from scripts.simulate_delivery_conversations import (
     local_database_environment,
     record_operations,
@@ -51,7 +52,8 @@ def local_simulation():
 
 
 async def configure(db, tenant, owner, company):
-    delivery = company == "bairros"
+    profile = SHOPS.get(company)
+    delivery = company == "bairros" or (profile is not None and profile.mode == "delivery")
     access = TenantAccess("owner", owner.account_id)
     pix_key = f"recebimento-{company}@orion.invalid"
     await delivery_manual_pix.save_settings(
@@ -109,39 +111,37 @@ async def configure(db, tenant, owner, company):
         store.Storefront(
             revision=0,
             slug="sim-" + uuid4().hex[:12],
-            title="Distribuidora sintética " + company,
+            title=profile.name if profile else "Distribuidora sintética " + company,
             enabled=False,
+            accepting_orders=profile.accepting_orders if profile else True,
             allow_delivery=delivery,
-            allow_pickup=True,
+            allow_pickup=profile is None or profile.mode == "pickup",
             pickup_details="Rua do Depósito, 90, Campo Grande, MS",
             payment_methods=["cash", "pix", "debit_card"],
         ),
     )
-    jug = await containers.create(
-        db,
-        tenant,
-        access,
-        containers.ContainerCreate(
-            kind="jug",
-            name="Galão de teste de 20 litros",
-            quantity=35,
-            idempotency_key="sim-" + company + "-jug-20l",
-        ),
-    )
-    cylinder = await containers.create(
-        db,
-        tenant,
-        access,
-        containers.ContainerCreate(
-            kind="cylinder",
-            name="Casco sintético P13",
-            quantity=16,
-            idempotency_key="sim-" + company + "-casco-p13",
-        ),
-    )
-    exchange_containers = {"water20": jug["id"], "p13": cylinder["id"]}
+    exchange_containers = {}
+    if profile is None:
+        jug = await containers.create(
+            db, tenant, access,
+            containers.ContainerCreate(
+                kind="jug", name="Galão de teste de 20 litros", quantity=35,
+                idempotency_key="sim-" + company + "-jug-20l",
+            ),
+        )
+        cylinder = await containers.create(
+            db, tenant, access,
+            containers.ContainerCreate(
+                kind="cylinder", name="Casco sintético P13", quantity=16,
+                idempotency_key="sim-" + company + "-casco-p13",
+            ),
+        )
+        exchange_containers = {"water20": jug["id"], "p13": cylinder["id"]}
     ids, prices = {}, {}
-    for key, item in PRODUCTS.items():
+    offered = STANDARD_PRODUCTS if profile is None else {
+        key: item for key, item in PRODUCTS.items() if key.startswith(company + "-")
+    }
+    for key, item in offered.items():
         price = item.cents + (110 if delivery else 0)
         result = await catalog.create_item(
             db,
@@ -166,7 +166,7 @@ async def configure(db, tenant, owner, company):
         )
         ids[str(result["variant_id"])] = key
         prices[key] = price
-    water20 = next(variant for variant, sku in ids.items() if sku == "water20")
+    carried_variant = next((variant for variant, sku in ids.items() if sku == "water20"), next(iter(ids)))
     for kind, capacity, units in (("sidecar", 60000, 2), ("pickup", 300000, 12)):
         vehicle = uuid4()
         courier = await logistics.create_courier(
@@ -186,9 +186,9 @@ async def configure(db, tenant, owner, company):
                         "confirmed": True,
                         "rules": [
                             {
-                                "variant_id": water20,
-                                "unit_weight_g": 21000,
-                                "return_weight_g": 1000,
+                                "variant_id": carried_variant,
+                                "unit_weight_g": 21000 if profile is None else 1000,
+                                "return_weight_g": 1000 if profile is None else None,
                                 "max_units": units,
                             }
                         ],
@@ -204,10 +204,18 @@ async def test_adaptive_buyers(local_simulation, onboarding_db, monkeypatch):  #
     ctx = onboarding_db
     monkeypatch.setenv("INTEGRATION_FERNET_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("PUBLIC_SITE_SIGNING_KEY", "delivery-simulation-synthetic-" + uuid4().hex)
+    extra_accounts = {company: uuid4() for company in SHOPS}
+    async with ctx.migration.begin() as db:
+        for company, account in extra_accounts.items():
+            await db.execute(text("""INSERT INTO panel_accounts(id,name,email,password_hash)
+                VALUES(:id,:name,:email,'unused-synthetic')"""),
+                {"id": account, "name": SHOPS[company].name, "email": f"extreme-{account}@example.test"})
+    ctx.accounts.extend(extra_accounts.values())
     companies = {}
     for name, actor in (
         ("balcao", ctx.new_actor),
         ("bairros", Actor("member", account_id=ctx.other)),
+        *((company, Actor("member", account_id=account)) for company, account in extra_accounts.items()),
     ):
         tenant, owner = await business(
             SimpleNamespace(**{**vars(ctx), "new_actor": actor}),
@@ -236,6 +244,7 @@ async def test_adaptive_buyers(local_simulation, onboarding_db, monkeypatch):  #
             per_family=int(os.environ.get("ORION_SIMULATION_PER_FAMILY", "48")),
             text_limit=int(os.environ.get("ORION_SIMULATION_TEXT_LIMIT", "0")),
             seed=int(os.environ.get("ORION_SIMULATION_SEED", "409")),
+            model=os.environ.get("ORION_SIMULATION_LOCAL_BUYER"),
         )
         for db in dbs.values():
             await db.get_nested_transaction().rollback()

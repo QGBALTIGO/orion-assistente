@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from test_delivery_broker_load import renew_peer_leases, second_owner, verify_orders
+from test_delivery_broker_load import percentiles, renew_peer_leases, second_owner, verify_orders
 from test_delivery_broker_resilience import prepare_shop, send
 from test_subscription_devices_postgres import (
     device_case, disposable_environment, event, finish, internal, new_owner_http, onboarding_db, permit,
@@ -55,7 +55,7 @@ async def scenario(case, index, stage, fault, alias, orders):
         assert grant["authorized"], grant
     assert grant["payload"]["phone"] == phone
     if stage == "summary":
-        assert "CONFIRMO" in grant["payload"]["text"] and "Pix" in grant["payload"]["text"]
+        assert "Para confirmar," in grant["payload"]["text"] and "Pix" in grant["payload"]["text"]
     if stage == "confirmed":
         assert "registrado" in grant["payload"]["text"].lower()
         orders[(case.tenant, "+" + phone)] = (name, case.price, 1, 0)
@@ -99,13 +99,14 @@ async def test_delivery_recovery_matrix(device_case, monkeypatch):
     monkeypatch.setenv("PUBLIC_SITE_SIGNING_KEY", uuid4().hex + uuid4().hex)
     matrix = list(itertools.product(STAGES, FAULTS, (False, True)))
     rows, errors, orders = [], [], {}
+    renewal_seconds: list[float] = []
     async with second_owner(first) as (other, owner):
         cases = (first, other)
         monkeypatch.setenv("ORION_DELIVERY_PREVIEW_TENANTS", ",".join(str(case.tenant) for case in cases))
         for idx, (case, actor) in enumerate(zip(cases, (first.ctx.actor.account_id, owner))):
             await prepare_shop(case, actor, index=idx)
         done = asyncio.Event()
-        renew = asyncio.create_task(renew_peer_leases(cases, done))
+        renew = asyncio.create_task(renew_peer_leases(cases, done, renewal_seconds))
         try:
             # Bounded to six callers, so a full polling page is always
             # sufficient when proving restart discovery for the six test cases.
@@ -129,6 +130,7 @@ async def test_delivery_recovery_matrix(device_case, monkeypatch):
             db_ok = False
             errors.append({"invariant":"commercial_orders, CRM and reserved inventory", "detail":str(exc)[:320]})
         output.write_text(json.dumps({"cases": len(matrix)*2, "passed":len(rows),"errors":errors,
-            "database_verified":db_ok,"expected_confirmed_orders":len(orders),"rows":rows},
+            "database_verified":db_ok,"expected_confirmed_orders":len(orders),
+            "lease_renewal_ms":percentiles(renewal_seconds),"rows":rows},
             ensure_ascii=False, indent=2)+"\n")
         assert not errors and db_ok, errors[:5]

@@ -7,6 +7,7 @@ transport. This module does not enable the legacy assistant or its inbox.
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import hashlib
 import json
 import logging
@@ -23,6 +24,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import text
 
 from app.catalog_api import Actor, authenticate, support_session_factory
+from app.database import engine_pool_options
 from app import qr_channels as channels
 from app.plan_permissions import plan_state
 from app.qr_legacy import is_alias
@@ -915,6 +917,14 @@ async def device_lease_snapshot(db, transport):
             "proxy": True, "webhook": True}})
 
 
+@lru_cache(maxsize=4)
+def _private_transaction_slots(loop: asyncio.AbstractEventLoop) -> tuple[tuple[asyncio.Lock, ...], asyncio.Semaphore]:
+    options = engine_pool_options()
+    connections = options.get("pool_size", 5) + options.get("max_overflow", 10)
+    channels = tuple(asyncio.Lock() for _ in range(128))
+    return channels, asyncio.Semaphore(max(1, connections - 1))
+
+
 @asynccontextmanager
 async def _private_transaction(request, *, live=True, device_id=None, allow_removed=False):
     try:
@@ -925,7 +935,12 @@ async def _private_transaction(request, *, live=True, device_id=None, allow_remo
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         raise HTTPException(401, "Canal não autorizado") from None
-    async with support_session_factory()() as db:
+    # Device work already takes an exclusive per-channel database lock. Queue
+    # before checkout and leave capacity for renewals, which bypass this gate.
+    # Database locking still coordinates the work across processes.
+    channel_slots, database_slots = _private_transaction_slots(asyncio.get_running_loop())
+    slot = channel_slots[channel_id.int % len(channel_slots)]
+    async with slot, database_slots, support_session_factory()() as db:
         async with db.begin():
             tenant = (await db.execute(text("SELECT tenant_id FROM qr_channels WHERE id=:c"), {"c": channel_id})).scalar_one_or_none()
             if tenant is None:

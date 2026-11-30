@@ -51,7 +51,7 @@ async def test_replay_sends_one_order_receipt(delivery_device, case_id, sku, cou
     await turn("Aline Simulada")
     await turn("Entrega em casa")
     await turn(f"Rua das Flores, {number}, {district}, Campo Grande, MS")
-    assert "CONFIRMO" in await turn(payment)
+    assert "Para confirmar," in await turn(payment)
     ids = dict(message_id="original-confirmation", event_id="original-confirmation")
     assert "registrado!" in await turn("Confirmo", **ids)
     duplicate = await event(case, phone=phone, text="Confirmo", **{**ids, "event_id": "transport-retry"})

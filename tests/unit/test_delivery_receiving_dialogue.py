@@ -87,14 +87,16 @@ async def test_multiple_failures_on_same_required_field_recover_without_order(st
                                     "Vcs têm água de 10 litros?", "Água de 10 litros sai por quanto?"])
 async def test_inquiry_returns_catalog_data_without_requesting_customer_identity(store, phrase):
     reply, state = await wa.answer(None, uuid4(), "+5567900000001", phrase, {}, False)
-    assert state.get("stage") == "offer" and "nome" not in reply.lower()
+    assert "nome" not in reply.lower() and "proposal" not in state
     assert "R$ 6,00" in reply or "disponível" in reply
+    if wa.product_inquiry(wa.clean(phrase)) == "price":
+        assert state.get("price_reference") and "items" not in state and "stage" not in state
 
 
 @pytest.mark.asyncio
 async def test_asking_about_pickup_does_not_accept_the_previous_quote(store):
     tenant, phone = uuid4(), "+5567900000001"
-    _, offer = await wa.answer(None, tenant, phone, "Qual o preço da água de 10 litros?", {}, False)
+    _, offer = await wa.answer(None, tenant, phone, "Vcs têm água de 10 litros?", {}, False)
     assert offer["stage"] == "offer"
     reply, updated = await wa.answer(None, tenant, phone, "Tem desconto? Posso retirar?", offer, False)
     assert "desconto" in reply.casefold() and "retirar" in reply.casefold()

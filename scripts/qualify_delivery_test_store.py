@@ -165,7 +165,7 @@ async def exercise(db, tenant):
         method = next((key for key in ("cash", "pix", "debit_card", "credit_card") if key in shop["payment_methods"]))
         phrase = "dinheiro, sem troco" if method == "cash" else wa.PAYMENTS[method]
         summary, state = await say(phrase, state)
-        require(state.get("stage") == "confirm" and "CONFIRMO" in summary, "resumo assinado")
+        require(state.get("stage") == "confirm" and "Para confirmar," in summary, "resumo assinado")
         _, first = await say("confirmo", state, True)
         _, replay = await say("confirmo", state, True)
         require(first.get("last_order") and first == replay, "pedido e confirmação duplicada")

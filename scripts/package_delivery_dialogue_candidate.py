@@ -24,6 +24,15 @@ SERVICES = {
     'bridge': ('4580a86c16bb345fa4a25c937d9e025ad4359b871a5b09b416dd6c7d539d7c10',
                '6c0b1c6d8a74d0f7bd2c8be5d9b61e383bdc543c', '/srv/qr'),
 }
+# This pinned bridge image predates the confirmed Git module. Keep the sole
+# observed discrepancy explicit so that unrelated file omissions still fail.
+BRIDGE_MODULE_ABSENT_FROM_IMAGE = 'qr-bridge/src/delivery-confirmation.mjs'
+BRIDGE_RUNTIME_SOURCE = 'qr-bridge/src/device-runtime.mjs'
+BRIDGE_CONFIRMATION_LINES = (
+    b"import {deliveryPresentationFromPermit} from './delivery-confirmation.mjs';",
+    b"        const deliveryPresentation=canRecheck?deliveryPresentationFromPermit(permit,expected):null;",
+    b"          ...(deliveryPresentation?{deliveryPresentation}:{}),",
+)
 API_FILES = frozenset('''app/commercial_service.py app/delivery_address.py app/delivery_cash_change.py
 app/delivery_conversation_address.py app/delivery_conversation_edits.py app/delivery_conversation_events.py
 app/delivery_conversation_exchange.py app/delivery_conversation_progress.py app/delivery_conversation_schedule.py
@@ -32,8 +41,9 @@ app/delivery_receiving.py app/delivery_repeat_orders.py app/delivery_split_order
 app/delivery_telemetry.py app/delivery_whatsapp.py app/inbox_control.py app/inbox_conversations.py
 app/inbox_runtime.py app/qr_channels.py app/static/orion-conversations.js app/static/orion-suite.js
 app/subscription_device_schemas.py app/subscription_devices.py'''.split())
-BRIDGE_FILES = frozenset('''qr-bridge/src/channel-broker.mjs qr-bridge/src/channel-manager.mjs
-qr-bridge/src/chatbot-input.mjs qr-bridge/src/delivery-input.mjs qr-bridge/src/device-runtime.mjs'''.split())
+BRIDGE_FILES = frozenset('''qr-bridge/src/channel-broker.mjs qr-bridge/src/channel-manager.mjs qr-bridge/src/channel-session.mjs
+qr-bridge/src/chatbot-input.mjs qr-bridge/src/delivery-confirmation.mjs qr-bridge/src/delivery-input.mjs
+qr-bridge/src/device-runtime.mjs'''.split())
 OPTIONAL_API_FILES = frozenset({
     'app/delivery_product_text.py', 'app/delivery_whatsapp_catalog.py',
     'app/delivery_late_messages.py', 'app/delivery_orders.py', 'app/static/orion-delivery-orders.js',
@@ -41,7 +51,7 @@ OPTIONAL_API_FILES = frozenset({
 QUALIFICATION_SCRIPTS = frozenset('''scripts/delivery_simulation_cases.py scripts/evaluate_delivery_audio.py
 scripts/qualify_delivery_dialogue.sh scripts/review_delivery_transcripts.py scripts/run_delivery_lab.sh
 scripts/simulate_delivery_conversations.py scripts/package_delivery_dialogue_candidate.py
-scripts/qualify_delivery_runtime_images.sh'''.split())
+scripts/qualify_delivery_runtime_images.sh scripts/qualify_delivery_test_store.py'''.split())
 
 
 def git(*args):
@@ -196,6 +206,7 @@ def build(args):
     if settings['WorkingDir'] != workdir:
         raise ValueError('Unexpected base image workdir')
     live = read_image(service, base, list(destination.values()))
+    bridge_predates_confirmation = service == 'bridge' and live[destination[BRIDGE_MODULE_ABSENT_FROM_IMAGE]] is None
     manifest = {'service':service,'base_image':base,'base_ref':before,'revision':revision,'files':{}}
     with tempfile.TemporaryDirectory(prefix='orion-dialogue-') as temp:
         stage = Path(temp)
@@ -206,7 +217,15 @@ def build(args):
             name = destination[path]
             orig = None if status == 'A' else git('cat-file','blob',f'{before}:{path}')
             source = git('cat-file','blob',f'{revision}:{path}')
-            data = merged_source(path,live[name],orig,source,stage)
+            merge_base = orig
+            if bridge_predates_confirmation and path == BRIDGE_MODULE_ABSENT_FROM_IMAGE:
+                merge_base = None
+            if bridge_predates_confirmation and path == BRIDGE_RUNTIME_SOURCE:
+                for line in BRIDGE_CONFIRMATION_LINES:
+                    if merge_base.count(line + b"\n") != 1 or line in (live[name] or b""):
+                        raise ValueError('Unexpected confirmation wiring in the pinned bridge predecessor')
+                    merge_base = merge_base.replace(line + b"\n", b"", 1)
+            data = merged_source(path, live[name], merge_base, source, stage)
             output = overlay/name
             output.parent.mkdir(parents=True,exist_ok=True)
             output.write_bytes(data)
@@ -225,6 +244,10 @@ def build(args):
                 "RUN tesseract --list-langs | grep -Fx por && tesseract --list-langs | grep -Fx eng && ffmpeg -version >/dev/null && ffprobe -version >/dev/null",
                 "RUN python -c \"from PIL import Image; from pypdf import PdfReader, apply_configuration; from app import delivery_inbound_media, delivery_whatsapp; from app.main import app\""]
         else:
+            runtime = desired['src/device-runtime.mjs']
+            session = desired["src/channel-session.mjs"]
+            if not all(line in runtime for line in BRIDGE_CONFIRMATION_LINES) or b"buildAssistantPresentation(nativeDelivery" not in session:
+                raise ValueError('The bridge runtime does not route the reviewed confirmation presentation')
             steps += ['RUN '+ ' && '.join('node --check '+name for name in desired)]
         steps += [f'LABEL org.opencontainers.image.revision="{revision}" org.opencontainers.image.base.name="{base}"']
         (stage/'Dockerfile').write_text('\n'.join(steps)+'\n')

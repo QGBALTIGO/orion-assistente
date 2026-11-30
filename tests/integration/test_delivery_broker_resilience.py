@@ -80,7 +80,7 @@ async def to_confirmation(case, phone):
     await send(case, phone, "Quero uma água de 20 litros para retirar")
     await send(case, phone, "Cliente da Simulação")
     reply = await send(case, phone, "dinheiro sem troco")
-    assert "CONFIRMO" in reply
+    assert "Para confirmar," in reply
 
 
 async def test_shop_at_capacity_preserves_cart_until_explicit_retry(delivery_device):
@@ -109,11 +109,11 @@ async def test_shop_at_capacity_preserves_cart_until_explicit_retry(delivery_dev
     assert "limite de pedidos" in saturated and "rever resumo" in saturated, saturated
     assert await ledger() == (1, 1)
     still_full = await send(case, second, "rever resumo")
-    assert "CONFIRMO" not in still_full and "vaga" in still_full.lower(), still_full
+    assert "Para confirmar," not in still_full and "vaga" in still_full.lower(), still_full
     assert await ledger() == (1, 1)
     await capacity(2, 2)
     review = await send(case, second, "rever resumo")
-    assert "CONFIRMO" in review and "11,90" in review and "dinheiro" in review.lower(), review
+    assert "Para confirmar," in review and "11,90" in review and "dinheiro" in review.lower(), review
     assert await ledger() == (1, 1)
     ids = {"message_id": "capacity-resumed", "event_id": "capacity-resumed"}
     assert "registrado" in (await send(case, second, "confirmo", **ids)).lower()
@@ -279,7 +279,7 @@ async def test_long_unparsed_turn_preserves_draft_privacy_and_pause(delivery_dev
     # The unparsed turn could contain requested changes. Show the summary
     # again before acting, even though an older summary had been delivered.
     repeat = await send(c, phone, "confirmo")
-    assert "CONFIRMO" in repeat and "11,90" in repeat
+    assert "Para confirmar," in repeat and "11,90" in repeat
     assert "registrado" in (await send(c, phone, "confirmo")).lower()
     await send(c, phone, "atendente")
     assert not (await event(c, phone=phone, text=private_text, message_id="long-paused"))["effects"]
