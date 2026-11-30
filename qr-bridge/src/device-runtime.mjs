@@ -22,6 +22,7 @@ import {createBulkRuntime,isBulkEffect} from './bulk-runtime.mjs';
 
 const privateJid=/^[1-9]\d{7,19}(?::\d+)?@(s\.whatsapp\.net|lid)$/;
 const phonePattern=/^[1-9]\d{7,14}$/;
+const managedFutureAllowanceMs=25_000;
 const messageId=value=>typeof value==='string'&&/^[a-zA-Z0-9._:-]{1,160}$/.test(value);
 const name=value=>typeof value==='string'?Array.from(value.replace(/[\u0000-\u001f\u007f]/g,'').trim()).slice(0,100).join(''):null;
 const scope=snapshot=>({device_id:snapshot.id,generation:snapshot.generation,settings_revision:snapshot.settings_revision});
@@ -294,6 +295,11 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       let admitted=false,audioActive=false,completed=false;
       try{while(current(expected)&&connected&&!ingressError){
         if(at<now()-300000){journalBlock(entry.id,'expired');return;}
+        // Keep the original provider time and this contact's place in line.
+        // The broker allows 30s ahead; leave 5s for clock skew between services.
+        if(expected.capabilities.delivery_connection_only!==true&&at>now()+managedFutureAllowanceMs){
+          await waitForReplay();continue;
+        }
         try{
           await guard(expected);const audio=input.origin==='contact'?deviceAudioMetadata(message):null;
           const media=expected.capabilities.delivery_inbound_media===1 ? deliveryInput(message) : null;

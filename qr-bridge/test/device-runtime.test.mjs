@@ -170,6 +170,58 @@ function storedIngress(f){
 }
 const incomingDirectory=f=>path.join(f.deviceDirectory,'incoming',path.basename(f.directory));
 
+test('managed future timestamps wait without altering the durable source or holding independent contact admission',async t=>{
+  const f=await fixture(t),start=1_000_000;
+  let time=start;
+  // Simulate the broker clock running five seconds behind the bridge clock.
+  f.behavior.admission=async event=>event.kind==='text'&&Date.parse(event.occurred_at)>time+25_000
+    ? {effects:[],duplicate:false,ignored:'stale_event'} : null;
+  const received=()=>f.events.filter(event=>event.kind==='text');
+  f.receive('ahead-31','Consulta futura',{},start+31_000);
+  f.receive('same-contact','Continuação');
+  f.receive('ahead-60','Consulta futura',{
+    remoteJid:'5567999999903@s.whatsapp.net'
+  },start+60_000);
+  f.receive('independent','Outro contato',{remoteJid:'5567999999904@s.whatsapp.net'});
+  await until(()=>f.session.deviceDiagnostics().ingress.pending===3&&received().length===1);
+  assert.deepEqual(received().map(event=>event.message_id),['independent']);
+  assert.deepEqual(storedIngress(f).entries.map(entry=>[entry.message.key.id,entry.at]),[
+    ['ahead-31',start+31_000],['same-contact',start],['ahead-60',start+60_000]
+  ]);
+
+  time=start+5_000;f.setTime(time);await f.poll();await tick();
+  assert.deepEqual(received().map(event=>event.message_id),['independent']);
+  time=start+6_000;f.setTime(time);await f.poll();
+  await until(()=>f.session.deviceDiagnostics().ingress.pending===1&&received().length===3);
+  assert.deepEqual(received().map(event=>event.message_id),['independent','ahead-31','same-contact']);
+  assert.equal(received()[1].occurred_at,new Date(start+31_000).toISOString());
+  assert.equal(received()[2].occurred_at,new Date(start).toISOString());
+  assert.ok(received()[1].ingress_order<received()[2].ingress_order);
+
+  time=start+35_000;f.setTime(time);await f.poll();
+  await until(()=>f.session.deviceDiagnostics().ingress.pending===0&&received().length===4);
+  assert.equal(received()[3].message_id,'ahead-60');
+  assert.equal(received()[3].occurred_at,new Date(start+60_000).toISOString());
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,0);
+  assert.equal(f.sends.length,0);
+});
+
+test('a genuinely expired managed input remains encrypted and blocked for operator review',async t=>{
+  const f=await fixture(t);
+  f.behavior.admission=async event=>{if(event.kind==='text')throw broker503();};
+  f.receive('past-cutoff','Retido durante uma falha transitória');
+  await until(()=>f.events.some(event=>event.message_id==='past-cutoff'));
+  await tick();await tick();
+  f.setTime(1_300_001);await f.poll();
+  await until(()=>f.session.deviceDiagnostics().ingress.blocked===1);
+  const [entry]=storedIngress(f).entries;
+  assert.equal(entry.message.key.id,'past-cutoff');
+  assert.equal(entry.at,1_000_000);
+  assert.equal(entry.blocked_reason,'expired');
+  assert.equal(f.events.filter(event=>event.message_id==='past-cutoff').length,1);
+  assert.equal(f.sends.length,0);
+});
+
 test('incoming is encrypted before broker admission and retries a 503 with the same event/time/order',async t=>{
   const f=await fixture(t);let unavailable=true;
   f.behavior.event=async event=>{if(event.kind!=='text')return [];
