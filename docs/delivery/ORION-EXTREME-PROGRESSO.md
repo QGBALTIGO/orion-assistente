@@ -43,6 +43,8 @@ A campanha usa PostgreSQL descartável, catálogo, preços, clientes, estoques e
 - fast-check e Faker foram examinados para geração combinatória e dados fictícios. A rodada atual mantém as sementes e os catálogos reproduzíveis do repositório. [fast-check](https://github.com/dubzzz/fast-check) · [Faker](https://github.com/faker-js/faker)
 - A documentação da Meta é a referência para as modalidades do WhatsApp. A compatibilidade da ponte local requer verificação própria em cada cliente. [WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/)
 
+Os repositórios consultados estavam ativos em 30/11. GitHub registrava MIT para τ²-Bench, Promptfoo e fast-check, Apache-2.0 para DeepEval e Playwright, AGPL-3.0 para k6 e licença sem classificação automática para Faker. Usei como referências de método, sem incorporar seus códigos ao produto. O laboratório aproveita as ferramentas e dependências já adotadas pela Orion.
+
 ### Resultado da campanha de 1.000 conversas
 
 O PostgreSQL 16.16 processou 1.068 conversas completas e 702 mensagens avulsas, com 1.770 identidades sintéticas e 20 famílias de cenário. Todas passaram e o código permaneceu fixo durante a execução. Foram 6.055 entradas de cliente e 510 pedidos de teste, dos quais 274 para entrega e 236 para retirada. A campanha conferiu 174 desistências de rascunho ou resumo sem pedido registrado. As operações foram revertidas no ambiente descartável depois de cada caso.
@@ -62,16 +64,28 @@ O broker autenticado completou as rodadas de 1, 5, 10, 20, 50, 100 e 200 cliente
 | 100 | 12,84 s | 46,10 s | 36 |
 | 200 | 18,39 s | 89,11 s | 66 |
 
-A rodada de 200 chegou a 200 efeitos na fila, 13 sessões aguardando bloqueio no PostgreSQL, 19 conexões amostradas e 0,77 MiB no Redis. O processo da API usou 28,67 s de CPU. Esses tempos incluem a fila e o recibo simulado. A aplicação e seus testes usam Windows com serviços locais. A espera por bloqueios e o tamanho da fila indicam o ponto a investigar na próxima rodada. A política de geração e autorização do canal permanece necessária para preservar a ordem dos eventos e evitar envios duplicados.
+A rodada de 200 chegou a 200 efeitos na fila, 13 sessões aguardando bloqueio no PostgreSQL, 19 conexões amostradas e 0,77 MiB no Redis. O processo da API usou 28,67 s de CPU. Esses tempos incluem a fila e o recibo simulado. A aplicação e seus testes usam Windows com serviços locais. A espera por bloqueios e o tamanho da fila indicam o ponto a investigar na próxima rodada. A política de geração e autorização do canal permanece necessária para preservar a ordem dos eventos e evitar envios duplicados. Na repetição isolada, os 200 clientes passaram com p95 de 10,39 s para a primeira resposta. Aos 500, a renovação da posse do canal retornou HTTP 409 por expiração. A rodada interrompeu antes do fechamento e a de 1.000 ficou bloqueada. A investigação deve medir as travas do canal durante o processamento e a fila de renovação da posse.
 
 ### Experiência e apresentação
 
 O pacote cego foi avaliado em 20 conversas pelo modelo local Qwen3 4B. O avaliador marcou pelo menos uma dimensão como reprovada em todos os casos. A conferência encontrou comentários objetivamente incorretos. Ele disse que a mensagem do caso 0067 não informava que o pedido fora registrado. A transcrição inclui “Pedido 19B276E4 registrado!”. No caso 0222, ele sugeriu um registro após o cancelamento, enquanto o banco mostrou zero pedidos. O julgamento automático requer calibração. O aceite de experiência de 95% segue pendente. A revisão local usou o formato estruturado do Ollama. [Documentação de saídas estruturadas](https://docs.ollama.com/capabilities/structured-outputs)
 
+No piloto com comprador gerado pelo modelo local, a primeira rodada revelou uma compra de pizza com entrega e Pix que recebia uma resposta genérica. A regra de perguntas frequentes consumia o pedido antes de separar o item. A correção encaminha o pedido explícito ao carrinho, preserva as perguntas de preço como consultas e exige revisão antes de registrar. A regressão unitária passou com a mensagem observada e com uma pergunta semelhante que continha somente dúvidas sobre entrega e Pix.
+
+A segunda rodada do piloto aprovou duas consultas de preço. Uma desistência terminou cedo e três saídas estruturadas do comprador ficaram incompletas. São seis jornadas exploratórias com modelo local, fora das 1.068 verificações determinísticas.
+
 O teste de interface com 40 configurações de navegador passou. Ainda é preciso conferir as mensagens e os botões em clientes do WhatsApp e realizar os casos de áudio, imagem e localização no ambiente autorizado. A auditoria de tipos de rotas de performance registrou seis diagnósticos em código idêntico à referência publicada. O lint focado passou.
 
 ### Estado de publicação
 
-O trabalho está no [PR 415](https://github.com/QGBALTIGO/orion-assistente/pull/415). A [primeira homologação em Linux](https://github.com/QGBALTIGO/orion-assistente/actions/runs/46417332246) detectou que a imagem-base da ponte, fixada por digest, não continha o módulo de confirmação que já constava no Git. O empacotamento passou a tratar essa adição pelo caminho verificado e a exigir que o runtime chame o módulo. A nova qualificação precisa passar na íntegra.
+O trabalho está no [PR 415](https://github.com/QGBALTIGO/orion-assistente/pull/415). A [primeira homologação em Linux](https://github.com/QGBALTIGO/orion-assistente/actions/runs/46417332246) detectou que a imagem-base da ponte, fixada por digest, não continha o módulo de confirmação que já constava no Git. A [segunda execução](https://github.com/QGBALTIGO/orion-assistente/actions/runs/46418164192) montou a API e aprovou o navegador. Ela revelou que a ponte também não encaminhava a apresentação ao transporte. O candidato agora restaura os trechos revisados da reconciliação e testa o envio para o destinatário habilitado. A decisão continua restrita à configuração de entrega interativa da loja. A versão por texto cobre os demais destinatários. O build verifica os trechos efetivos na imagem. A conexão simulada passou no teste de envio nativo para o destinatário configurado e no teste de fallback textual. As quatro suítes da ponte somaram 204 aprovações locais.
 
 No Railway, a API e a ponte continuavam nas revisões aprovadas anteriormente. A fachada da Vercel estava pronta. A versão candidata depende do aceite operacional e das metas de experiência e apresentação do briefing. A ordem de implantação, após aprovação, é validar a ponte compatível com as duas versões do texto, validar a API, verificar o sistema publicado e repetir as consultas com a Astra. O ambiente público usa versões fixadas por digest para reversão.
+
+
+### Execuções reproduzíveis
+
+- Para a campanha determinística, rode `python -m scripts.simulate_delivery_conversations --output-dir artefatos`.
+- Para o piloto com comprador gerado localmente, acrescente `--per-family 6 --buyer-model qwen3:4b-instruct`. São seis jornadas com respostas geradas a partir do diálogo visto pelo comprador. O PostgreSQL confere pedidos, cancelamento e consultas.
+- Para gerar uma amostra de avaliação, rode `python -m scripts.review_delivery_transcripts artefatos/conversations.jsonl --per-family 1 --output amostra.json`.
+- A bateria isolada usa PostgreSQL, Redis e credenciais fictícias no loopback. O executor recusa um banco fora dessa configuração.

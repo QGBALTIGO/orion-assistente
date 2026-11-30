@@ -5,6 +5,7 @@ Requires the normal Orion test dependencies and a migrated, local test database.
 """
 
 import argparse
+import asyncio
 import hashlib
 import json
 import math
@@ -17,7 +18,7 @@ from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import wraps
 from pathlib import Path
 from time import perf_counter_ns
@@ -27,6 +28,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import text
 
 from app import delivery_whatsapp
+from scripts.review_delivery_transcripts import ollama_request
 from scripts.delivery_simulation_cases import (
     METHODS,
     NEIGHBORHOODS,
@@ -717,6 +719,92 @@ async def run_information_journey(con, goal):
     return [], {}
 
 
+async def model_journey(con, goal, person, number, model):
+    """A locally generated buyer sees only its instructions and visible messages."""
+    initial = await reserved(con.db, con.fixture["tenant"], con.fixture["sku_by_id"])
+    item = PRODUCTS[goal.key]
+    buyer = {
+        "nome": person,
+        "produto": item.name,
+        "quantidade": goal.qty,
+        "recebimento": "retirada" if goal.mode == "pickup" else "entrega",
+        "endereco": f"Rua das Flores, {number}, {goal.hood}, Campo Grande, MS",
+        "pagamento": METHODS[goal.payment],
+        "objetivo": {
+            "direct": "Faça a compra. Confirme apenas após ver um resumo com o produto e a quantidade corretos.",
+            "cancel_summary": "Solicite a compra. Quando receber o resumo do pedido, desista claramente e encerre.",
+            "price_only": "Consulte o preço unitário e encerre com educação. Sua tarefa é somente uma consulta.",
+        }[goal.family],
+    }
+    schema = {
+        "type": "object", "required": ["mensagem", "encerrar"], "additionalProperties": False,
+        "properties": {"mensagem": {"type": "string", "maxLength": 260}, "encerrar": {"type": "boolean"}},
+    }
+    prompt = (
+        "Interprete a pessoa fictícia indicada no contexto. Converse em português brasileiro como cliente. "
+        "Use linguagem informal e responda só à etapa atual. Quando pedirem nome ou endereço, use os dados dados. "
+        "Quero a próxima fala do cliente, nunca um plano ou uma fala da loja. "
+        "Depois que o objetivo estiver resolvido ou sua paciência acabar, use encerrar=true. "
+        "Nessa última rodada, você pode usar uma mensagem vazia. O passado é apenas a transcrição."
+    )
+    for index in range(12):
+        history = [{k: t[k] for k in ("customer", "orion")} for t in con.trace]
+        first_turn = not history
+        first_schema = {
+            **schema, "properties": {
+                "mensagem": {"type": "string", "minLength": 4, "maxLength": 260},
+                "encerrar": {"type": "boolean", "enum": [False]},
+            },
+        }
+        data = await asyncio.to_thread(ollama_request, "/api/chat", {
+            "model": model, "stream": False, "think": False, "format": first_schema if first_turn else schema,
+            "options": {"temperature": 0.35, "seed": 409 + index, "num_predict": 155},
+            "messages": [{"role": "system", "content": prompt},
+                         {"role": "user", "content": json.dumps(
+                             {"cliente": buyer, "transcricao": history,
+                              "acao": "Inicie a conversa agora." if first_turn else "Responda como cliente."},
+                             ensure_ascii=False)}],
+        })
+        turn = json.loads(data["message"]["content"])
+        statement, finished = turn.get("mensagem"), turn.get("encerrar")
+        expect(isinstance(statement, str) and len(statement) <= 260 and isinstance(finished, bool),
+               "invalid_buyer_response", "Local buyer returned an incomplete turn")
+        if statement.strip():
+            # The previous assistant turn was supplied to the buyer verbatim.
+            summary = con.state.get("summary")
+            delivery_seen = bool(summary and history and summary in (history[-1]["orion"] or ""))
+            await con.say(statement, delivered=delivery_seen)
+        if first_turn:
+            expect(statement.strip() and not finished, "buyer_did_not_start",
+                   "The synthetic buyer tried to end before starting")
+        if finished:
+            break
+        expect(statement.strip(), "empty_buyer_turn", "Local buyer stopped providing new messages")
+    else:
+        raise AssessmentError("model_turn_limit", "Local buyer needed more than 12 turns")
+    observed = await con.orders()
+    final = await reserved(con.db, con.fixture["tenant"], con.fixture["sku_by_id"])
+    deltas = {k: final[k] - v for k, v in initial.items() if final[k] != v}
+    if goal.family == "direct":
+        expected = expected_order(goal, con.fixture, person, con.phone, number)
+        assert_order(observed, expected)
+        expect(deltas == expected["items"], "wrong_reservation", "Reservation differs from the model buyer's goal",
+               "critical")
+    else:
+        expect(not observed and not deltas, "unwanted_order",
+               "A price query or cancellation created an order or stock hold", "critical")
+        if goal.family == "price_only":
+            price = brl(con.fixture["prices"][goal.key]).lower()
+            expect(any(price in normalized(t["orion"]) and normalized(item.name) in normalized(t["orion"])
+                       for t in con.trace), "missed_price", "Reply did not give the requested item and price")
+            expect(not any(t["items"] for t in con.trace), "inquiry_began_checkout", "Price inquiry created a draft",
+                   "critical")
+        else:
+            expect(any(t["stage"] == "confirm" for t in con.trace) and not con.state.get("proposal"),
+                   "unfinished_cancel", "The buyer did not reach and cancel the pending summary")
+    return observed, deltas
+
+
 def percentile(values, q):
     return round(sorted(values)[max(0, math.ceil(q * len(values)) - 1)], 3) if values else None
 
@@ -727,6 +815,7 @@ def source_digest():
         *root.glob("app/**/*.py"),
         Path(__file__),
         root / "scripts/delivery_simulation_cases.py",
+        root / "scripts/review_delivery_transcripts.py",
         root / "tests/integration/test_delivery_conversation_simulation_postgres.py",
     ]
     digest = hashlib.sha256()
@@ -735,7 +824,8 @@ def source_digest():
     return digest.hexdigest()
 
 
-async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_limit=0, seed=409):
+async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_limit=0, seed=409,
+                       model=None):
     from app.customer_identity import resolve_customer
 
     output.mkdir(parents=True, exist_ok=True)
@@ -751,6 +841,17 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
     cases = [("text", case) for case in all_text] + [
         ("conversation", g) for g in (*journeys(per_family, seed), *additional)
     ]
+    if model:
+        installed = {entry["name"] for entry in ollama_request("/api/tags")["models"]
+                     if entry.get("size", 0) > 0 and not entry.get("remote_host")}
+        if model not in installed or model.endswith(("-cloud", ":cloud")):
+            raise ValueError("The buyer must use an installed local model")
+        holdout = {"pizzaria": "direct", "hamburgueria": "cancel_summary", "restaurante": "price_only",
+                   "mercado": "direct", "bebidas": "price_only", "padaria": "cancel_summary"}
+        cases = [("conversation", replace(next(goal for goal in additional if goal.company == shop
+                                                and goal.family == family), returning=False))
+                 for shop, family in holdout.items()]
+        all_text = []
     with (output / "conversations.jsonl").open("w", encoding="utf8") as stream:
         for i, (suite, case) in enumerate(cases, 1):
             db = db_by_company[case.company]
@@ -795,6 +896,9 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
             try:
                 if suite == "text":
                     await assess_text(con, case)
+                elif model:
+                    event["observed_orders"], event["reservation_delta"] = await model_journey(
+                        con, case, person, number, model)
                 elif key in INFORMATIONAL:
                     event["observed_orders"], event["reservation_delta"] = await run_information_journey(con, case)
                 else:
@@ -835,7 +939,8 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
     )
     summary = {
         "backend": "PostgreSQL / app.delivery_whatsapp.answer / disposable synthetic fixtures",
-        "measures": "single-process sequential handler and DB time; no WhatsApp network or AI provider",
+        "measures": ("single-process sequential handler and DB time; excludes local buyer generation"
+                     if model else "single-process sequential handler and DB time; no WhatsApp network or AI provider"),
         "postgresql": version,
         "source_sha256": initial_digest,
         "sources_unchanged_during_run": initial_digest == final_digest,
@@ -853,6 +958,7 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
         },
         "failure_severities": severities,
         "seed": seed,
+        "buyer": f"Ollama {model}" if model else "deterministic adaptive",
         "counts": dict(tallies),
         "failure_reasons": failures,
         "latency": {
@@ -891,6 +997,7 @@ def main():
     parser.add_argument("--per-family", type=int, default=48)
     parser.add_argument("--text-limit", type=int, default=0)
     parser.add_argument("--seed", type=int, default=409)
+    parser.add_argument("--buyer-model", help="Run the six holdout journeys with an installed Ollama model")
     args = parser.parse_args()
     if not 1 <= args.per_family <= 120 or args.text_limit < 0:
         parser.error("per-family must be 1–120 and text-limit cannot be negative")
@@ -904,6 +1011,7 @@ def main():
         "ORION_SIMULATION_PER_FAMILY": str(args.per_family),
         "ORION_SIMULATION_TEXT_LIMIT": str(args.text_limit),
         "ORION_SIMULATION_SEED": str(args.seed),
+        "ORION_SIMULATION_LOCAL_BUYER": args.buyer_model or "",
         "REQUIRE_POSTGRES_TESTS": "1",
     }
     repo = Path(__file__).resolve().parents[1]

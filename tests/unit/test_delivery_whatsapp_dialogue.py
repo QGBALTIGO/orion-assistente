@@ -139,6 +139,34 @@ async def test_real_price_and_hours_queries_keep_the_draft_and_follow_the_previo
     assert final == updated
 
 
+async def test_clear_purchase_keeps_catalog_item_when_turn_includes_delivery_and_payment(monkeypatch):
+    now = datetime.now(timezone.utc)
+    pizza = {**WATER, "label": "Pizza de calabresa média", "name": "Pizza de calabresa média",
+             "unit_price_cents": 3990, "observed_at": now - timedelta(hours=1),
+             "valid_until": now + timedelta(hours=1)}
+    shop = {**SHOP, "allow_delivery": True, "allow_pickup": False}
+
+    async def shop_and_items(*args, **kwargs):
+        return shop, [pizza]
+
+    async def customer_for_phone(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(wa, "shop_and_items", shop_and_items)
+    monkeypatch.setattr(wa, "customer_for_phone", customer_for_phone)
+    monkeypatch.setattr(wa, "previous_verified_name", customer_for_phone)
+    reply, state = await wa.answer(None, None, "+5567900000001",
+        "Oi, tudo bem? Quero uma pizza de calabresa média, só uma, com entrega no endereço da "
+        "Rua das Flores, 101, Centro, Campo Grande, MS. Vou pagar pelo Pix. "
+        "Pode me confirmar o resumo do pedido, por favor?", {}, False)
+    assert "Pizza de calabresa" in reply and "Formas de pagamento" not in reply
+    assert state["items"] == [{"variant_id": pizza["variant_id"], "quantity": 1}]
+    assert state["stage"] == "name" and "proposal" not in state
+    inquiry, state = await wa.answer(None, None, "+5567900000002",
+        "Vocês fazem entrega e aceitam Pix?", {}, False)
+    assert "Formas de pagamento" in inquiry and not state.get("items")
+
+
 def test_cart_edit_and_stock_guard():
     assert wa.revised_items("melhor uma água", [WATER], CART, NOW) == [
         {"variant_id": WATER["variant_id"], "quantity": 1}

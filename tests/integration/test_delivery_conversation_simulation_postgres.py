@@ -244,6 +244,7 @@ async def test_adaptive_buyers(local_simulation, onboarding_db, monkeypatch):  #
             per_family=int(os.environ.get("ORION_SIMULATION_PER_FAMILY", "48")),
             text_limit=int(os.environ.get("ORION_SIMULATION_TEXT_LIMIT", "0")),
             seed=int(os.environ.get("ORION_SIMULATION_SEED", "409")),
+            model=os.environ.get("ORION_SIMULATION_LOCAL_BUYER"),
         )
         for db in dbs.values():
             await db.get_nested_transaction().rollback()

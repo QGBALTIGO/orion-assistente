@@ -1077,7 +1077,14 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             return "Agora existe outra opção para esse pedido. " + receiving.modes_question(options), fresh
         return receiving.blocked(state, options, wanted, prior.get("refused", ()))
     if info:
-        return info,state
+        # A direct purchase can include delivery and payment phrases. The FAQ
+        # must not consume that request while no checkout step is pending.
+        statement = re.search(
+            r"(?:^|[.!?,]\s*)(?:eu )?(?:quero (?!saber\b)|vou levar\b|gostaria de pedir\b|"
+            r"queria pedir\b|manda\b|pode separar\b)", value
+        )
+        if stage or not statement or interpret_items(body, items).intent != "order":
+            return info, state
     if re.search(r"\bou\b", value) and interpret_items(body, items).intent == "choose_product":
         draft = cart_edits.without_offer(state)
         draft['stage'] = 'product_alternative'

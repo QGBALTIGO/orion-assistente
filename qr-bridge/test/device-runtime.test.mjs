@@ -11,7 +11,7 @@ import {createChannelResumeStore} from '../src/channel-resume.mjs';
 import {deviceStorage} from '../src/device-storage.mjs';
 import {channelDirectory,encryptedChannelStore} from '../src/channel-storage.mjs';
 import {createChannelBroker} from '../src/channel-broker.mjs';
-import {DEFAULT_CONNECTION_CONFIG,BufferJSON,initAuthCreds} from '@whiskeysockets/baileys';
+import {DEFAULT_CONNECTION_CONFIG,BufferJSON,initAuthCreds,proto} from '@whiskeysockets/baileys';
 import {createIngressJournal} from '../src/ingress-journal.mjs';
 
 process.env.ORION_RETRY_TEST_MODE='1';
@@ -51,10 +51,11 @@ async function fixture(t){
       onWhatsApp:async pn=>[{exists:true,jid:pn+'@s.whatsapp.net'}],sendMessage:()=>assert.fail('No direct send'),
       signalRepository:{lidMapping:{getPNForLID:lid=>behavior.lookupCall(lid)}},
       rejectCall:async(id,from)=>{rejections.push({id,from});},logout:async()=>{},
-      relayMessage:async(jid,body)=>{sends.push({jid,text:body.conversation});await behavior.send();}};
+      relayMessage:async(jid,body)=>{sends.push({jid,text:body.conversation});await behavior.send(body);}};
     const mod={default:options=>{config=options;return client;},DEFAULT_CONNECTION_CONFIG:{version:DEFAULT_CONNECTION_CONFIG.version},BufferJSON,initAuthCreds,
-      Browsers:{windows:()=>['synthetic']},DisconnectReason:{loggedOut:401},proto:{Message:{AppStateSyncKeyData:{fromObject:value=>value}}},
+      Browsers:{windows:()=>['synthetic']},DisconnectReason:{loggedOut:401},proto,
       generateMessageIDV2:()=> 'provider-'+(++serial),generateWAMessage:async(jid,{text},options)=>{await behavior.prepare();return {key:{id:options.messageId,remoteJid:jid},message:{conversation:text}};},
+      generateWAMessageFromContent:(jid,message,options)=>({key:{id:options.messageId,remoteJid:jid,fromMe:true},message}),
       downloadMediaMessage:async message=>{downloadSources.push(message);const buffer=Buffer.from('OggS synthetic audio');downloads.push(buffer);return buffer;}};
     current=await createBaileysChannelSession(context,{loadBaileys:async()=>mod,now:()=>clock,presenceNow:()=>clock,schedule,cancel,
       deviceOptions:{runtimeOptions:{capacity:{acquire:options=>behavior.capacity(options)},postWebhook:async payload=>{webhooks.push(payload);return behavior.webhook(payload);}}}});
@@ -83,6 +84,39 @@ test('generic send_text negotiates new pacing/recheck without breaking an old AP
     assert.equal(f.authorizations.some(value=>value.recheck===true),capable);
     assert.ok(f.authorizations.every(value=>value.operation_id===item.operation_id));
     assert.deepEqual(presence,['composing','paused']);
+  }
+});
+
+test('Delivery sends native confirmation only for the configured recipient and preserves text outside it',async t=>{
+  const previous=process.env.QR_DELIVERY_NATIVE_SCOPES;
+  t.after(()=>{if(previous===undefined)delete process.env.QR_DELIVERY_NATIVE_SCOPES;else process.env.QR_DELIVERY_NATIVE_SCOPES=previous;});
+  for(const native of [false,true]){
+    const f=await fixture(t),presence=[];
+    f.update({capabilities:{...f.snapshot.capabilities,delivery_reply_buttons:1}});
+    process.env.QR_DELIVERY_NATIVE_SCOPES=String(f.context.tenantId)+':'+f.context.channelId+':'+(native?phone:self);
+    f.context.supportsSendRecheck=()=>true;
+    f.client.sendPresenceUpdate=async type=>{presence.push(type);};
+    const body='Seu pedido. Total R$ 10,00';
+    const text=body+'\nPara confirmar, pode dizer *sim* ou *pode confirmar*. Se quiser mudar algo ou cancelar, é só me dizer.';
+    const id='a'.repeat(32), buttons=[{id:'oa1_'+id+'_0',title:'Confirmar pedido'},{id:'oa1_'+id+'_1',title:'Cancelar'}];
+    const item=f.effect('send_text',{phone,text,delivery_presentation:{version:1,id,action:{type:'reply_buttons',text:body,buttons}}},
+      {purpose:'delivery_reply'});
+    let sent;
+    f.behavior.send=async message=>{sent=message;};
+    f.behavior.event=async row=>row.kind==='text'?[item]:[];
+    f.receive('delivery-summary-'+native);
+    await until(()=>presence.length===1);f.advance(15000);
+    await until(()=>f.finished.length===1);
+    assert.equal(f.finished[0].state,'accepted');
+    assert.equal(f.sends.length,1);
+    assert.ok(f.authorizations.some(value=>value.recheck===true));
+    if(native){
+      assert.equal(sent.interactiveMessage.body.text,body);
+      assert.deepEqual(sent.interactiveMessage.nativeFlowMessage.buttons.map(value=>JSON.parse(value.buttonParamsJson)),
+        buttons.map(value=>({display_text:value.title,id:value.id})));
+    }else{
+      assert.equal(sent.conversation,text);
+    }
   }
 });
 
