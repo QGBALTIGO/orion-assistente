@@ -15,7 +15,7 @@ class Item:
     quantity: int = 24
 
 
-PRODUCTS = {
+STANDARD_PRODUCTS = {
     "water5": Item("Água mineral 5 L", "água de 5 litros", "águas de 5 litros", "Água", 570),
     "water10": Item("Água mineral 10 L", "água de 10 litros", "águas de 10 litros", "Água", 800),
     "water20": Item("Água mineral 20 L", "água de 20 litros", "águas de 20 litros", "Água", 1350),
@@ -54,6 +54,54 @@ PRODUCTS = {
         "Bebidas",
         805,
     ),
+}
+
+
+@dataclass(frozen=True)
+class Shop:
+    name: str
+    mode: str
+    category: str
+    products: tuple[tuple[str, int], ...]
+    accepting_orders: bool = True
+
+
+SHOPS = {
+    "pizzaria": Shop("Forno & Massa", "delivery", "Alimentos preparados", (
+        ("Pizza de muçarela grande", 4790), ("Pizza de calabresa média", 3990), ("Borda recheada de cheddar", 990))),
+    "hamburgueria": Shop("Brasa Burger", "delivery", "Alimentos preparados", (
+        ("Hambúrguer artesanal", 2690), ("Batata rústica", 1290), ("Cheeseburger duplo", 3190))),
+    "restaurante": Shop("Sabor Caseiro", "delivery", "Alimentos preparados", (
+        ("Marmita de frango", 2290), ("Prato vegetariano", 2490), ("Feijoada individual", 2990))),
+    "mercado": Shop("Mercado da Vila", "delivery", "Mercearia", (
+        ("Arroz branco 5 kg", 2490), ("Feijão carioca 1 kg", 850), ("Macarrão espaguete 500 g", 490))),
+    "bebidas": Shop("Disk Bebidas 24h", "delivery", "Bebidas", (
+        ("Refrigerante de cola 2 L", 1290), ("Caixa de suco de laranja", 3990), ("Gelo em cubos 5 kg", 1150))),
+    "conveniencia": Shop("Conveniência Esquina", "pickup", "Mercearia", (
+        ("Biscoito de chocolate", 590), ("Barra de cereal", 340), ("Amendoim torrado", 690))),
+    "hortifruti": Shop("Horta da Praça", "pickup", "Hortifruti", (
+        ("Cesta de hortaliças", 2200), ("Banana prata 1 kg", 890), ("Tomate italiano 1 kg", 1190))),
+    "petshop": Shop("Pet da Vila", "delivery", "Pet shop", (
+        ("Ração de frango 1 kg", 1990), ("Areia para gatos 4 kg", 2190), ("Brinquedo para cães", 1490))),
+    "floricultura": Shop("Jardim do Bairro", "delivery", "Floricultura", (
+        ("Buquê de girassóis", 5990), ("Vaso de violetas", 2290), ("Arranjo de margaridas", 4490))),
+    "limpeza": Shop("Casa Organizada", "pickup", "Utilidades", (
+        ("Esponja multiuso", 390), ("Pano de microfibra", 890), ("Vassoura de cerdas macias", 1790))),
+    "padaria": Shop("Padaria Pão Quente", "pickup", "Alimentos preparados", (
+        ("Pão integral 400 g", 1390), ("Coxinha de frango", 750), ("Pão de queijo 500 g", 1800))),
+    "acai": Shop("Açaí Tropical", "delivery", "Alimentos preparados", (
+        ("Açaí tradicional 300 ml", 1490), ("Açaí tradicional 500 ml", 1890), ("Granola crocante", 500))),
+    "confeitaria": Shop("Doce de Rua", "pickup", "Alimentos preparados", (
+        ("Bolo de cenoura", 2990), ("Brigadeiro tradicional", 390), ("Torta de limão", 3990)),
+        accepting_orders=False),
+    "cafeteria": Shop("Café da Praça", "pickup", "Bebidas", (
+        ("Café coado 200 ml", 650), ("Capuccino 300 ml", 1090), ("Chá de hibisco 300 ml", 900))),
+}
+
+PRODUCTS = {
+    **STANDARD_PRODUCTS,
+    **{f"{shop}-{index}": Item(name, name.lower(), name.lower(), profile.category, cents)
+       for shop, profile in SHOPS.items() for index, (name, cents) in enumerate(profile.products)},
 }
 PURCHASABLE = ("water5", "water10", "water20", "juice", "ice", "soda", "cup", "p13", "p45")
 METHODS = {
@@ -141,6 +189,7 @@ class Journey:
     returning: bool
     hood: str
     exchange_refusal: str = ""
+    writing: str = "direct"
 
     @property
     def secondary(self):
@@ -165,7 +214,7 @@ class Journey:
             return f"Quero 87 {p.plural}"
         if self.family in ("mixed", "remove"):
             return f"Quero {line} e 1 {PRODUCTS[self.secondary].singular}."
-        return f"Quero {line}."
+        return f"Quero {line}." if self.writing == "direct" else f"Boa tarde! Pode separar {line} pra mim?"
 
 
 FAMILIES = (
@@ -205,7 +254,27 @@ PERSONAS = {
     "stock_changed": "outro canal vendeu o estoque",
     "closed_after_review": "loja encerra antes da confirmação",
     "area_changed": "área suspensa enquanto o cliente revisa",
+    "price_only": "compara preços e agradece sem comprar",
+    "shop_paused": "pede com o estabelecimento pausado",
+    "shop_paused_after_price": "consulta o preço antes de encontrar a loja pausada",
 }
+
+
+def shop_journeys(per_family, seed):
+    rng = Random(seed)
+    for company, profile in SHOPS.items():
+        if not profile.accepting_orders:
+            families = ("price_only", "shop_paused", "shop_paused_after_price")
+        else:
+            families = ("price_only", "direct", "cancel_summary")
+        pool = []
+        for index, (family, style) in enumerate(product(families, ("direct", "polite"))):
+            for product_index in range(len(profile.products)):
+                pool.append(Journey(family, company, f"{company}-{product_index}", 1 + (index % 2),
+                                    profile.mode, tuple(METHODS)[(index + product_index) % len(METHODS)],
+                                    product_index == 1, "Vila Nova" if index % 2 else "Centro", writing=style))
+        rng.shuffle(pool)
+        yield from pool[:per_family]
 
 
 def journeys(per_family=48, seed=409):

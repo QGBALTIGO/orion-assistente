@@ -234,7 +234,7 @@ async def test_explicit_edit_preserves_unmentioned_items_rechecks_stock_and_rene
     if stage == "confirm":
         assert updated["stage"] == "confirm"
         assert updated["proposal"]["items"] == cart(expected)
-        assert "CONFIRMO" in reply
+        assert "Para confirmar," in reply
     if stage == "name":
         assert "customer_name" not in updated
     else:

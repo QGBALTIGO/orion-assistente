@@ -56,12 +56,13 @@ async def onboarding_db(monkeypatch):
         plan_admin=await seed_fixture_plan(db,(a,b),"essencial")
         await db.execute(text("INSERT INTO tenant_memberships(tenant_id,account_id,role) VALUES(:t,:a,'owner')"), {"t": a, "a": owner})
     ctx = SimpleNamespace(actor=Actor("member", account_id=owner), new_actor=Actor("member", account_id=new_account),
-        other=other, a=a, b=b, runtime=factory, migration=migration,plan_admins=[plan_admin])
+        other=other, a=a, b=b, runtime=factory, migration=migration,plan_admins=[plan_admin],
+        accounts=[owner, other, new_account])
     try:
         yield ctx
     finally:
         async with migration.begin() as db:
-            new = (await db.execute(text("SELECT tenant_id FROM business_onboarding_creations WHERE account_id IN (:a,:b,:c)"), {"a": owner, "b": other, "c": new_account})).scalars().all()
+            new = (await db.execute(text("SELECT tenant_id FROM business_onboarding_creations WHERE account_id=ANY(CAST(:accounts AS uuid[]))"), {"accounts": ctx.accounts})).scalars().all()
             for tenant in [a, b, *new]:
                 for table in ("business_onboarding_operations", "business_onboarding_creations", "business_onboarding",
                     "business_profile_events", "business_profile_state", "business_profile_versions", "tenant_membership_events",
@@ -74,7 +75,7 @@ async def onboarding_db(monkeypatch):
                 await clear_fixture_plans(db,(tenant,),())
                 await db.execute(text("DELETE FROM tenants WHERE id=:t"), {"t": tenant})
             await clear_fixture_plans(db,(),ctx.plan_admins)
-            await db.execute(text("DELETE FROM panel_accounts WHERE id IN (:a,:b,:c)"), {"a": owner, "b": other, "c": new_account})
+            await db.execute(text("DELETE FROM panel_accounts WHERE id=ANY(CAST(:accounts AS uuid[]))"), {"accounts": ctx.accounts})
         await runtime.dispose()
         await migration.dispose()
         support_session_factory.cache_clear()

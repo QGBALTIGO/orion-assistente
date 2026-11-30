@@ -12,11 +12,15 @@ import json
 import math
 import os
 from pathlib import Path
-import resource
 import secrets
 from time import perf_counter, process_time
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+
+if os.name == "posix":
+    import resource
+else:
+    resource = None
 
 import httpx
 import pytest
@@ -101,6 +105,8 @@ def process_stat(pid):
 
 
 def local_postgres_usage(backend):
+    if os.name != "posix":
+        return None
     # An actual remote/container PostgreSQL instance may have no process in
     # this namespace. Never substitute API memory or CPU for missing DB data.
     try:
@@ -233,7 +239,7 @@ async def client_conversation(case, index, clients, gate, timing, counters, outc
         await step(title)
         method = "pix" if index % 2 else "dinheiro sem troco"
         summary, frame = await step(method)
-        assert "CONFIRMO" in summary, (profile, summary)
+        assert "Para confirmar," in summary, (profile, summary)
         await duplicate(frame)
         answer, confirmed = await step("confirmo")
         if "limite de pedidos em andamento" in answer and "rever resumo" in answer:
@@ -366,7 +372,9 @@ async def run_round(cases, clients, orders, cache):
             "attempted_inbound_per_s": round(counters["inbound_requests"] / elapsed, 2),
             "latency_ms": {k: percentiles(v) for k,v in timing.items()},
             "latency_observation_counts": {k:len(v) for k,v in timing.items()},
-            "app_cpu_s": round(cpu, 3), "app_rss_high_water_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024, 2),
+            "app_cpu_s": round(cpu, 3),
+            "app_rss_high_water_mib": (round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024, 2)
+                                       if resource is not None else None),
             "visible_cpu_count": cpu_count, "postgres_peak_sampled": dict(peaks),
             "postgres_processes": pg_use,
             "redis": {"cpu_seconds": round(redis_cpu, 4), "memory_after_mib": round(redis_after["used_memory"]/2**20, 2)},

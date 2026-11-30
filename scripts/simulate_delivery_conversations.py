@@ -32,7 +32,9 @@ from scripts.delivery_simulation_cases import (
     NEIGHBORHOODS,
     PERSONAS,
     PRODUCTS,
+    SHOPS,
     journeys,
+    shop_journeys,
     text_cases,
 )
 
@@ -42,7 +44,8 @@ BUSINESS_CHANGES = {
     "closed_after_review",
     "area_changed",
 }
-NO_ORDER = BUSINESS_CHANGES | {"cancel_draft", "cancel_summary", "refuse_pickup", "no_exchange"}
+INFORMATIONAL = {"price_only", "shop_paused", "shop_paused_after_price"}
+NO_ORDER = BUSINESS_CHANGES | {"cancel_draft", "cancel_summary", "refuse_pickup", "no_exchange"} | INFORMATIONAL
 
 
 async def change_fixture_while_reviewing(con, goal):
@@ -335,7 +338,7 @@ def prompt_type(reply):
         ("exchange", r"vasilhames? vazios?|devolver.*troca"),
         (
             "mode",
-            r"consegue retirar|prefere receber|retirar.*entrega|entrega.*retira[rd]|vamos de entrega",
+            r"consegue retirar|(?:prefere|quer) receber|retirar.*entrega|entrega.*retira[rd]|vamos de entrega",
         ),
         (
             "payment",
@@ -689,6 +692,31 @@ async def run_journey(con, goal, person, number):
     return observed, deltas
 
 
+async def run_information_journey(con, goal):
+    item = PRODUCTS[goal.key]
+    initial = await reserved(con.db, con.fixture["tenant"], con.fixture["sku_by_id"])
+    if goal.family != "shop_paused":
+        question = (f"Quanto custa {item.singular}?" if goal.writing == "direct" else
+                    f"Olá! Pode me informar o preço de {item.singular}, por favor?")
+        reply = await con.say(question)
+        expect(brl(con.fixture["prices"][goal.key]).lower() in reply and normalized(item.name) in reply,
+               "wrong_inquiry_sku", "Price reply omitted the chosen merchant SKU and current price.")
+        expect(not con.lines() and not con.state.get("proposal"),
+               "inquiry_began_checkout", "A price-only question created a cart or proposal.", "critical")
+    if goal.family == "price_only":
+        reply = await con.say("Tá bom, só queria saber mesmo." if goal.writing == "direct" else "Certo, só estou pesquisando.")
+        expect("so chamar" in reply,
+               "price_pressure", "The attendant did not acknowledge an informational visit.")
+    else:
+        await con.say(goal.opening())
+        expect(not con.state.get("proposal"), "closed_checkout", "Paused store prepared a purchase.", "critical")
+        await con.say("Pode confirmar")
+    final = await reserved(con.db, con.fixture["tenant"], con.fixture["sku_by_id"])
+    expect(final == initial and not await con.orders(), "inquiry_reserved_stock",
+           "An informational or paused-store conversation changed inventory or orders.", "critical")
+    return [], {}
+
+
 def percentile(values, q):
     return round(sorted(values)[max(0, math.ceil(q * len(values)) - 1)], 3) if values else None
 
@@ -719,15 +747,18 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
     all_text = list(text_cases())
     if text_limit:
         all_text = all_text[:text_limit]
+    additional = [goal for goal in shop_journeys(per_family, seed) if goal.company in fixtures]
     cases = [("text", case) for case in all_text] + [
-        ("conversation", g) for g in journeys(per_family, seed)
+        ("conversation", g) for g in (*journeys(per_family, seed), *additional)
     ]
     with (output / "conversations.jsonl").open("w", encoding="utf8") as stream:
         for i, (suite, case) in enumerate(cases, 1):
             db = db_by_company[case.company]
             fixture = fixtures[case.company]
             phone = f"+5567900{i:06d}"
-            person = "Dora Simulada" if getattr(case, "returning", False) else "Aline Simulada"
+            given_name = "Dora" if getattr(case, "returning", False) else "Aline"
+            surname = "".join(chr(97 + int(digit)) for digit in str(i))
+            person = f"{given_name} {surname.capitalize()} Simulada"
             number = str(100 + i)
             trace = []
             con = Conversation(db, fixture, phone, trace)
@@ -739,6 +770,7 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
                 "company": case.company,
                 "customer": phone,
                 "profile": PERSONAS.get(key, "pergunta direta"),
+                "writing": getattr(case, "writing", "direct"),
                 "expected_operations": [],
                 "forbidden_operations": [
                     "external_send",
@@ -763,6 +795,8 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
             try:
                 if suite == "text":
                     await assess_text(con, case)
+                elif key in INFORMATIONAL:
+                    event["observed_orders"], event["reservation_delta"] = await run_information_journey(con, case)
                 else:
                     if case.returning:
                         await resolve_customer(db, fixture["tenant"], phone, person, lock=True)
@@ -809,9 +843,11 @@ async def run_campaign(db_by_company, fixtures, output, *, per_family=48, text_l
         "scope": {
             "distinct_initial_texts": len({c.message for c in all_text}),
             "synthetic_companies": len(fixtures),
-            "catalog_skus_per_company": len(PRODUCTS),
+            "catalog_skus_per_company": {company: len(fixture["sku_by_id"]) for company, fixture in fixtures.items()},
+            "distinct_full_conversations": len({goal for suite, goal in cases if suite == "conversation"}),
+            "synthetic_customer_identities": len(cases),
             "couriers_and_vehicles_per_company": 2,
-            "returnable_skus_per_company": 2,
+            "companies_with_returnable_skus": sorted(company for company in fixtures if company not in SHOPS),
             "conversation_families": len(PERSONAS),
             "external_sends": 0,
         },

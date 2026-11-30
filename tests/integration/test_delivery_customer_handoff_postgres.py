@@ -75,7 +75,7 @@ async def test_first_link_queue_ownership_pause_and_resume_without_old_quote(cen
         assert (await event(c, phone=phone, text=message, message_id=uuid4().hex))["effects"] == []
     await set_mode(c, phone, "ai")
     summary = await send(c, phone, "retomar atendimento")
-    assert "CONFIRMO" in summary and "Água" in summary
+    assert "Para confirmar," in summary and "Água" in summary
     async with c.ctx.migration.connect() as db:
         assert not await db.scalar(text("SELECT count(*) FROM delivery_storefront_orders WHERE tenant_id=:t"), {"t": c.tenant})
         history = (await db.execute(text("SELECT direction,body,status FROM inbox_messages WHERE tenant_id=:t AND control_id=:id"),
@@ -105,13 +105,13 @@ async def test_payment_amendment_and_single_method_checkout(delivery_device):
     c, phone = delivery_device, "5567900000704"
     await to_confirmation(c, phone)
     reply = await send(c, phone, "Na verdade vou pagar em Pix")
-    assert "Pix manual" in reply and "CONFIRMO" in reply
+    assert "Pix manual" in reply and "Para confirmar," in reply
     reply = await send(c, phone, "Não é Pix, é dinheiro com troco para cinquenta")
-    assert "dinheiro" in reply and "50,00" in reply and "CONFIRMO" in reply
+    assert "dinheiro" in reply and "50,00" in reply and "Para confirmar," in reply
     mixed = await send(c, phone, "Vou pagar metade em dinheiro e metade no Pix")
     assert "uma forma" in mixed
     assert "registrado!" not in await send(c, phone, "confirmo")
-    assert "CONFIRMO" in await send(c, phone, "Pix")
+    assert "Para confirmar," in await send(c, phone, "Pix")
     assert "confer" in (await send(c, phone, "Já paguei")).lower()
     # A claim never creates an order. Review the actual summary anew before authorizing.
     async with c.ctx.migration.connect() as db:
@@ -200,7 +200,7 @@ async def test_unassigned_contact_can_resume_but_assigned_safety_case_stays_with
     c, phone = central_device, "5567900000709"
     await to_confirmation(c, phone)
     assert "antes de alguém assumir" in await send(c, phone, "quero falar com atendente")
-    assert "CONFIRMO" in await send(c, phone, "retomar atendimento")
+    assert "Para confirmar," in await send(c, phone, "retomar atendimento")
     assert (await current_row(c, phone))["mode"] == "ai"
     await set_mode(c, phone, "human")
     held = await event(c, phone=phone, text="Estou sentindo cheiro forte de gás", message_id=uuid4().hex)
@@ -227,7 +227,7 @@ async def test_combined_name_and_payment_validate_both_slots_and_keep_manual_fil
     ask = await send(c, phone, "Quero uma água de 20 litros para retirar")
     assert "nome" in ask
     offer = await send(c, phone, "Meu nome é Cliente Sintético, vou pagar no Pix")
-    assert "Cliente Sintético" in offer and "Pix manual" in offer and "CONFIRMO" in offer
+    assert "Cliente Sintético" in offer and "Pix manual" in offer and "Para confirmar," in offer
     await send(c, phone, "confirmo")
     proof = {"type": "document", "subject": "receipt", "status": "readable", "amount_cents": 1190,
              "payment_date": "2026-11-28", "payment_time": "16:49"}

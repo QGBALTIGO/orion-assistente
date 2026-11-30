@@ -48,6 +48,36 @@ def test_delivery_does_not_invent_time_or_freight():
     assert "*20 a 40 min*" in wa.information_reply("Quanto tempo leva a entrega?", shop, [WATER], {}, NOW)
 
 
+def test_price_and_delivery_fee_can_be_answered_in_one_message():
+    shop = {**SHOP, "allow_delivery": True}
+    reply = wa.information_reply(
+        "Quanto custa uma água e qual o valor da entrega?", shop, [WATER], {}, NOW
+    )
+    assert "custa *R$ 10,00*" in reply
+    assert "valor da entrega depende do endereço" in reply
+
+
+def test_payment_questions_and_cash_replies_do_not_trigger_unrelated_faqs():
+    reply = wa.information_reply("Como funciona o pagamento no Pix?", SHOP, [WATER], {}, NOW)
+    assert "Formas de pagamento" in reply and "horário" not in reply
+    assert wa.information_reply("Tenho o valor certo", SHOP, [WATER], CART, NOW) is None
+
+
+@pytest.mark.parametrize("message", [
+    "Sim", "Sim, pode confirmar!", "Pode fechar.", "Confirmo o pedido", "Fechou",
+])
+def test_order_consent_accepts_natural_explicit_replies(message):
+    assert wa.order_confirmation(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Pode fechar se chegar antes das 18h", "Não pode fechar", "Pode confirmar?",
+    "Sim, pode confirmar, mas adiciona uma água", "Pode agendar", "ok",
+])
+def test_order_consent_does_not_accept_conditions_questions_or_edits(message):
+    assert not wa.order_confirmation(message)
+
+
 def test_questions_preserve_confirmation_and_quote():
     state = {**CART, "stage": "confirm", "summary": "📝 *Seu pedido*\n\n*CONFIRMO*"}
     result = wa.information_reply("Aceita Pix?", SHOP, [WATER], state, NOW)
@@ -56,9 +86,57 @@ def test_questions_preserve_confirmation_and_quote():
     assert wa.information_reply("Confirmo", SHOP, [WATER], state, NOW) is None
 
 
-def test_pure_price_query_stays_on_original_offer_flow():
-    assert wa.information_reply("Quanto custa uma água?", SHOP, [WATER], {}, NOW) is None
+def test_pure_price_query_does_not_initiate_purchase():
+    state = {}
+    reply = wa.information_reply("Quanto custa uma água?", SHOP, [WATER], state, NOW)
+    assert reply == "Água mineral 20 L custa *R$ 10,00* por unidade."
+    assert state == {"price_reference": WATER["variant_id"]}
     assert "*R$ 10,00*" in wa.information_reply("Qual o preço?", SHOP, [WATER], CART, NOW)
+
+
+@pytest.mark.parametrize("phrase", ["Valeu. E que horas fecha hoje?", "Qual o horário de fechamento?"])
+def test_business_hours_report_the_local_schedule_instead_of_delivery(phrase):
+    shop = {**SHOP, "opening_hours": [{"weekday": 4, "opens": "08:30:00", "closes": "19:45:00"}]}
+    assert wa.information_reply(phrase, shop, [], {}, NOW) == "Hoje a loja fecha às *19:45*."
+    assert wa.information_reply(phrase, shop, [], {}, NOW + timedelta(hours=7)) == (
+        "Hoje a loja não tem atendimento programado."
+    )
+
+
+def test_unconfigured_or_closed_hours_do_not_guess_a_schedule():
+    reply = wa.information_reply("Que horas vocês fecham amanhã?", SHOP, [], {}, NOW)
+    assert reply == "Não tenho horário de abertura ou fechamento cadastrado para te passar."
+    shop = {**SHOP, "closed_dates": ["2026-11-28"]}
+    assert wa.information_reply("Que horas abre amanhã?", shop, [], {}, NOW) == "Amanhã a loja estará fechada."
+    assert "pausou" in wa.information_reply("Que horas fecha hoje?", {**SHOP, "accepting_orders": False}, [], {}, NOW)
+
+
+async def test_real_price_and_hours_queries_keep_the_draft_and_follow_the_previous_product(monkeypatch):
+    shop = {**SHOP, "opening_hours": []}
+    smaller = {**WATER, "variant_id": "small", "name": "Água mineral 10 L", "label": "Água mineral 10 L",
+               "category": "Água", "unit_price_cents": 750}
+    water = {**WATER, "category": "Água"}
+    different = {**smaller, "variant_id": "soap", "name": "Sabão líquido 10 L", "label": "Sabão líquido 10 L",
+                 "category": "Limpeza", "unit_price_cents": 2300}
+
+    async def shop_and_items(*args, **kwargs):
+        return shop, [water, smaller, different]
+
+    monkeypatch.setattr(wa, "shop_and_items", shop_and_items)
+    draft = {**CART, "stage": "payment", "customer_name": "Cliente de teste", "mode": "pickup"}
+    first, state = await wa.answer(None, None, "+5567900000001",
+        "Só uma consulta, sem fazer pedido. Quanto custa a água de 20 litros e até que horas dá pra retirar hoje?",
+        draft, False)
+    assert "R$ 10,00" in first and "horário de abertura ou fechamento" in first
+    assert "não estamos fazendo entregas" not in first and "Como prefere pagar?" not in first
+    follow_up, updated = await wa.answer(None, None, "+5567900000001",
+        "Quanto fica a de 10 litros? É só pra comparar os preços.", state, False)
+    assert "Água mineral 10 L" in follow_up and "R$ 7,50" in follow_up
+    assert "Sabão" not in follow_up and "R$ 23,00" not in follow_up
+    assert updated == {**draft, "price_reference": smaller["variant_id"]}
+    thanks, final = await wa.answer(None, None, "+5567900000001", "Tá bom, só queria saber mesmo.", updated, False)
+    assert thanks == "Tranquilo! Qualquer coisa, é só chamar."
+    assert final == updated
 
 
 def test_cart_edit_and_stock_guard():

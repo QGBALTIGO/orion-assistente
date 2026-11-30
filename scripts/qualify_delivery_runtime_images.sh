@@ -95,7 +95,7 @@ bridge_status=0
 docker run --rm --network none --workdir /srv/qr \
     --mount "type=bind,source=$GITHUB_WORKSPACE/qr-bridge/test,target=/srv/qr/test,readonly" \
     --mount "type=bind,source=$GITHUB_WORKSPACE/tests/fixtures,target=/srv/tests/fixtures,readonly" \
-    --entrypoint node "$bridge" --test --test-reporter=tap test/delivery-input.test.mjs test/device-runtime.test.mjs test/chatbot-runtime.test.mjs \
+    --entrypoint node "$bridge" --test --test-reporter=tap test/delivery-input.test.mjs test/delivery-confirmation.test.mjs test/device-runtime.test.mjs test/chatbot-runtime.test.mjs \
     | tee "$evidence/bridge.tap" || bridge_status=$?
 if [[ $bridge_status == 0 ]]; then
     grep -Eq '^# pass [1-9][0-9]*$' "$evidence/bridge.tap" && grep -Eq '^# fail 0$' "$evidence/bridge.tap" || bridge_status=1

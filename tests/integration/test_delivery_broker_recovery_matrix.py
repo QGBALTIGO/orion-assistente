@@ -55,7 +55,7 @@ async def scenario(case, index, stage, fault, alias, orders):
         assert grant["authorized"], grant
     assert grant["payload"]["phone"] == phone
     if stage == "summary":
-        assert "CONFIRMO" in grant["payload"]["text"] and "Pix" in grant["payload"]["text"]
+        assert "Para confirmar," in grant["payload"]["text"] and "Pix" in grant["payload"]["text"]
     if stage == "confirmed":
         assert "registrado" in grant["payload"]["text"].lower()
         orders[(case.tenant, "+" + phone)] = (name, case.price, 1, 0)
