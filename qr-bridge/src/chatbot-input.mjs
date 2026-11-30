@@ -13,10 +13,16 @@ function contentOf(message){
   return content;
 }
 
-export function normalizeChatbotInput(message,{isGeneratedMessage=()=>false}={}){
+export function normalizeChatbotInput(message,{isGeneratedMessage=()=>false,delivery=false}={}){
   const content=contentOf(message?.message),fromMe=message?.key?.fromMe;
   if(!content||typeof content!=='object'||![true,false].includes(fromMe))return null;
-  const raw=extractText(content),body=typeof raw==='string'&&raw.length<=32000?raw:null;
+  const deliveryContact=delivery && !fromMe;
+  // Only native text is customer dialogue. A media caption is inspected with
+  // its attachment and must never become an independent checkout action.
+  const raw=deliveryContact ? (content.conversation ?? content.extendedTextMessage?.text) : extractText(content);
+  const overflow=deliveryContact && typeof raw==='string' && raw.length>120000 &&
+    (raw.length>240000 || [...raw].length>120000);
+  const body=typeof raw==='string' && (deliveryContact ? !overflow : raw.length<=32000) ? raw : null;
   if(fromMe){
     // The encrypted exact-proto cache exists before relay, including sends
     // whose provider acknowledgement has not arrived or was lost on restart.
@@ -37,7 +43,7 @@ export function normalizeChatbotInput(message,{isGeneratedMessage=()=>false}={})
     if(!chatbotSelectionId(id)||!providerId(quoted))return null;
     return {origin:'contact',selection_id:id,quoted_message_id:quoted};
   }
-  return {origin:'contact',...(body!==null?{text:body}:{})};
+  return {origin:'contact',...(overflow ? {delivery_text_overflow:true} : body!==null ? {text:body} : {})};
 }
 
 /** Arrival is admitted synchronously. Identity resolution keeps that arrival

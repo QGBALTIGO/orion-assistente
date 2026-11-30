@@ -116,7 +116,7 @@ class Storefront(ProfileModel):
         if len(set(self.closed_dates)) != len(self.closed_dates):
             raise ValueError("Informe cada data especial uma única vez")
         minimum, maximum = self.estimate_min_minutes, self.estimate_max_minutes
-        if (minimum is None) != (maximum is None) or minimum is not None and minimum > maximum:
+        if (minimum is None) != (maximum is None) or (minimum is not None and maximum is not None and minimum > maximum):
             raise ValueError("Informe uma previsão mínima e máxima válidas")
         intervals = sorted(self.opening_hours, key=lambda item: (item.weekday, item.opens))
         for before, after in zip(intervals, intervals[1:]):
@@ -230,7 +230,7 @@ ITEMS = """
       AND s.product_revision=p.revision AND s.variant_revision=v.revision
 """
 
-STORE_OPTIONS = {
+STORE_OPTIONS: dict[str, bool | str | int | list[str] | None] = {
     "accepting_orders": True, "closed_message": None, "logo_url": None, "cover_url": None,
     "brand_color": "#2e7bf6", "public_phone": None, "layout": "grid", "hide_unavailable": False,
     "minimum_subtotal_cents": 0, "estimate_min_minutes": None, "estimate_max_minutes": None, "closed_dates": [],
@@ -493,7 +493,7 @@ def schedule_options(policy, shop, now):
     local = now.astimezone(zone)
     earliest = now + timedelta(minutes=policy["lead_minutes"])
     latest = now + timedelta(days=policy["horizon_days"])
-    options = []
+    options: list[dict[str, str]] = []
     for offset in range(min(14, policy["horizon_days"] + 1)):
         day = local.date() + timedelta(days=offset)
         if day.isoformat() in shop.get("closed_dates", ()):
@@ -558,13 +558,22 @@ def signing_key():
     return hmac.digest(secret.encode(), b"orion-delivery-store-quote:v1", "sha256")
 
 
-def quote_signature(tenant, shop, payload, estimate, policy_revision, expires):
+def quote_signature(tenant, shop, payload, estimate, policy_revision, expires, *, source="storefront"):
     draft = CheckoutDraft.model_validate(payload.model_dump(include=set(CheckoutDraft.model_fields))).model_dump(mode="json")
     if draft["change_for_cents"] is None:
         del draft["change_for_cents"]
     if not draft["accept_exchange"]:
         del draft["accept_exchange"]
-    facts = [str(tenant), shop["slug"], shop["revision"], draft, estimate["estimate_version"], policy_revision, expires]
+    terms = estimate["estimate_version"]
+    if source == "whatsapp":
+        # Another customer's reservation changes an inventory revision without
+        # changing the offered terms. Stock is reread under lock in save_checkout.
+        keys = ("product_id", "variant_id", "product_revision", "variant_revision",
+                "product_name", "quantity", "unit_price_cents", "total_cents")
+        terms = ["whatsapp-v2", [[line[key] for key in keys] for line in estimate["items"]],
+                 estimate["delivery_fee_cents"], estimate["total_cents"], estimate["eta_minutes"],
+                 estimate["exchange_containers"]]
+    facts = [str(tenant), shop["slug"], shop["revision"], draft, terms, policy_revision, expires]
     return hmac.new(signing_key(), json.dumps(facts, sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
 
@@ -574,9 +583,9 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
         raise HTTPException(409, "A loja está fechada. Consulte os horários disponíveis.")
     if not shop["allow_"+payload.mode] or payload.payment_preference not in shop["payment_methods"]:
         raise HTTPException(422, "A forma de recebimento ou de pagamento está indisponível")
-    logistics = {"delivery_fee_cents": 0, "policy_revision": None, "area": None, "scheduled_at": None}
+    from app.delivery_logistics import DeliveryQuote, quote_delivery
+    logistics: DeliveryQuote = {"delivery_fee_cents": 0, "policy_revision": None, "area": None, "scheduled_at": None}
     if payload.mode == "delivery":
-        from app.delivery_logistics import quote_delivery
         if payload.scheduled_at and payload.scheduled_at.astimezone(ZoneInfo(shop["timezone"])).date().isoformat() in shop.get("closed_dates", ()):
             raise HTTPException(422, "A loja não atende na data escolhida")
         logistics = await quote_delivery(db, tenant, payload.address, payload.scheduled_at,
@@ -612,6 +621,9 @@ async def prepare_checkout(db, tenant, shop, payload, *, lock=False, source="sto
     for item in estimate["items"]:
         public_item = visible[UUID(item["variant_id"])]
         item["product_name"] = public_item["label"]
+    if source == "whatsapp":
+        estimate["exchange_containers"] = [str(line["exchange_container_id"]) if line["exchange_container_id"]
+                                          else None for line in lines]
     return estimate, lines, logistics
 
 
@@ -633,6 +645,21 @@ async def public_quote(slug: str, payload: CheckoutDraft, request: Request):
     })
 
 
+class CheckoutAtCapacity(HTTPException):
+    def __init__(self):
+        super().__init__(429, "A loja está atendendo muitos pedidos. Tente novamente em instantes.",
+                         headers={"Retry-After": "60"})
+
+
+async def checkout_at_capacity(db, tenant, shop):
+    opened = (await db.execute(text("""
+        SELECT count(*) FROM delivery_storefront_orders s
+        JOIN commercial_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
+        WHERE s.tenant_id=:tenant AND o.status IN ('confirmed','dispatched')
+    """), {"tenant": tenant})).scalar_one()
+    return opened >= shop["max_open_orders"]
+
+
 async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
     from app import delivery_manual_pix as manual_pix
     async def write():
@@ -640,22 +667,22 @@ async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope,0))"),
                          {"scope": f"delivery-storefront-checkout:{tenant}"})
         await require_operational_ready(db, tenant, "product_orders")
-        open_orders = (await db.execute(text("""
-            SELECT count(*) FROM delivery_storefront_orders s
-            JOIN commercial_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
-            WHERE s.tenant_id=:tenant AND o.status IN ('confirmed','dispatched')
-        """), {"tenant": tenant})).scalar_one()
-        if open_orders >= shop["max_open_orders"]:
-            raise HTTPException(429, "A loja está atendendo muitos pedidos. Tente novamente em instantes.",
-                                headers={"Retry-After": "60"})
+        if await checkout_at_capacity(db, tenant, shop):
+            raise CheckoutAtCapacity()
         stamp, signature = payload.quote.split(".")
         expires = int(stamp)
         now = commerce.now_utc()
         if not int(now.timestamp()) < expires <= int(now.timestamp()) + 600:
             commerce.conflict("O resumo expirou. Confira novamente o seu pedido.")
         estimate, lines, logistics = await prepare_checkout(db, tenant, shop, payload, lock=True, source=source)
-        expected = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires)
-        if not hmac.compare_digest(expected, signature):
+        expected = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires, source=source)
+        matches = hmac.compare_digest(expected, signature)
+        if not matches and source == "whatsapp":
+            # Existing ten-minute summaries from the previous release used the
+            # inventory-sensitive fingerprint. Revalidate them on their own terms.
+            legacy = quote_signature(tenant, shop, payload, estimate, logistics["policy_revision"], expires)
+            matches = hmac.compare_digest(legacy, signature)
+        if not matches:
             commerce.conflict("O carrinho, o estoque ou os dados da entrega mudaram. Confira novamente o resumo.")
         # The authenticated WhatsApp flow has a verified, normalized phone.
         # Link the CRM identity at confirmation, in this same transaction.

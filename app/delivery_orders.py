@@ -150,6 +150,8 @@ ORDERS = f"""
         d.financial_entry_id,q.customer_name,q.total_cents,d.delivery_fee_cents,d.courier_name,d.dispatched_at,
         d.payment_due_date,d.return_financial_entry_id,f.payment_method,{RECEIPT_STATUS} AS receipt_status,
         d.scheduled_at,d.courier_id,{payments.COLLECTED_CENTS} AS collected_cents,
+        o.id IN (SELECT ce.entity_id FROM commercial_events ce WHERE ce.tenant_id=:t AND ce.entity='order'
+                AND ce.action='whatsapp_late_review') AS has_delayed_customer_message,
         {payments.OUTSTANDING_CENTS} AS outstanding_cents,
         EXISTS (SELECT 1 FROM delivery_order_container_plans p
                 WHERE p.tenant_id=o.tenant_id AND p.order_id=o.id) AS has_container_plan
@@ -321,6 +323,7 @@ async def one_order(db, tenant, order_id, *, lock=False):
 
 async def detail(db, tenant, order_id):
     from app.delivery_storefront import order_contact
+    from app.delivery_late_messages import operator_history
 
     row = await one_order(db, tenant, order_id)
     quote = await commerce._quote(db, tenant, row["quote_id"])
@@ -339,7 +342,7 @@ async def detail(db, tenant, order_id):
     images = {str(item["product_id"]): image_url(tenant, item["preset_image"], item["photo_url"]) for item in media}
     for item in quote["items"]:
         item["image_url"] = images.get(item["product_id"])
-    return {**row,**instructions,"items":quote["items"],"history":[dict(event) for event in events],
+    return {**row,**instructions,"items":quote["items"],"history":operator_history(tenant, order_id, events),
             "container_plan": await packaging.get_plan(db, tenant, order_id),
             "storefront": await order_contact(db, tenant, order_id)}
 

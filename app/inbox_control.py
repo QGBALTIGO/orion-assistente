@@ -174,10 +174,30 @@ async def assistant_turn(tenant, channel, phone, redis=None, state_key=None):
         reset_assistant(token)
 
 
-async def check_channel(db, tenant, channel, phone):
+async def check_channel(db, tenant, channel, phone, *, delivery_control=False):
     found = (await db.execute(text("""SELECT public.inbox_channel_contact_allowed(
       CAST(:t AS uuid),CAST(:id AS uuid),CAST(:phone AS text))"""),
       {"t": tenant, "id": channel, "phone": phone.removeprefix('+')})).scalar_one()
+    if found is not True and delivery_control:
+        from app.workspace_policy import delivery_preview_enabled
+        # An authenticated inbound from this device establishes the conversation
+        # for operator controls. It grants no manual-send or campaign permission.
+        niche = await db.scalar(text("""SELECT b.configuration->>'niche'
+          FROM subscription_devices d JOIN business_onboarding b ON b.tenant_id=d.tenant_id
+          JOIN qr_channels q ON q.id=d.channel_id AND q.tenant_id=d.tenant_id AND q.enabled
+          JOIN tenants t ON t.id=q.tenant_id AND t.status='active'
+          WHERE d.tenant_id=:t AND d.channel_id=:c AND d.removed_at IS NULL
+            AND d.status NOT IN ('disabled','removing','removed')
+            AND public.automation_owner_active(d.tenant_id,q.owner_account_id,
+                public.inbox_operator_version(d.tenant_id,q.owner_account_id))
+            AND (t.whatsapp_channel_id=q.id OR (t.whatsapp_channel_id IS NULL AND NOT EXISTS
+              (SELECT 1 FROM qr_channels other WHERE other.tenant_id=t.id AND other.id<>q.id)))
+            AND EXISTS (SELECT 1 FROM inbox_controls ic JOIN inbox_messages m
+              ON m.tenant_id=ic.tenant_id AND m.control_id=ic.id
+              WHERE ic.tenant_id=d.tenant_id AND ic.channel_id=d.channel_id AND ic.contact_e164=:phone
+                AND m.direction='in' AND m.source='customer' AND m.envelope->>'delivery_device_id'=d.id::text)"""),
+            {"t": tenant, "c": channel, "phone": phone})
+        found = delivery_preview_enabled(tenant, niche)
     if found is not True:
         raise HTTPException(404, "Canal ou contato indisponível neste estabelecimento")
 
@@ -244,7 +264,7 @@ async def get_control(tenant_id: UUID, channel_id: UUID,
                       phone: str = Query(pattern=r"^\+55[1-9][0-9]{9,10}$"), actor: Actor = Depends(authenticate)):
     require_enabled()
     async with operator_session(tenant_id, actor) as db:
-        await check_channel(db, tenant_id, channel_id, phone)
+        await check_channel(db, tenant_id, channel_id, phone, delivery_control=True)
         row = (await db.execute(text("""SELECT mode,assigned_account_id,revision,pending_operation,pending_since
           FROM inbox_controls WHERE tenant_id=:t AND channel_id=:channel AND contact_e164=:phone"""),
           {"t": tenant_id, "channel": channel_id, "phone": phone})).mappings().one_or_none()
@@ -260,7 +280,7 @@ async def change_control(tenant_id: UUID, channel_id: UUID, payload: Change, act
     if not isinstance(actor.account_id, UUID):
         raise HTTPException(403, "Entre novamente com uma conta habilitada na central para assumir um atendimento")
     async with operator_session(tenant_id, actor, write=True) as db:
-        await check_channel(db, tenant_id, channel_id, payload.contact_e164)
+        await check_channel(db, tenant_id, channel_id, payload.contact_e164, delivery_control=True)
         row = await lock_control(db, tenant_id, channel_id, payload.contact_e164)
         if row["revision"] != payload.expected_revision:
             raise HTTPException(409, "Outro operador alterou o atendimento. Atualize a conversa")
@@ -295,7 +315,7 @@ async def control_history(tenant_id: UUID, channel_id: UUID,
                           phone: str = Query(pattern=r"^\+55[1-9][0-9]{9,10}$"), actor: Actor = Depends(authenticate)):
     require_enabled()
     async with operator_session(tenant_id, actor) as db:
-        await check_channel(db, tenant_id, channel_id, phone)
+        await check_channel(db, tenant_id, channel_id, phone, delivery_control=True)
         rows = (await db.execute(text("""SELECT e.id,e.actor_account_id,e.source,e.previous_mode,e.mode,e.revision,e.occurred_at
           FROM inbox_control_events e JOIN inbox_controls c ON c.tenant_id=e.tenant_id AND c.id=e.control_id
           WHERE c.tenant_id=:t AND c.channel_id=:channel AND c.contact_e164=:phone

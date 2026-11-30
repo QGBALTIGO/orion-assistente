@@ -452,3 +452,23 @@ test('ordered ingress settles failed and timed-out identities without stopping l
   await until(()=>ingress.pending()===0);assert.deepEqual(processed,['healthy']);assert.deepEqual(settled,['timeout','failed','healthy']);
   ingress.close();
 });
+test('Delivery journals and forwards long native and overflow events without interpreting captions', async t => {
+  const f=await fixture(t);
+  f.context.deviceSnapshot().capabilities.delivery_inbound_media=1;
+  const text='texto de teste '.repeat(3200);
+  f.receive('long-synthetic',text);
+  await until(()=>f.events.some(e=>e.message_id==='long-synthetic'));
+  const first=f.events.find(e=>e.message_id==='long-synthetic');
+  assert.equal(first.text.length,text.length);
+  assert.ok(first.ingress_order>0);
+  f.receive('overflow-synthetic','a'.repeat(120001));
+  await until(()=>f.events.some(e=>e.message_id==='overflow-synthetic'));
+  const over=f.events.find(e=>e.message_id==='overflow-synthetic');
+  assert.equal(over.delivery_text_overflow,true);
+  assert.equal(over.text,undefined);
+  f.receive('media-with-long-caption',{imageMessage:{mimetype:'image/jpeg',caption:text}});
+  await until(()=>f.events.some(e=>e.message_id==='media-with-long-caption'));
+  const photo=f.events.find(e=>e.message_id==='media-with-long-caption');
+  assert.equal(photo.delivery_media.type,'image');
+  assert.equal(photo.text,undefined);
+});

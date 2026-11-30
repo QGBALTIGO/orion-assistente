@@ -122,7 +122,10 @@ def decide(config, path, method="GET", headers=None):
             continue
         if any(_predicate(item, headers) for item in route.get("missing", [])):
             continue
-        response_headers.update({key.lower(): value for key, value in route.get("headers", {}).items()})
+        def expand(value):
+            return re.sub(r"\$(\d+)", lambda item: match.group(int(item[1])) or "", value)
+
+        response_headers.update({key.lower(): expand(value) for key, value in route.get("headers", {}).items()})
         for transform in route.get("transforms", []):
             assert transform["type"] == "request.headers"
             assert transform["op"] in {"set", "delete"}
@@ -137,9 +140,11 @@ def decide(config, path, method="GET", headers=None):
             # A status-only rejection terminates before static-resource handling.
             # Rendering /403.html is not equivalent: Vercel can answer OPTIONS
             # for a static resource with an automatic 204 instead of that status.
-            assert route.get("status") == 403 and not route.get("continue")
+            assert (route.get("status") == 403 or (
+                route.get("status") == 307 and response_headers.get("location", "").startswith("https://orionagenda.pro/")
+            )) and not route.get("continue")
         destination = route.get("dest", "")
-        destination = re.sub(r"\$(\d+)", lambda item: match.group(int(item[1])) or "", destination)
+        destination = expand(destination)
         return Decision(destination, route.get("status", 200), response_headers, headers, index)
     raise AssertionError("routes must have a terminal deny fallback")
 
@@ -519,3 +524,59 @@ async def test_media_csrf_is_checked_before_quota_stream_or_storage(application)
 def test_live_suite_alias_never_hits_the_frozen_vercel_asset_rule(config):
     decision = decide(config, "/panel-assets/orion-suite-live.js")
     assert decision.external and decision.destination == UPSTREAM + "/panel-assets/orion-suite-live.js"
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", [
+    "/painel", f"/painel/loja-delivery/{TENANT}/prever",
+    f"/painel/loja-delivery/{TENANT}/prever/catalogo",
+    "/api/v1/delivery-store/loja-sintetica", "/api/v1/delivery-store/loja-sintetica/cep/79002000",
+    "/delivery-store-assets/orion-delivery-store.js", "/delivery-store-assets/orion-delivery-store.css",
+    "/delivery-store-assets/orion-delivery-tracking.js", "/delivery-store-assets/orion-delivery-tracking.css",
+    "/delivery-store-assets/products/gas-p13.webp",
+])
+def test_delivery_read_paths_keep_backend_and_session(config, path, method):
+    decision = decide(config, path, method, [("host", HOST), ("cookie", "synthetic-session")])
+    assert decision.destination == UPSTREAM + path
+    assert _header(decision.request_headers, "cookie") == "synthetic-session"
+    assert decision.headers["cdn-cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("path", ["/loja/loja-sintetica", f"/acompanhar/{TENANT}"])
+def test_buyer_pages_use_same_origin_checkout_or_canonical_get(config, path):
+    assert decide(config, path).destination == UPSTREAM + path
+    for method in ("GET", "HEAD"):
+        preview = decide(config, path, method, [("host", "preview-orion.vercel.app")])
+        assert preview.status == 307
+        assert preview.headers["location"] == "https://orionagenda.pro" + path
+        # No fragment in Location lets the browser inherit a tracking capability
+        # from the address bar. It is never sent to the edge in the HTTP path.
+        assert "#" not in preview.headers["location"]
+        assert preview.headers["referrer-policy"] == "no-referrer"
+
+
+@pytest.mark.parametrize("path", ["/api/v1/delivery-store/loja-sintetica/quote",
+    "/api/v1/delivery-store/loja-sintetica/orders", "/api/v1/delivery-store/loja-sintetica/status",
+    f"/api/v1/delivery-tracking/{TENANT}/status"])
+def test_delivery_posts_require_facade_host_and_origin(config, path):
+    trusted = [("host", HOST), ("origin", FRONT)]
+    ok = decide(config, path, "POST", trusted)
+    assert ok.destination == UPSTREAM + path
+    assert _header(ok.request_headers, "origin") == UPSTREAM
+    for method in ("GET", "PUT", "PATCH", "DELETE", "OPTIONS"):
+        denied = decide(config, path, method, trusted)
+        assert not denied.external and denied.status in {403, 404}
+    for headers in ([("host", HOST)], [("host", HOST), ("origin", "https://another.example")],
+                    [("host", "synthetic-preview.vercel.app"), ("origin", FRONT)]):
+        denied = decide(config, path, "POST", headers)
+        assert not denied.external and denied.status == 403
+
+
+@pytest.mark.parametrize("path", ["/loja", "/acompanhar", "/loja/loja-sintetica/admin",
+    "/api/v1/delivery-store/loja-sintetica/settings", "/api/v1/delivery-store/loja-sintetica/cep/texto",
+    f"/api/v1/delivery-tracking/{TENANT}/coordinates", "/delivery-store-assets/arbitrary.js",
+    f"/painel/loja-delivery/{TENANT}/orders"])
+def test_delivery_scope_only_covers_declared_paths(config, path):
+    for method in ("GET","POST"):
+        denied = decide(config, path, method, [("host", HOST), ("origin", FRONT)])
+        assert not denied.external and denied.status in {403,404}

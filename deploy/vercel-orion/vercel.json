@@ -56,6 +56,52 @@
       }
     },
     {
+      "src": "/(api/v1/(?:delivery-store/[a-z0-9](?:[a-z0-9-]{1,78})[a-z0-9]/(?:quote|orders|status)|delivery-tracking/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/status))",
+      "methods": [
+        "POST"
+      ],
+      "has": [
+        {
+          "type": "host",
+          "value": {
+            "eq": "orion-painel-iota.vercel.app"
+          }
+        },
+        {
+          "type": "header",
+          "key": "origin",
+          "value": {
+            "eq": "https://orion-painel-iota.vercel.app"
+          }
+        }
+      ],
+      "dest": "https://orion-assistente-production.up.railway.app/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": {
+            "key": "origin"
+          },
+          "args": "https://orion-assistente-production.up.railway.app"
+        },
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": {
+            "key": "forwarded"
+          }
+        },
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": {
+            "key": "x-forwarded-host"
+          }
+        }
+      ]
+    },
+    {
       "src": "/((?:auth/(?:login|logout|register|verify(?:/resend)?|password/(?:forgot|reset))|api/public/sales-requests|api/v1/(?:account|admin|onboarding|ops|public|qr|team-invitations|tenants)(?:/[^%\\\\]*)?))",
       "methods": [
         "POST",
@@ -119,7 +165,7 @@
       "status": 403
     },
     {
-      "src": "/(panel|convite|conectar-whatsapp)/",
+      "src": "/(panel|painel|convite|conectar-whatsapp)/",
       "methods": [
         "GET",
         "HEAD"
@@ -159,7 +205,86 @@
       ]
     },
     {
-      "src": "/((?:panel/?|convite/?|conectar-whatsapp/?|auth/(?:me|features)|health(?:/(?:whatsapp|central))?|(?:brand|landing-assets|panel-assets|public-assets|media)/[^%\\\\]+|s/[^/%\\\\]+/?|app/site-preview/[^/%\\\\]+/?|api/v1/(?:account|admin|onboarding|ops|public|qr|team-invitations|tenants)(?:/[^%\\\\]*)?))",
+      "src": "/(loja/[a-z0-9](?:[a-z0-9-]{1,78})[a-z0-9]|acompanhar/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/?",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "missing": [
+        {
+          "type": "host",
+          "value": {
+            "eq": "orion-painel-iota.vercel.app"
+          }
+        }
+      ],
+      "headers": {
+        "Location": "https://orionagenda.pro/$1",
+        "Referrer-Policy": "no-referrer"
+      },
+      "status": 307
+    },
+    {
+      "src": "/(loja/[a-z0-9](?:[a-z0-9-]{1,78})[a-z0-9]|acompanhar/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/?",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "dest": "https://orion-assistente-production.up.railway.app/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": {
+            "key": "forwarded"
+          }
+        },
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": {
+            "key": "x-forwarded-host"
+          }
+        }
+      ],
+      "has": [
+        {
+          "type": "host",
+          "value": {
+            "eq": "orion-painel-iota.vercel.app"
+          }
+        }
+      ],
+      "headers": {
+        "Referrer-Policy": "no-referrer"
+      }
+    },
+    {
+      "src": "/(painel/loja-delivery/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/prever(?:/catalogo)?|api/v1/delivery-store/[a-z0-9](?:[a-z0-9-]{1,78})[a-z0-9](?:/cep/[0-9]{8})?|delivery-store-assets/(?:orion-delivery-(?:store|tracking)\\.(?:js|css)|products/[a-z0-9]+(?:-[a-z0-9]+)*\\.webp))",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "dest": "https://orion-assistente-production.up.railway.app/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": {
+            "key": "forwarded"
+          }
+        },
+        {
+          "type": "request.headers",
+          "op": "delete",
+          "target": {
+            "key": "x-forwarded-host"
+          }
+        }
+      ]
+    },
+    {
+      "src": "/((?:panel/?|painel|convite/?|conectar-whatsapp/?|auth/(?:me|features)|health(?:/(?:whatsapp|central))?|(?:brand|landing-assets|panel-assets|public-assets|media)/[^%\\\\]+|s/[^/%\\\\]+/?|app/site-preview/[^/%\\\\]+/?|api/v1/(?:account|admin|onboarding|ops|public|qr|team-invitations|tenants)(?:/[^%\\\\]*)?))",
       "methods": [
         "GET",
         "HEAD"

@@ -8,6 +8,7 @@ import {resolveMessagePhone,normalizeFromJid} from './core.mjs';
 import {resolveCallPhone,cleanPictureUrl} from './connected-features.mjs';
 import {timestampMs} from './linked-session-health.mjs';
 import {makeSendCapacity} from './send-capacity.mjs';
+import {deliveryInput,inspectDeliveryAttachment} from './delivery-input.mjs';
 import {deviceAudioMetadata,withDeviceAudio,DEVICE_TEXT_MAX_CHARS} from './device-audio.mjs';
 import {postDeviceWebhook} from './device-network.mjs';
 import {createChatbotRuntime,isChatbotEffect} from './chatbot-runtime.mjs';
@@ -68,7 +69,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
   function releaseController(abort){for(const entry of controllers)if(entry.abort===abort)controllers.delete(entry);}
   function sync(){for(const entry of controllers)if(!effectCurrent(entry.expected))entry.abort.abort();chatbot.sync();campaigns.sync();schedules.sync();bulk.sync();wakeReplay();pumpIngress();}
   async function finish(expected,operation_id,state,extra={}){
-    try{await context.deviceEffectFinish({...scope(expected),operation_id,state,...extra});}catch{/* The durable grant stays conservative if acknowledgement is lost. */}
+    try{return await context.deviceEffectFinish({...scope(expected),operation_id,state,...extra});}catch{/* The durable grant stays conservative if acknowledgement is lost. */}
   }
   async function event(expected,data,sourceMessage,onAdmitted,deferEffects=false){
     await guard(expected);
@@ -77,7 +78,8 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
     if(!result||!Array.isArray(result.effects)||result.effects.length>32)throw Error('invalid_device_effects');
     if(onAdmitted){
       if(result.ignored==='stale_event'){const error=Error('incoming_expired');error.ingressReason='expired';throw error;}
-      if(result.ignored!==undefined||typeof result.duplicate!=='boolean')throw Error('invalid_device_admission');
+      const deliveryDiscard=expected.capabilities.delivery_inbound_media===1&&['contact_optout','out_of_order'].includes(result.ignored)&&result.effects.length===0;
+      if((result.ignored!==undefined&&!deliveryDiscard)||typeof result.duplicate!=='boolean')throw Error('invalid_device_admission');
       // Admission and effect execution are separate. A lost/ambiguous effect
       // acknowledgement must never cause the incoming event to be replayed.
       onAdmitted(result);
@@ -215,10 +217,16 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       const error_code=item.type==='send_text'?messageFailureCode(error,{beforeSend:definitelyUnsent,current:current(expected)}):
         !current(expected)?'DEVICE_REVOKED':item.type==='webhook'?'DEVICE_WEBHOOK_FAILED':item.type==='transcribe'?'DEVICE_AUDIO_FAILED':'DEVICE_EFFECT_FAILED';
       if(reserved?.fresh&&definitelyUnsent)ledger.save(id,{...reserved.record,state:'refused',accepted:false,delivery:'not_sent',error_code});
+      if(item.type==='transcribe'&&expected.capabilities.delivery_inbound_media===1&&permit?.authorized===false)
+        return {source_consumed:true};
       if(permit?.authorized===true){
         // HTTP delivery is at-least-once and may be retried by its SQL outbox.
         // WhatsApp sends/rejections and paid ASR never retry an ambiguous attempt.
-        await finish(expected,id,item.type==='webhook'?'failed':state,{error_code});
+        const ended=await finish(expected,id,item.type==='webhook'?'failed':state,{error_code});
+        if(item.type==='transcribe'&&expected.capabilities.delivery_inbound_media===1&&ended?.operation_id===id&&['not_sent','uncertain','accepted'].includes(ended.state)){
+          if(Array.isArray(ended.effects))await effects(ended.effects,{expected});
+          return {source_consumed:true};
+        }
       }
     }finally{
       if(abort){abort.abort();releaseController(abort);}inflight.delete(id);
@@ -250,16 +258,18 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       const key=message?.key,at=timestampMs(message?.messageTimestamp),expected=context.deviceSnapshot();
       if(!current(expected)||![false,true].includes(key?.fromMe)||!messageId(key?.id)||!privateJid.test(key?.remoteJid||'')||
           !at||(type!=='append'&&at<openedAt-1000)||at<now()-300000||at>now()+60000)continue;
-      const input=normalizeChatbotInput(message,{isGeneratedMessage});
-      if(!input||(input.origin==='owner_command'&&!Number.isSafeInteger(expected.chatbot?.revision))||seen.has('message:'+key.id))continue;
+      const input=normalizeChatbotInput(message,{isGeneratedMessage,delivery:expected.capabilities.delivery_inbound_media===1});
+      const journalId=expected.capabilities.delivery_inbound_media===1
+        ? 'message:'+digest(JSON.stringify([key.remoteJid,key.id])).slice(0,48) : 'message:'+key.id;
+      if(!input||(input.origin==='owner_command'&&!Number.isSafeInteger(expected.chatbot?.revision))||seen.has(journalId))continue;
       const self=normalizeFromJid(client.user?.id);
       if(key.fromMe===false&&self&&normalizeFromJid(key.remoteJid)===self)continue;
       // Persistence precedes the seen marker, PN/LID resolution, memory-slot
       // admission and every broker request. Source proto retains media keys.
       ingressOrder=Math.max(ingressOrder+1,Math.floor(now())*1000);
-      try{ingressJournal.append({id:'message:'+key.id,scope:ingressScope(expected),at,order:ingressOrder,message});}
+      try{ingressJournal.append({id:journalId,scope:ingressScope(expected),at,order:ingressOrder,message});}
       catch(error){journalFailure(error);return;}
-      remember('message:'+key.id);pumpIngress();
+      remember(journalId);pumpIngress();
     }
   }
   const chatbot=createChatbotRuntime(context,{ledger,capacity,sendChatbot,currentDevice:effectCurrent,guardDevice:guardEffect,
@@ -286,12 +296,19 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
         if(at<now()-300000){journalBlock(entry.id,'expired');return;}
         try{
           await guard(expected);const audio=input.origin==='contact'?deviceAudioMetadata(message):null;
-          const resolved=input.origin==='contact'&&!input.selection_id?resolveSelection(message,phone)||input:input;
+          const media=expected.capabilities.delivery_inbound_media===1 ? deliveryInput(message) : null;
+          const detail=await inspectDeliveryAttachment(message,media,{downloadMediaMessage,client,logger,downloadOptions,
+            guard:()=>guard(expected),inspect:context.deviceInspectAttachment
+              ? data=>context.deviceInspectAttachment({...scope(expected),phone,...data}) : undefined});
+          // Media captions, quoted display names and OCR output cannot be interpreted as confirmations.
+          const resolved=detail ? {origin:'contact',delivery_media:detail} :
+            input.origin==='contact'&&!input.selection_id&&!input.delivery_text_overflow?resolveSelection(message,phone)||input:input;
+          await guard(expected);
           const result=await event(expected,{event_id:'msg:'+digest(message.key.id).slice(0,40),kind:audio?'audio':'text',occurred_at:new Date(at).toISOString(),
             phone,message_id:message.key.id,name:name(message.pushName),...resolved,ingress_order:order,
             ...(Number.isSafeInteger(expected.chatbot?.revision)?{chatbot_revision:expected.chatbot.revision}:{}),...(audio?{audio}:{})},message,response=>{
               try{
-                if(audio){
+                if(audio && (!detail || response.effects.some(effect=>effect.type==='transcribe'))){
                   // A duplicate confirms SQL admission, but its empty effects
                   // cannot recover the source-dependent ASR grant. Preserve
                   // source for review rather than inventing an ASR retry.
@@ -302,7 +319,9 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
                 admitted=true;
               }
               catch(error){journalFailure(error);throw error;}
-            },!!audio);
+            },!!audio && (!detail || expected.capabilities.transcription_available===true));
+          if(audio && detail && !audioActive && expected.capabilities.transcription_available===true)
+            await effects(result.effects,{expected});
           if(audioActive){
             // Keep admission ordering independent from source-consuming ASR.
             // A following control must reach SQL before any automatic effect.
@@ -349,7 +368,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       if(incoming.has(entry.id))continue;
       if(entry.at<now()-300000){journalBlock(entry.id,'expired');continue;}
       if(pending+ingress.pending()>=32)return;
-      const input=normalizeChatbotInput(entry.message,{isGeneratedMessage});
+      const input=normalizeChatbotInput(entry.message,{isGeneratedMessage,delivery:expected.capabilities.delivery_inbound_media===1});
       if(!input||(input.origin==='owner_command'&&!Number.isSafeInteger(expected.chatbot?.revision))){journalBlock(entry.id,'policy_denied');continue;}
       incoming.add(entry.id);
       if(!ingress.enqueue({entry,expected,message:entry.message,at:entry.at,input,order:entry.order}))incoming.delete(entry.id);

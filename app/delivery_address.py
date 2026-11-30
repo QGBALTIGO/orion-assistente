@@ -6,7 +6,6 @@ from httpx import AsyncClient, HTTPError, Timeout
 
 from app.brazilian_fields import normalize_postal_code, normalize_state
 
-
 _lookups = asyncio.Semaphore(8)
 
 
@@ -25,7 +24,7 @@ async def lookup(cep):
                 response = await client.get(f"https://viacep.com.br/ws/{postal_code.replace('-', '')}/json/")
                 response.raise_for_status()
                 data = response.json()
-        except (HTTPError, ValueError):
+        except (HTTPError, ImportError, ValueError):
             raise HTTPException(503, "Consulta indisponível. Preencha o endereço manualmente.") from None
     if isinstance(data, dict) and str(data.get("erro")).lower() == "true":
         raise HTTPException(404, "CEP não encontrado. Confira os números ou preencha o endereço.")
@@ -34,8 +33,8 @@ async def lookup(cep):
             raise ValueError("postal_code_mismatch")
         state = normalize_state(data["uf"])
         city = data["localidade"].strip()[:120]
-        if not city:
-            raise ValueError("city_missing")
+        if not state or not city:
+            raise ValueError("locality_missing")
         return {"postal_code": postal_code, "state": state, "city": city,
                 "street": (data.get("logradouro") or "").strip()[:160],
                 "neighborhood": (data.get("bairro") or "").strip()[:120]}

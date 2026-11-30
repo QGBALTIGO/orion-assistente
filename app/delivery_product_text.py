@@ -24,13 +24,33 @@ GAS_REFERENCE = re.compile(
     r"(?P<part>\b(?:mangueiras?|regulador(?:es)?|registros?|adaptador(?:es)?|capas?|"
     r"cascos?|suportes?|carrinhos?|valvulas?)\s+(?:(?:de|do|para|pra|pro)\s+(?:o\s+)?)?"
     r"(?:botijao(?: de gas)?|gas|glp)(?:\s+(?:p\d+|\d+\s*kg))?\b|"
-    r"\bbotijao(?: de gas)? vazio\b)|"
+    r"\bbotijao(?: de gas)? vazio\b|"
+    r"\b(?:regulador(?:es)?|mangueiras?|registros?|adaptador(?:es)?|capas?|suportes?|carrinhos?|valvulas?)"
+    r"\s+(?:(?:de|para|pra|pro|modelo)\s+)?(?:p[ -]?\d{1,3}|\d{1,3}\s*(?:kg|quilos?))\b)|"
     r"\b(?:botijao de gas|gas(?: de cozinha)?|glp|botijao)\b"
 )
+BUNDLE = re.compile(r"\b(?:combos?|kits?|conjuntos?)\b")
+_MODEL = r"(?:p[\s-]?\d{1,3}|\d{1,3}\s*(?:kg|quilos?))"
+_CYLINDER = r"(?:botijao|botijoes|bujao|bujoes|cilindros?)(?:\s+de\s+gas)?"
+_EMPTY = r"(?:vazi[oa]s?|sem\s+(?:o\s+)?gas|sem\s+(?:a\s+)?recarga)"
+_LINK = r"(?:\s+(?:de|do|da|para|pra|pro|modelo))?\s+"
+EMPTY_CYLINDER = re.compile(
+    rf"\b(?:(?:{_CYLINDER}{_LINK})?{_MODEL}\s+{_EMPTY}"
+    rf"|{_CYLINDER}\s+{_EMPTY}(?:{_LINK}{_MODEL})?"
+    rf"|(?:cascos?|vasilhames?)(?:\s+{_EMPTY})?(?:{_LINK}{_CYLINDER})?{_LINK}{_MODEL}(?:\s+{_EMPTY})?)\b"
+)
+
+
+def bundle_item(row):
+    return any(BUNDLE.search(normalized_text(row.get(field))) for field in ("name", "variant_name", "label"))
 
 
 def gas_order_words(value):
     """Keep a cylinder ordered by itself distinct from gas mentioned in another item's name."""
+    def empty(match):
+        size = CYLINDER_SIZE.search(match[0])
+        return "vasilhame vazio" + (" modelo" + (size[1] or size[2]) if size else "")
+
     def replace(match):
         if match["water"]:
             return match[0]
@@ -38,7 +58,7 @@ def gas_order_words(value):
             return re.sub(r"\b(?:botijao(?: de gas)?|gas|glp)\b", "vasilhame",
                           CYLINDER_SIZE.sub(lambda size: "modelo" + (size[1] or size[2]), match[0]))
         return "botijao"
-    return GAS_REFERENCE.sub(replace, value)
+    return GAS_REFERENCE.sub(replace, EMPTY_CYLINDER.sub(empty, value))
 
 
 def normalized_text(value):

@@ -539,7 +539,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
                     await dialog.get_by_label("Entregador", exact=True).fill("Entregador de avaliação")
                     await dialog.get_by_role("button", name="Despachar pedido").click()
                     await expect(dialog).to_be_hidden()
-                    await expect(orders.get_by_text("Em rota", exact=True)).to_be_visible()
+                    await expect(orders.get_by_role("article").get_by_text("Em rota", exact=True)).to_be_visible()
                     await page.screenshot(path=artifacts/"entregas-dark-390.png", animations="disabled")
                     await page.get_by_role("button", name="Concluir", exact=True).click()
                     await dialog.get_by_label("Forma de pagamento").select_option("on_account")
@@ -801,8 +801,7 @@ async def test_catalog_in_real_panel_at_required_widths(onboarding_db, monkeypat
             await portal.locator('#login [name="username"]').fill(driver_email)
             await portal.locator('#login [name="password"]').fill(driver_password)
             await portal.get_by_role("button",name="Entrar",exact=True).click()
-            await portal.get_by_role("button",name="Expediente",exact=True).click()
-            await portal.get_by_role("button",name="Iniciar expediente",exact=True).click()
+            await portal.locator("#view-home").get_by_role("button", name="Iniciar expediente", exact=True).click()
             await portal.get_by_role("navigation").get_by_role("button",name="Dashboard",exact=True).click()
             await expect(portal.locator("#shift-state")).to_have_text("Disponível para pedidos")
             async with client(actor) as manager:
