@@ -1,7 +1,7 @@
 name: Qualificar e publicar imagens do atendimento Delivery
 on:
   push:
-    branches: [codex/delivery-publicacao-20261130]
+    branches: [codex/delivery-publicacao-20261130, 'codex/delivery-imagem-20261130-*']
     paths-ignore: ['docs/**']
   workflow_dispatch:
 permissions:
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/codex/delivery-publicacao-20261130'
+    if: github.ref == 'refs/heads/codex/delivery-publicacao-20261130' || startsWith(github.ref, 'refs/heads/codex/delivery-imagem-20261130-')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
