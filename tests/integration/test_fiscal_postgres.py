@@ -164,6 +164,16 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
     created = await http.post(root + "/orders", json=payload)
     assert created.status_code == 201, created.text
     order = created.json()
+    readiness = (await http.get(path + "/orders/" + order["id"] + "/readiness")).json()
+    assert readiness["sales_channel"] == "counter"
+    assert readiness["mode"] == "counter"
+    assert readiness["tax_review_required"] is True
+    assert readiness["production_enabled"] is False
+    assert {item["model"]: item["can_prepare"] for item in readiness["models"]} == {
+        "65": False,
+        "55": True,
+    }
+    assert readiness["missing_profiles"] == []
     before = await stock(http, root), await receipts(ctx, tenant)
     draft_path = path + "/orders/" + order["id"] + "/draft"
     drafts = await asyncio.gather(
@@ -171,7 +181,12 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
     )
     assert {r.status_code for r in drafts} == {200}, [r.text for r in drafts]
     assert len({r.json()["id"] for r in drafts}) == 1
+    repeated = (await http.post(draft_path, json={"model": "55"})).json()
+    assert repeated["order_id"] == order["id"] and repeated["total_cents"] == order["total_cents"]
     assert (await http.post(draft_path, json={"model": "65"})).status_code == 409
+    existing = (await http.get(path + "/orders/" + order["id"] + "/readiness")).json()
+    assert existing["existing_draft"]["id"] == drafts[0].json()["id"]
+    assert all(not item["can_prepare"] for item in existing["models"])
     one = (await http.get(path + "/drafts/" + drafts[0].json()["id"])).json()
     assert one["snapshot"]["items"][0]["fiscal_profile"]["id"] == profile["id"]
     assert (await stock(http, root), await receipts(ctx, tenant)) == before
@@ -192,6 +207,26 @@ async def test_setup_draft_stock_payments_and_isolation(fiscal):
                     text("UPDATE fiscal_drafts SET total_cents=0 WHERE tenant_id=:t"),
                     {"t": tenant},
                 )
+
+
+async def test_order_readiness_blocks_unreviewed_product_profile(fiscal):
+    _ctx, _tenant, http, root = fiscal
+    path = root + "/fiscal"
+    assert (await http.put(path + "/setup", json=company())).status_code == 200
+    assert (await http.post(path + "/series", json={
+        "model": "55", "environment": "2", "series": 1, "next_number": 1
+    })).status_code == 201
+    item = (await http.post(root + "/catalog", json=new_product())).json()
+    payload = await order_payload(http, root, item["variant_id"], 1, mode="counter")
+    order = (await http.post(root + "/orders", json=payload)).json()
+    check = (await http.get(path + "/orders/" + order["id"] + "/readiness")).json()
+    assert check["missing_profiles"][0]["variant_id"] == item["variant_id"]
+    nfe = next(model for model in check["models"] if model["model"] == "55")
+    assert nfe["can_prepare"] is False
+    assert "product_profile" in {blocker["code"] for blocker in nfe["blockers"]}
+    blocked = await http.post(path + "/orders/" + order["id"] + "/draft", json={"model": "55"})
+    assert blocked.status_code == 409
+    assert "perfil fiscal" in blocked.text
 
 
 async def test_incoming_conflict_preserves_bytes_export_and_no_postings(fiscal):

@@ -327,9 +327,18 @@ const statuses={queued:'Aguardando transmissão',uncertain:'Situação incerta',
         return openEditor('Dados fiscais do produto',selectField('Perfil tributário','profile_id',setup.profiles.map(p=>[p.id,p.name])),
           async (_form,fields)=>{await api('/variants/'+encodeURIComponent(variant),'PUT',fields);},'Produto vinculado ao perfil fiscal.');
       }
-      const options=activeModels().filter(([key])=>['55','65'].includes(key));
-      if(!options.length){filters.tab='config';paint();return configEditor(true);}
-      openEditor('Preparar documento fiscal',selectField('Modelo para a operação','model',options)+info('O rascunho preserva os itens e os valores deste pedido.'),
+      const readiness=await api('/orders/'+encodeURIComponent(orderId)+'/readiness');
+      if(readiness.existing_draft){filters.tab='documents';return show(readiness.existing_draft.id);}
+      const allowed=new Map(readiness.models.filter(item=>item.can_prepare).map(item=>[item.model,item]));
+      const options=activeModels().filter(([key])=>allowed.has(key));
+      if(!options.length){
+        const pending=readiness.models.flatMap(item=>item.blockers.map(block=>models[item.model]+': '+block.message));
+        return openDetails('Preparação fiscal','<p role="alert">Este pedido ainda não está pronto para a revisão fiscal.</p><ul>'+pending.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>');
+      }
+      const status=readiness.models.map(item=>'<li><strong>'+esc(models[item.model])+'</strong> · '+
+        esc(item.can_prepare?'pronto para preparar':item.blockers.map(block=>block.message).join(' '))+'</li>').join('');
+      openEditor('Preparar documento fiscal',selectField('Modelo para a operação','model',options)+
+        '<ul class="os-fiscal-readiness">'+status+'</ul>'+info('O rascunho preserva os itens e valores. A tributação da operação continua sujeita à revisão responsável antes da assinatura.'),
         async (_form,fields)=>{await api('/orders/'+encodeURIComponent(orderId)+'/draft','POST',fields);},'Rascunho fiscal preparado.',{label:'Preparar rascunho'});
     }
   }

@@ -197,7 +197,123 @@ async def link_profile(db, tenant, actor, variant_id, payload):
     return {"variant_id": variant_id, "profile_id": payload.profile_id}
 
 
+async def order_readiness(db, tenant, order_id):
+    """Explain whether an existing Delivery/PDV sale can enter fiscal review.
+
+    This is deliberately read-only.  It does not reserve a number, alter stock or
+    infer tax treatment.  PDV, counter, WhatsApp and storefront sales all use the
+    same commercial order, so the result is stable across those entry points.
+    """
+    est = await establishment(db, tenant)
+    state = await rows(
+        db,
+        """SELECT status,revision,sales_channel,mode FROM commercial_orders
+        WHERE tenant_id=:t AND id=:o AND origin='delivery' FOR SHARE""",
+        t=tenant,
+        o=order_id,
+    )
+    if not state:
+        raise HTTPException(404, "Pedido não encontrado.")
+    order = state[0]
+    sale = await delivery_orders.detail(db, tenant, order_id)
+    variant_ids = [item["variant_id"] for item in sale["items"]]
+    linked = await rows(
+        db,
+        """SELECT v.variant_id,p.id AS profile_id,p.name FROM fiscal_variants v
+        JOIN fiscal_profiles p ON (p.tenant_id,p.establishment_id,p.id)=
+          (v.tenant_id,v.establishment_id,v.profile_id)
+        WHERE v.tenant_id=:t AND v.establishment_id=:e
+          AND v.variant_id=ANY(CAST(:ids AS uuid[]))""",
+        t=tenant,
+        e=est["id"],
+        ids=variant_ids,
+    )
+    linked_ids = {str(item["variant_id"]) for item in linked}
+    missing = [
+        {
+            "variant_id": str(item["variant_id"]),
+            "product_name": item["product_name"],
+            "variant_name": item["variant_name"],
+        }
+        for item in sale["items"]
+        if str(item["variant_id"]) not in linked_ids
+    ]
+    series = await rows(
+        db,
+        """SELECT model,series,next_number FROM fiscal_series
+        WHERE tenant_id=:t AND establishment_id=:e AND environment='2'
+          AND model IN ('55','65') ORDER BY model,series""",
+        t=tenant,
+        e=est["id"],
+    )
+    series_by_model = {row["model"]: row for row in series}
+    existing = await rows(
+        db,
+        """SELECT id,order_id,model,status,order_revision,total_cents,created_at FROM fiscal_drafts
+        WHERE tenant_id=:t AND establishment_id=:e AND order_id=:o""",
+        t=tenant,
+        e=est["id"],
+        o=order_id,
+    )
+    invalid_state = order["status"] in {"draft", "cancelled", "returned"}
+    models = []
+    for model in ("65", "55"):
+        blockers = []
+        if model not in est["data"].get("models", []):
+            blockers.append({"code": "model_disabled", "message": "Modelo não habilitado no estabelecimento."})
+        if invalid_state:
+            blockers.append({"code": "order_state", "message": "A situação atual do pedido não permite a preparação fiscal."})
+        if not sale["items"]:
+            blockers.append({"code": "empty_order", "message": "O pedido não possui itens para revisão fiscal."})
+        if missing:
+            blockers.append({
+                "code": "product_profile",
+                "message": f"{len(missing)} produto(s) sem perfil fiscal revisado.",
+            })
+        if model not in series_by_model:
+            blockers.append({
+                "code": "homologation_series",
+                "message": "Cadastre a série de homologação antes de preparar este modelo.",
+            })
+        if existing:
+            blockers.append({"code": "existing_draft", "message": "Este pedido já possui um rascunho fiscal imutável."})
+        models.append(
+            {
+                "model": model,
+                "can_prepare": not blockers,
+                "blockers": blockers,
+                "homologation_series": series_by_model.get(model),
+            }
+        )
+    return {
+        "order_id": order_id,
+        "order_revision": order["revision"],
+        "order_status": order["status"],
+        "sales_channel": order["sales_channel"],
+        "mode": order["mode"],
+        "items": len(sale["items"]),
+        "missing_profiles": missing,
+        "existing_draft": existing[0] if existing else None,
+        "models": models,
+        "production_enabled": False,
+        "tax_review_required": True,
+    }
+
+
 async def prepare_order(db, tenant, actor, order_id, payload):
+    readiness = await order_readiness(db, tenant, order_id)
+    if readiness["existing_draft"]:
+        draft = readiness["existing_draft"]
+        if draft["model"] != payload.model or draft["order_revision"] != readiness["order_revision"]:
+            raise HTTPException(
+                409,
+                "Já existe um rascunho para outra versão ou modelo deste pedido. Revise o histórico fiscal.",
+            )
+        return draft
+    selected = next((item for item in readiness["models"] if item["model"] == payload.model), None)
+    if selected is None or not selected["can_prepare"]:
+        reason = selected["blockers"][0]["message"] if selected and selected["blockers"] else "Modelo fiscal indisponível."
+        raise HTTPException(409, reason)
     est = await establishment(db, tenant)
     if payload.model not in est["data"]["models"]:
         raise HTTPException(422, "Selecione o modelo na configuração do estabelecimento.")

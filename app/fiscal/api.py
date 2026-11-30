@@ -106,6 +106,11 @@ async def create_draft(
     return await run(actor, tenant_id, store.prepare_order, order_id, payload, write=True, publish=True)
 
 
+@router.get("/orders/{order_id}/readiness")
+async def order_readiness(tenant_id: UUID, order_id: UUID, actor: Actor = Depends(authenticate)):
+    return await run(actor, tenant_id, store.order_readiness, order_id, publish=True)
+
+
 async def body_json(request, limit):
     data = bytearray()
     async for chunk in request.stream():

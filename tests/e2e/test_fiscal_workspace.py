@@ -18,6 +18,11 @@ PAYLOAD = """    if(path.includes('/delivery/fiscal')){
         return {settings:window.fiscalStore,configured:!!window.fiscalStore.revision,profiles:[],series:[],vault_ready:false};
       }
       const id='20000000-0000-4000-8000-000000000002';
+      if(path.endsWith('/orders/'+id+'/readiness'))return {order_id:id,order_revision:1,order_status:'confirmed',
+        sales_channel:'counter',mode:'counter',items:1,missing_profiles:[],existing_draft:null,
+        production_enabled:false,tax_review_required:true,models:[
+          {model:'65',can_prepare:false,blockers:[{code:'model_disabled',message:'Modelo não habilitado no estabelecimento.'}]},
+          {model:'55',can_prepare:true,blockers:[],homologation_series:{series:1,next_number:10}}]};
       const check={requested_at:'2026-11-29T10:00:00-04:00',recorded_at:'2026-11-29T10:00:01-04:00',quantity:1,code:'111'};
       if(path.endsWith('/open-manifests'))return {...check,documents:[{access_key:'7'.repeat(44),protocol:'143000000000001'}]};
       const sale={id,model:'55',order_id:id,total_cents:100,homologation_state:'authorized',cancelled_homologation:true};
@@ -136,6 +141,16 @@ def test_fiscal_workspace(engine, width, theme):
             assert manifest_detail.get_by_text("143000000000001", exact=True).is_visible()
             assert manifest_detail.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
             manifest_detail.get_by_role("button", name="Fechar", exact=True).click()
+            page.evaluate("""id=>{const button=document.createElement('button');button.type='button';
+              button.dataset.osAction='delivery-fiscal-order';button.dataset.order=id;
+              button.textContent='Abrir fiscal do pedido';document.querySelector('#osPageBody').append(button);}""", "20000000-0000-4000-8000-000000000002")
+            page.get_by_role("button", name="Abrir fiscal do pedido").click()
+            review = page.locator("#osDialog")
+            review.get_by_role("heading", name="Preparar documento fiscal").wait_for()
+            assert review.locator('select[name="model"] option').all_text_contents() == ["NF-e"]
+            review.get_by_text("A tributação da operação continua sujeita à revisão responsável", exact=False).wait_for()
+            assert review.evaluate("el=>el.scrollWidth<=el.clientWidth+2")
+            review.get_by_role("button", name="Fechar", exact=True).click()
             assert page.evaluate("document.documentElement.scrollWidth") <= width + 2
             assert not issues, issues
         finally:
