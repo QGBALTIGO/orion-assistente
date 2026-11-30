@@ -170,11 +170,15 @@ async def sample_database(cases, done, peaks, resources):
                 pass
 
 
-async def client_conversation(case, index, clients, gate, timing, counters, outcomes, faults):
+def customer_profile(index):
+    return (index // 2 + index % 2) % 9
+
+
+async def client_conversation(case, index, clients, gate, timing, counters, outcomes, faults, deferred):
     # The same phone appears in two distinct businesses. Each run has new phones
     # and names, so neither identity nor a completed cart can leak across rounds.
     phone = f"55679{clients * 1000 + index // 2:08d}"
-    profile = (index // 2 + index % 2) % 9
+    profile = customer_profile(index)
     title = "Cliente " + "".join(chr(97 + int(ch)) for ch in str(clients * 1000 + index))
     water_quantity = 1 + index % 3
     sequence = 0
@@ -232,11 +236,14 @@ async def client_conversation(case, index, clients, gate, timing, counters, outc
         assert "CONFIRMO" in summary, (profile, summary)
         await duplicate(frame)
         answer, confirmed = await step("confirmo")
-        assert "registrado" in answer.lower(), answer
+        if "limite de pedidos em andamento" in answer and "rever resumo" in answer:
+            deferred[case.tenant] += 1
+        else:
+            assert "registrado" in answer.lower(), answer
+            outcomes[(case.tenant, "+" + phone)] = (
+                title, case.price * water_quantity + (case.ice_price if ice else 0),
+                water_quantity, int(ice))
         await duplicate(confirmed)
-        outcomes[(case.tenant, "+" + phone)] = (
-            title, case.price * water_quantity + (case.ice_price if ice else 0),
-            water_quantity, int(ice))
     elif profile == 5:
         await step("atendente")
         silent, frame = await step("oi", admit_only=True)
@@ -279,10 +286,17 @@ async def client_conversation(case, index, clients, gate, timing, counters, outc
     counters["completed_conversations"] += 1
 
 
-async def verify_orders(cases, expected):
+async def verify_orders(cases, expected, previous, attempts, deferred):
     for case in cases:
         want = {phone: values for (tenant, phone), values in expected.items() if tenant == case.tenant}
         async with case.ctx.migration.connect() as conn:
+            # A full shop may decline a purchase. Derive how many must succeed
+            # from its stored operator configuration and the scripted demand.
+            limit = await conn.scalar(text("""SELECT (settings->>'max_open_orders')::integer
+                FROM delivery_storefronts WHERE tenant_id=:t"""), {"t": case.tenant})
+            admitted = min(attempts[case.tenant], max(0, limit - previous[case.tenant]))
+            assert len(want) == previous[case.tenant] + admitted
+            assert deferred[case.tenant] == attempts[case.tenant] - admitted
             rows = (await conn.execute(text("""SELECT q.contact_e164,q.customer_name,q.total_cents,
                     o.payment_status,o.status,d.intake_channel,cu.whatsapp_e164
                 FROM commercial_orders o
@@ -307,13 +321,16 @@ async def run_round(cases, clients, orders, cache):
     done, gate = asyncio.Event(), asyncio.Event()
     timing, counters, faults, peaks = defaultdict(list), Counter(), Counter(), Counter()
     baseline = len(orders)
+    previous = Counter(tenant for tenant, _ in orders)
+    attempts = Counter(cases[i % 2].tenant for i in range(clients) if customer_profile(i) in {2, 3, 4})
+    deferred = Counter()
     postgres_resources = {}
     monitor = asyncio.create_task(sample_database(cases, done, peaks, postgres_resources))
     peers = asyncio.create_task(renew_peer_leases(cases, done))
     redis_before = await cache.info()
     cpu_start, clock = process_time(), perf_counter()
     tasks = [asyncio.create_task(client_conversation(cases[i % 2], i, clients,
-                              gate, timing, counters, orders, faults)) for i in range(clients)]
+                              gate, timing, counters, orders, faults, deferred)) for i in range(clients)]
     gate.set()
     try:
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -326,7 +343,7 @@ async def run_round(cases, clients, orders, cache):
     errors = [str(item)[:350] for item in results if isinstance(item, BaseException)][:3]
     db_ok = True
     try:
-        await verify_orders(cases, orders)
+        await verify_orders(cases, orders, previous, attempts, deferred)
     except AssertionError as exc:
         db_ok = False
         errors.append("independent SQL verifier: " + str(exc)[:250])
@@ -336,7 +353,8 @@ async def run_round(cases, clients, orders, cache):
         pg_use.update(cpu_seconds=round(postgres_resources["cpu_at_end"] - postgres_resources["cpu_at_start"], 3),
                       peak_sampled_pss_mib=round(postgres_resources["peak_sampled_pss_mib"], 2))
     redis_cpu = sum(redis_after[k] - redis_before[k] for k in ("used_cpu_sys", "used_cpu_user"))
-    return {"clients": clients, "orders_committed": len(orders)-baseline, "simulation": dict(counters),
+    return {"clients": clients, "orders_committed": len(orders)-baseline, "checkout_attempts": sum(attempts.values()),
+            "capacity_deferred": sum(deferred.values()), "simulation": dict(counters),
             "fault_outcomes": dict(faults), "seconds": round(elapsed, 3),
             "attempted_inbound_per_s": round(counters["inbound_requests"] / elapsed, 2),
             "latency_ms": {k: percentiles(v) for k,v in timing.items()},

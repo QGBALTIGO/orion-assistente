@@ -6,7 +6,7 @@ from time import monotonic
 log = logging.getLogger("orion.delivery.conversation")
 STAGES = frozenset({
     "name", "mode", "receiving_blocked", "address", "payment", "change", "exchange",
-    "confirm", "offer", "schedule", "split_recipient", "split_verify_address",
+    "confirm", "offer", "capacity_wait", "schedule", "split_recipient", "split_verify_address",
     "exchange_alternative", "repeat_offer", "choices", "quantity_for",
 })
 MEDIA = frozenset({"audio", "image", "document", "video", "sticker", "location", "live_location"})
@@ -34,6 +34,8 @@ def transition(started, previous, current, *, kind, receipt=False, muted=False, 
         decision = "transcription_requested"
     elif current.get("paused"):
         decision = "handoff"
+    elif next_stage == "capacity_wait":
+        decision = "store_at_capacity"
     elif current.get("question_attempts", 0) >= 2:
         decision = "question_recovery"
     elif current.get("receiving_block"):

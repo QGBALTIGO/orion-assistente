@@ -592,6 +592,8 @@ async def next_step(db, tenant, shop, items, state, phone):
     if state["payment_preference"] == "cash" and "change_for_cents" not in state:
         state["stage"] = "change"
         return state_question("change",state,shop,items),state
+    if state.get("stage") == "capacity_wait" and await store.checkout_at_capacity(db, tenant, shop):
+        return "Ainda estamos sem vaga para registrar o pedido. Guardei seu carrinho para você rever mais tarde.", state
     try:
         draft = store.CheckoutDraft.model_validate({key:state[key] for key in store.CheckoutDraft.model_fields if key in state})
         estimate, _, logistics = await store.prepare_checkout(db,tenant,shop,draft,source="whatsapp")
@@ -900,6 +902,11 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
             try:
                 async with db.begin_nested():
                     result = await store.save_checkout(db,tenant,shop,proposal,source="whatsapp")
+            except store.CheckoutAtCapacity:
+                draft = cart_edits.without_offer(state)
+                draft["stage"] = "capacity_wait"
+                return ("A loja chegou ao limite de pedidos em andamento. Guardei seu carrinho. "
+                        "Para consultar a disponibilidade depois, escreva *rever resumo*."), draft
             except (HTTPException, ValidationError) as error:
                 if isinstance(error, HTTPException) and (recovered := destination.coverage_error(error, state)):
                     return recovered
@@ -950,6 +957,10 @@ async def _answer(db, tenant, phone, body, state, summary_delivered):
         return progress.clarify("Qual é o valor que você vai entregar em dinheiro? Pode dizer o valor da nota ou “sem troco”.", state)
     elif stage=="offer" and (affirmative(body) or value in {"ver resumo", "rever resumo", "refazer resumo"}):
         pass
+    elif stage == "capacity_wait" and (affirmative(body) or value in {
+            "confirmo", "rever resumo", "ver resumo", "refazer resumo", "revisar", "tentar de novo",
+            "tentar novamente", "tenta de novo", "ja tem vaga", "tem vaga agora", "tem vaga"}):
+        return await next_step(db, tenant, shop, items, state, phone)
     else:
         indexed = {str(row["variant_id"]): row for row in items}
         plan = interpret_items(body, items)

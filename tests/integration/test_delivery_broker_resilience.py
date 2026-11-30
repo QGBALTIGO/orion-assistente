@@ -83,6 +83,45 @@ async def to_confirmation(case, phone):
     assert "CONFIRMO" in reply
 
 
+async def test_shop_at_capacity_preserves_cart_until_explicit_retry(delivery_device):
+    case = delivery_device
+    first, second = "5567900000691", "5567900000692"
+
+    async def capacity(limit, revision):
+        async with case.ctx.runtime() as db, tenant_transaction(db, case.tenant):
+            await delivery_storefront.save_store(db, case.tenant,
+                TenantAccess("owner", case.ctx.actor.account_id), delivery_storefront.Storefront(
+                    revision=revision, slug="broker-qa-" + case.tenant.hex[:12], title="Distribuidora QA",
+                    enabled=False, allow_pickup=True, max_open_orders=limit,
+                    pickup_details="Depósito de testes", payment_methods=["cash", "pix"], items=[]))
+
+    async def ledger():
+        async with case.ctx.migration.connect() as db:
+            return (await db.execute(text("""SELECT (SELECT count(*) FROM commercial_orders
+                WHERE tenant_id=:t),reserved_quantity FROM commercial_inventory
+                WHERE tenant_id=:t AND variant_id=:v"""), {"t":case.tenant,"v":case.water})).one()
+
+    await capacity(1, 1)
+    await to_confirmation(case, first)
+    await to_confirmation(case, second)
+    assert "registrado" in (await send(case, first, "confirmo")).lower()
+    saturated = await send(case, second, "confirmo")
+    assert "limite de pedidos" in saturated and "rever resumo" in saturated, saturated
+    assert await ledger() == (1, 1)
+    still_full = await send(case, second, "rever resumo")
+    assert "CONFIRMO" not in still_full and "vaga" in still_full.lower(), still_full
+    assert await ledger() == (1, 1)
+    await capacity(2, 2)
+    review = await send(case, second, "rever resumo")
+    assert "CONFIRMO" in review and "11,90" in review and "dinheiro" in review.lower(), review
+    assert await ledger() == (1, 1)
+    ids = {"message_id": "capacity-resumed", "event_id": "capacity-resumed"}
+    assert "registrado" in (await send(case, second, "confirmo", **ids)).lower()
+    retry = await event(case, phone=second, text="confirmo", **ids)
+    assert retry["duplicate"] and not retry["effects"]
+    assert await ledger() == (2, 2)
+
+
 async def test_contact_local_provider_ids_do_not_suppress_another_customer(delivery_device):
     c = delivery_device
     ids = dict(message_id="shared-by-two-conversations", event_id="shared-event-id")

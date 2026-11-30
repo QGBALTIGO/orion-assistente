@@ -639,6 +639,21 @@ async def public_quote(slug: str, payload: CheckoutDraft, request: Request):
     })
 
 
+class CheckoutAtCapacity(HTTPException):
+    def __init__(self):
+        super().__init__(429, "A loja está atendendo muitos pedidos. Tente novamente em instantes.",
+                         headers={"Retry-After": "60"})
+
+
+async def checkout_at_capacity(db, tenant, shop):
+    opened = (await db.execute(text("""
+        SELECT count(*) FROM delivery_storefront_orders s
+        JOIN commercial_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
+        WHERE s.tenant_id=:tenant AND o.status IN ('confirmed','dispatched')
+    """), {"tenant": tenant})).scalar_one()
+    return opened >= shop["max_open_orders"]
+
+
 async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
     from app import delivery_manual_pix as manual_pix
     async def write():
@@ -646,14 +661,8 @@ async def save_checkout(db, tenant, shop, payload, *, source="storefront"):
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope,0))"),
                          {"scope": f"delivery-storefront-checkout:{tenant}"})
         await require_operational_ready(db, tenant, "product_orders")
-        open_orders = (await db.execute(text("""
-            SELECT count(*) FROM delivery_storefront_orders s
-            JOIN commercial_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
-            WHERE s.tenant_id=:tenant AND o.status IN ('confirmed','dispatched')
-        """), {"tenant": tenant})).scalar_one()
-        if open_orders >= shop["max_open_orders"]:
-            raise HTTPException(429, "A loja está atendendo muitos pedidos. Tente novamente em instantes.",
-                                headers={"Retry-After": "60"})
+        if await checkout_at_capacity(db, tenant, shop):
+            raise CheckoutAtCapacity()
         stamp, signature = payload.quote.split(".")
         expires = int(stamp)
         now = commerce.now_utc()
