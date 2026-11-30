@@ -6,7 +6,6 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from app.delivery_logistics import check_schedule, get_policy
-from app.delivery_storefront import schedule_options
 from app.qr_commerce_understanding import norm
 
 WEEKDAYS = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
@@ -63,6 +62,8 @@ async def select(db, tenant, shop, state, choice, now):
     if choice.get("immediate"):
         draft["mode"] = "delivery"
         return None, draft
+    from app.delivery_storefront import schedule_options
+
     policy = await get_policy(db, tenant)
     options = schedule_options(policy, shop, now) if policy["coverage_mode"] == "areas" else []
     zone = ZoneInfo(shop["timezone"])
