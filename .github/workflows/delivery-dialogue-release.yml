@@ -29,6 +29,7 @@ jobs:
         ports: ['6379:6379']
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
+      ORION_COMBINED_FISCAL: ${{ github.ref == 'refs/heads/codex/delivery-imagem-20261130-combinada' }}
       API_BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:121f48cd09cb2a2dd923eef5edf3e826bc3f842f5ea6c4e1553ceb131dc34386
       BRIDGE_BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:4580a86c16bb345fa4a25c937d9e025ad4359b871a5b09b416dd6c7d539d7c10
       API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:atendimento-${{ github.sha }}
@@ -58,8 +59,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/runtime
-          python scripts/package_delivery_dialogue_candidate.py --service api --base-image "$API_BASE" --base-ref 00e2948286b7700e173b64197d929e76e804120c --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json
-          python scripts/package_delivery_dialogue_candidate.py --service bridge --base-image "$BRIDGE_BASE" --base-ref 6c0b1c6d8a74d0f7bd2c8be5d9b61e383bdc543c --revision "$GITHUB_SHA" --tag "$BRIDGE_IMAGE" --manifest artifacts/runtime/bridge-files.json
+          if [[ "$ORION_COMBINED_FISCAL" == true ]]; then
+            python scripts/package_delivery_fiscal_candidate.py --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json
+          else
+            python scripts/package_delivery_dialogue_candidate.py --service api --base-image "$API_BASE" --base-ref 00e2948286b7700e173b64197d929e76e804120c --revision "$GITHUB_SHA" --tag "$API_IMAGE" --manifest artifacts/runtime/api-files.json
+          fi
+          if [[ "$ORION_COMBINED_FISCAL" == true ]]; then
+            approved_bridge=ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:978fc32cd4517b7963dede23ed03b7d083018d497ef2d7f5050e7df2bae89ecb
+            docker pull --platform linux/amd64 "$approved_bridge"
+            approved_rev=c61320a81aafe91df2244595d06fa2ff8d627869
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$approved_bridge")" = "$approved_rev"
+            printf 'FROM %s\nLABEL org.opencontainers.image.revision="%s"\n' "$approved_bridge" "$GITHUB_SHA" | docker build --platform linux/amd64 --tag "$BRIDGE_IMAGE" -
+            test "$(docker image inspect --format '{{json .RootFS.Layers}}' "$approved_bridge")" = "$(docker image inspect --format '{{json .RootFS.Layers}}' "$BRIDGE_IMAGE")"
+            jq -n --arg base "$approved_bridge" --arg source "$approved_rev" --arg revision "$GITHUB_SHA" '{service:"bridge", base_image:$base, base_ref:$source, revision:$revision}' > artifacts/runtime/bridge-files.json
+          else
+            python scripts/package_delivery_dialogue_candidate.py --service bridge --base-image "$BRIDGE_BASE" --base-ref 6c0b1c6d8a74d0f7bd2c8be5d9b61e383bdc543c --revision "$GITHUB_SHA" --tag "$BRIDGE_IMAGE" --manifest artifacts/runtime/bridge-files.json
+          fi
       - name: Preparar gerador de PDFs sintéticos separado da aplicação
         run: python -m pip install --target "$RUNNER_TEMP/orion-runtime-test-deps" --no-deps reportlab==4.4.9 charset-normalizer==3.5.2
       - name: Testar as imagens finais com PostgreSQL e Redis isolados

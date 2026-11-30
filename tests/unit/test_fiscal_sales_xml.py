@@ -9,7 +9,10 @@ from app.fiscal import sales_xml, xml
 
 
 @pytest.mark.parametrize("model", ["55", "65"])
-def test_batch_validation_totals_binding_qr_and_protocol(model):
+def test_batch_validation_totals_binding_qr_and_protocol(model, monkeypatch):
+    from fiscal_fixtures import synthetic_technical_contact
+
+    synthetic_technical_contact(monkeypatch)
     variant = uuid4()
     test_key, cert, _, _ = certificate()
     raw = signed_sale(test_key, cert, variant, model)
@@ -26,6 +29,10 @@ def test_batch_validation_totals_binding_qr_and_protocol(model):
     sale = sales_xml.validate_sale(raw, ISSUER, model, snapshot, 100)
     target, payload = sales_xml.batch(model, raw)
     assert sale.key.encode() in payload and b"indSinc" in payload
+    from app.fiscal import signature
+
+    on_wire = xml.parse(payload).find(".//" + sales_xml.NS + "NFe")
+    assert signature.verify(on_wire, on_wire.find(sales_xml.NS + "infNFe")) == cert
     with pytest.raises(ValueError, match="Valor"):
         sales_xml.validate_sale(raw, ISSUER, model, snapshot, 101)
     with pytest.raises(ValueError, match="itens"):
@@ -96,3 +103,61 @@ def test_batch_validation_totals_binding_qr_and_protocol(model):
     prot.find(ns + "digVal").text = "YWFhYWFhYWFhYWFhYWFhYWFhYWE="
     with pytest.raises(ValueError, match="corresponde"):
         sales_xml.batch_response(soap(target, result), target, sale)
+
+
+def test_software_identity_and_csrt_are_private_and_key_bound(monkeypatch):
+    import base64
+    import hashlib
+
+    from fiscal_fixtures import synthetic_technical_contact
+
+    from app.fiscal.technical_contact import identify
+
+    ns = sales_xml.NS
+    key, cert, _, _ = certificate()
+    info = xml.parse(signed_sale(key, cert, uuid4(), "55")).find(ns + "infNFe")
+    monkeypatch.delenv("ORION_FISCAL_TECHNICAL_CONTACT_MS", raising=False)
+    with pytest.raises(ValueError, match="configurar"):
+        identify(info, fill=True)
+    synthetic_technical_contact(monkeypatch)
+    token = "ONLYSYNTHETICTEST123"
+    monkeypatch.setenv("ORION_FISCAL_CSRT_MS_HOMOLOGATION", token)
+    monkeypatch.setenv("ORION_FISCAL_CSRT_ID_MS_HOMOLOGATION", "01")
+    identify(info, fill=True)
+    data = info.find(ns + "infRespTec")
+    assert (
+        data.findtext(ns + "hashCSRT")
+        == base64.b64encode(
+            hashlib.sha1((token + info.get("Id")[3:]).encode()).digest()
+        ).decode()
+    )
+    assert token.encode() not in etree.tostring(info)
+    data.find(ns + "email").text = "outro@example.test"
+    with pytest.raises(ValueError, match="diverge"):
+        identify(info)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"anp": "123456789"},
+        {"cest": "1234567"},
+        {"gtin": "12345678"},
+        {"tax_unit": "KG"},
+        {"origin": "1"},
+    ],
+)
+def test_review_rejects_product_classification_that_differs_from_xml(values):
+    key, cert, _, _ = certificate()
+    variant = uuid4()
+    raw = signed_sale(key, cert, variant, "55")
+    item = {
+        "variant_id": str(variant),
+        "quantity": 1,
+        "unit_price_cents": 100,
+        "fiscal_profile": {
+            "classification": {"ncm": "00000000", "unit": "UN", **values}
+        },
+    }
+    with pytest.raises(ValueError, match="perfil fiscal|Classificação fiscal"):
+        sales_xml.validate_sale(raw, ISSUER, "55", {"items": [item]}, 100)

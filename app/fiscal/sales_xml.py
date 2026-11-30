@@ -84,6 +84,24 @@ def validate_sale(raw, issuer, model, snapshot, total_cents):
         prod = line.find(NS + "prod")
         profile = item.get("fiscal_profile") or {}
         classification = profile.get("classification") or {}
+        for configured, tag in (
+            ("anp", "comb/cProdANP"),
+            ("cest", "CEST"),
+            ("gtin", "cEAN"),
+            ("tax_unit", "uTrib"),
+        ):
+            expected = classification.get(configured)
+            actual = prod.findtext("/".join(NS + x for x in tag.split("/")), "")
+            if expected and actual.upper() != expected.upper():
+                raise ValueError(
+                    "Classificação fiscal da variação diverge do XML revisado."
+                )
+        origin = classification.get("origin")
+        if (
+            origin is not None
+            and line.findtext(".//" + NS + "ICMS//" + NS + "orig") != origin
+        ):
+            raise ValueError("Origem da mercadoria divergente do perfil fiscal.")
         if (
             prod.findtext(NS + "cProd") != str(item["variant_id"])
             or not classification
@@ -144,7 +162,7 @@ def batch(model, raw):
     etree.SubElement(root, NS + "indSinc").text = "1"
     root.append(xml.parse(raw))
     xml.validate(model, "batch", root)
-    doc = etree.Element(etree.QName(SOAP, "Envelope"), nsmap={"soap12": SOAP})
+    doc = etree.Element(etree.QName(SOAP, "Envelope"), nsmap={None: SOAP})
     body = etree.SubElement(doc, etree.QName(SOAP, "Body"))
     msg = etree.SubElement(
         body,
@@ -230,6 +248,9 @@ def sign_reviewed(raw, private_key, cert, issuer, model, snapshot, total):
             "http://www.dfe.ms.gov.br/nfce/qrcode?p=" + key + "|3|2"
         )
         etree.SubElement(supl, NS + "urlChave").text = "www.dfe.ms.gov.br/nfce/consulta"
+    from app.fiscal.technical_contact import identify
+
+    identify(info, fill=True)
     signature.sign(source, info, private_key, cert)
     result = etree.tostring(source, encoding="UTF-8", xml_declaration=True)
     validate_sale(result, issuer, model, snapshot, total)

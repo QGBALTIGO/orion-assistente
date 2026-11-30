@@ -48,7 +48,11 @@ async def stage(db, tenant, draft_id, raw, signing_certificate, private_key=None
         raw, est["cnpj"], draft["model"], draft["snapshot"], draft["total_cents"]
     )
     root = xml.parse(raw)
-    cert = signature.verify(root, root.find(sales_xml.NS + "infNFe"))
+    from app.fiscal.technical_contact import identify
+
+    signed_info = root.find(sales_xml.NS + "infNFe")
+    identify(signed_info)
+    cert = signature.verify(root, signed_info)
     if cert.fingerprint(hashes.SHA256()) != signing_certificate.fingerprint(
         hashes.SHA256()
     ):

@@ -130,6 +130,13 @@ suite=(
     tests/integration/test_dental_reception_postgres.py::test_reception_operates_without_a_clinical_grant_and_keeps_patient_identity
     tests/unit/test_qr_barber_service_phrases.py tests/unit/test_dental_workspace_context.py
 )
+if [[ "${ORION_COMBINED_FISCAL:-}" == true ]]; then
+    suite+=(
+        tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py
+        tests/unit/test_fiscal_sales_xml.py tests/unit/test_fiscal_events.py
+        tests/unit/test_fiscal_rtc.py tests/integration/test_fiscal_postgres.py
+    )
+fi
 runtime_container=$(docker create -i --network host --workdir /srv/app "${env_api[@]}" \
     -e ORION_DELIVERY_LOAD_CLIENTS=1,5,20,50,100,200,500 -e ORION_DELIVERY_LOAD_REPORT=/tmp/orion-test-evidence/load.json \
     -e ORION_DELIVERY_RECOVERY_REPORT=/tmp/orion-test-evidence/recovery.json -e ORION_SIMULATION_OUTPUT=/tmp/orion-test-evidence/simulation \

@@ -16,11 +16,34 @@ BUYER = "12ABC34501DE35"
 ISSUER = "12345678000195"
 
 
+def manifest_inquiry_reply(code="111", issuer=ISSUER, environment="2", count=1):
+    from lxml import etree
+    from app.fiscal import authorizer, open_manifests
+    from app.fiscal.domain import check_digit
+
+    ns = open_manifests.NS
+    payload = etree.Element(ns + "retConsMDFeNaoEnc", nsmap={None: ns[1:-1]}, versao="3.00")
+    for name, value in (("tpAmb", environment), ("verAplic", "TESTE"), ("cStat", code),
+                        ("xMotivo", "Resposta de teste controlado"), ("cUF", "43")):
+        etree.SubElement(payload, ns + name).text = value
+    for number in range(1, count + 1):
+        base = f"502611{issuer}580010000000011{number:08d}"
+        item = etree.SubElement(payload, ns + "infMDFe")
+        etree.SubElement(item, ns + "chMDFe").text = base + check_digit(base)
+        etree.SubElement(item, ns + "nProt").text = "143000000000001"
+    envelope = etree.Element(etree.QName(authorizer.SOAP, "Envelope"))
+    body = etree.SubElement(envelope, etree.QName(authorizer.SOAP, "Body"))
+    etree.SubElement(body, etree.QName(open_manifests.SERVICE.namespace, "mdfeConsNaoEncResult")).append(payload)
+    return etree.tostring(envelope)
+
+
 def certificate(holder=ISSUER, expired=False):
     now = datetime.now(timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "CA local de teste Orion")])
+    ca_name = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "CA local de teste Orion")]
+    )
 
     def base(name, issuer, public):
         return (
@@ -38,22 +61,31 @@ def certificate(holder=ISSUER, expired=False):
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
-    dn = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Emitente sintético Orion")])
+    dn = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "Emitente sintético Orion")]
+    )
     leaf = (
         base(dn, ca.subject, key.public_key())
         .not_valid_after(now + timedelta(days=-1 if expired else 30))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(
-            x509.KeyUsage(True, True, False, False, False, False, False, None, None), critical=True
+            x509.KeyUsage(True, True, False, False, False, False, False, None, None),
+            critical=True,
         )
         .add_extension(
-            x509.SubjectAlternativeName([x509.OtherName(OID_CNPJ, b"\x04\x0e" + holder.encode())]),
+            x509.SubjectAlternativeName(
+                [x509.OtherName(OID_CNPJ, b"\x04\x0e" + holder.encode())]
+            ),
             critical=False,
         )
         .sign(ca_key, hashes.SHA256())
     )
     pfx = pkcs12.serialize_key_and_certificates(
-        None, key, leaf, [ca], serialization.BestAvailableEncryption(b"fixture-password")
+        None,
+        key,
+        leaf,
+        [ca],
+        serialization.BestAvailableEncryption(b"fixture-password"),
     )
     return key, leaf, ca, pfx
 
@@ -112,7 +144,10 @@ def incoming(key, certificate, recipient=BUYER, environment="2"):
     dest = group(
         info,
         "dest",
-        [("CNPJ", recipient), ("xNome", "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL")],
+        [
+            ("CNPJ", recipient),
+            ("xNome", "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"),
+        ],
     )
     group(dest, "enderDest", address)
     group(dest, "indIEDest").text = "9"
@@ -225,4 +260,85 @@ def signed_sale(key, cert, variant_id, model="55", series=1, number=1, unit_cent
         )
         etree.SubElement(supl, ns + "urlChave").text = "www.dfe.ms.gov.br/nfce/consulta"
     sign(root, info, key, cert)
+    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+
+def event_reply(model, kind, packet, status="135", other_key=None):
+    from app.fiscal import events, xml
+
+    ns = events.NS
+    root = xml.parse(packet)
+    original = root.find(ns + "evento/" + ns + "infEvento")
+    answer = etree.Element(ns + "retEnvEvento", nsmap={None: ns[1:-1]}, versao="1.00")
+
+    def fields(parent, pairs):
+        for k, v in pairs:
+            etree.SubElement(parent, ns + k).text = v
+
+    fields(
+        answer,
+        [
+            ("idLote", root.findtext(ns + "idLote")),
+            ("tpAmb", "2"),
+            ("verAplic", "ORION-TESTE"),
+            ("cOrgao", "50"),
+            ("cStat", "128"),
+            ("xMotivo", "Lote processado em ensaio"),
+        ],
+    )
+    record = etree.SubElement(
+        etree.SubElement(answer, ns + "retEvento", versao="1.00"), ns + "infEvento"
+    )
+    fields(
+        record,
+        [
+            ("tpAmb", "2"),
+            ("verAplic", "ORION-TESTE"),
+            ("cOrgao", "50"),
+            ("cStat", status),
+            ("xMotivo", "Resultado de ensaio fiscal"),
+            ("chNFe", other_key or original.findtext(ns + "chNFe")),
+            ("tpEvento", events.CODES[kind]),
+            ("nSeqEvento", original.findtext(ns + "nSeqEvento")),
+            ("dhRegEvento", "2026-11-29T14:12:00-04:00"),
+            ("nProt", "150000000000002"),
+        ],
+    )
+    target, _ = events.envelope(model, packet)
+    from app.fiscal.authorizer import SOAP
+
+    doc = etree.Element(etree.QName(SOAP, "Envelope"))
+    msg = etree.SubElement(
+        etree.SubElement(doc, etree.QName(SOAP, "Body")),
+        etree.QName(target.namespace, "nfeResultMsg"),
+    )
+    msg.append(answer)
+    return etree.tostring(doc)
+
+
+def synthetic_technical_contact(monkeypatch):
+    import json
+
+    monkeypatch.setenv(
+        "ORION_FISCAL_TECHNICAL_CONTACT_MS",
+        json.dumps(
+            {
+                "cnpj": ISSUER,
+                "contact": "Responsável fictício",
+                "email": "orion@example.test",
+                "phone": "67000000000",
+            }
+        ),
+    )
+
+
+def add_technical_contact(raw, key, cert):
+    from app.fiscal import signature, xml
+    from app.fiscal.technical_contact import identify, NS
+
+    root = xml.parse(raw)
+    root.remove(root.find("{" + signature.DS + "}Signature"))
+    info = root.find(NS + "infNFe")
+    identify(info, fill=True)
+    signature.sign(root, info, key, cert)
     return etree.tostring(root, encoding="UTF-8", xml_declaration=True)

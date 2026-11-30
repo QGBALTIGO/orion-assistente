@@ -59,6 +59,20 @@ async def setup(tenant_id: UUID, actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, store.setup, publish=True)
 
 
+@router.get("/open-manifests")
+async def last_manifest_check(tenant_id: UUID, actor: Actor = Depends(authenticate)):
+    from app.fiscal.open_manifests import latest
+
+    async def fetch(db, tenant):
+        est = await store.establishment(db, tenant)
+        result = await latest(db, tenant, est, include_documents=True)
+        if result is None:
+            raise HTTPException(404, "Nenhuma consulta de MDF-e disponível.")
+        return result
+
+    return await run(actor, tenant_id, fetch, publish=True)
+
+
 @router.put("/setup")
 async def save_setup(tenant_id: UUID, payload: Establishment, actor: Actor = Depends(authenticate)):
     return await run(actor, tenant_id, store.save_setup, payload, write=True, publish=True)
@@ -90,6 +104,11 @@ async def create_draft(
     tenant_id: UUID, order_id: UUID, payload: DraftOrder, actor: Actor = Depends(authenticate)
 ):
     return await run(actor, tenant_id, store.prepare_order, order_id, payload, write=True, publish=True)
+
+
+@router.get("/orders/{order_id}/readiness")
+async def order_readiness(tenant_id: UUID, order_id: UUID, actor: Actor = Depends(authenticate)):
+    return await run(actor, tenant_id, store.order_readiness, order_id, publish=True)
 
 
 async def body_json(request, limit):
@@ -184,6 +203,11 @@ async def homologated_artifact(
 
     async def fetch_document(db, tenant, access):
         key, model, raw = await store.authorized_sale(db, tenant, access, identity)
+        if layout!="xml":
+            from sqlalchemy import text
+            cancelled=await db.scalar(text("""SELECT 1 FROM fiscal_sale_events WHERE tenant_id=:t AND draft_id=:d
+                                      AND kind='cancel' AND state='registered'"""),{"t":tenant,"d":identity})
+            if cancelled:raise HTTPException(409,"Documento cancelado em homologação. Consulte o XML e o evento.")
         if layout != "xml" and ((model == "55" and layout != "a4") or (model == "65" and layout == "a4")):
             raise HTTPException(422, "Formato de impressão incompatível com o modelo.")
         return Response(
@@ -227,6 +251,20 @@ async def export(tenant_id: UUID, start: date, end: date, actor: Actor = Depends
                 "X-Content-Type-Options": "nosniff",
             },
         )
+
+    return await run(actor, tenant_id, download, write=True, publish=True)
+
+
+@router.get("/accounting/homologation.zip")
+async def export_homologation(tenant_id: UUID, start: date, end: date, actor: Actor = Depends(authenticate)):
+    from app.fiscal.accounting import homologation_package
+
+    async def download(db, tenant, access):
+        data = await homologation_package(db, tenant, access, start, end)
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="homologacao-{start}-{end}.zip"',
+            "X-Content-Type-Options": "nosniff",
+        })
 
     return await run(actor, tenant_id, download, write=True, publish=True)
 
@@ -321,3 +359,12 @@ async def lookup_classification(
         return lookup(payload)
 
     return await run(actor, tenant_id, query, publish=True)
+
+@router.get("/drafts/{identity}/events/{kind}/{sequence}.xml")
+async def registered_event(tenant_id: UUID, identity:UUID, kind:Literal["cancel","correction"], sequence:int, actor:Actor=Depends(authenticate)):
+    from app.fiscal.event_store import download
+    async def fetch(db,tenant,access):
+        data=await download(db,tenant,access,identity,kind,sequence)
+        return Response(data,media_type="application/xml",headers={"X-Content-Type-Options":"nosniff",
+            "Content-Disposition":f'attachment; filename="homologacao-{kind}-{sequence}.xml"'})
+    return await run(actor,tenant_id,fetch,write=True,publish=True)

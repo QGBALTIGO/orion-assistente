@@ -52,13 +52,17 @@ def service(model: str, by_key: bool) -> Service:
 
 def envelope(model, key=None):
     target = service(model, bool(key))
+    return target, soap_message(target, xml.parse(xml.query_xml(model, "2", key)))
+
+
+def soap_message(target, payload):
     envelope = etree.Element(etree.QName(SOAP, "Envelope"), nsmap={"soap12": SOAP})
     body = etree.SubElement(envelope, etree.QName(SOAP, "Body"))
     message = etree.SubElement(
         body, etree.QName(target.namespace, target.prefix + "DadosMsg"), nsmap={None: target.namespace}
     )
-    message.append(xml.parse(xml.query_xml(model, "2", key)))
-    return target, etree.tostring(envelope, encoding="utf-8", xml_declaration=True)
+    message.append(payload)
+    return etree.tostring(envelope, encoding="utf-8", xml_declaration=True)
 
 
 @dataclass(frozen=True)
@@ -70,8 +74,7 @@ class Reply:
     authorized: bool
 
 
-def interpret(raw, model, key=None, expected_digest=None):
-    target = service(model, bool(key))
+def response_body(raw, target):
     doc = xml.parse(raw)
     body = doc.find("{%s}Body" % SOAP)
     if doc.tag != "{%s}Envelope" % SOAP or body is None or len(body) != 1:
@@ -88,7 +91,12 @@ def interpret(raw, model, key=None, expected_digest=None):
         or len(wrapper) != 1
     ):
         raise ValueError("Resposta fora do contrato do serviço.")
-    answer = wrapper[0]
+    return wrapper[0]
+
+
+def interpret(raw, model, key=None, expected_digest=None):
+    target = service(model, bool(key))
+    answer = response_body(raw, target)
     xml.validate(model, "response" if key else "service_response", answer)
     family, prefix, _ = xml.FAMILIES[model]
     ns = "{http://www.portalfiscal.inf.br/" + family + "}"

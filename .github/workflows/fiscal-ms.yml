@@ -58,7 +58,7 @@ jobs:
           alembic -n fiscal upgrade head
           alembic -n fleet upgrade head
       - name: PostgreSQL, assinatura, isolamento e regressão
-        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/unit/test_fiscal_sales_xml.py tests/unit/test_fiscal_rtc.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py tests/unit/test_delivery_fleet.py
+        run: python -m pytest -q -ra tests/unit/test_fiscal_core.py tests/unit/test_fiscal_authorizer.py tests/unit/test_fiscal_sales_xml.py tests/unit/test_fiscal_rtc.py tests/unit/test_fiscal_events.py tests/integration/test_fiscal_postgres.py tests/integration/test_delivery_orders_postgres.py tests/integration/test_delivery_reports_postgres.py tests/integration/test_delivery_payments_postgres.py tests/integration/test_delivery_route_batches_postgres.py tests/integration/test_delivery_fleet_postgres.py tests/unit/test_delivery_fleet.py
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io

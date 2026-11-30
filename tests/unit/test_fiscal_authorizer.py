@@ -15,6 +15,22 @@ from app.fiscal import authorizer, xml
 from fiscal_fixtures import certificate, incoming
 
 
+def test_open_mdfe_contract_and_invalid_responses():
+    from app.fiscal import open_manifests
+    from fiscal_fixtures import ISSUER, manifest_inquiry_reply
+
+    request = xml.parse(open_manifests.request(ISSUER))
+    assert request.findtext(".//" + open_manifests.NS + "CNPJ") == ISSUER
+    assert request.findtext(".//" + open_manifests.NS + "tpAmb") == "2"
+    assert len(open_manifests.read(manifest_inquiry_reply(count=2), ISSUER)[1]) == 2
+    assert open_manifests.read(manifest_inquiry_reply("112", count=0), ISSUER) == ("112", {})
+    assert open_manifests.read(manifest_inquiry_reply("656", count=0), ISSUER) == ("656", {})
+    for raw in (manifest_inquiry_reply(environment="1"), manifest_inquiry_reply(count=0),
+                manifest_inquiry_reply("112", count=1), manifest_inquiry_reply(issuer="11222333000181")):
+        with pytest.raises(ValueError):
+            open_manifests.read(raw, ISSUER)
+
+
 def soap(target, answer):
     root = etree.Element(etree.QName(authorizer.SOAP, "Envelope"), nsmap={"s": authorizer.SOAP})
     body = etree.SubElement(root, etree.QName(authorizer.SOAP, "Body"))

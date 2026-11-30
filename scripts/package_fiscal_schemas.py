@@ -38,7 +38,11 @@ def package(paths):
         ]
         if family == "nfe":
             names.extend(["enviNFe","retEnviNFe"])
+        if family == "mdfe":
+            names.extend(["consMDFeNaoEnc", "retConsMDFeNaoEnc"])
         queue = [name + "_v" + version + ".xsd" for name in names]
+        if family == "nfe":
+            queue.extend(name + "_v1.00.xsd" for name in ("envEventoCancNFe", "retEnvEventoCancNFe","procEventoCancNFe","envCCe","retEnvCCe","procCCeNFe"))
         while queue:
             name = queue.pop()
             if Path(name).name != name:
