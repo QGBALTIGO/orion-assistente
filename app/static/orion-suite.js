@@ -129,6 +129,7 @@
   const deliveryCreditRoute='vendas-prazo-delivery';
   const deliveryFiscalRoute='fiscal-delivery';
   const deliveryReportRoute='relatorio-delivery';
+  const deliveryFleetRoute='frota-delivery';
   const deliveryLogisticsRoute='logistica-delivery';
   const deliveryCouriersRoute='entregadores-delivery';
   const deliveryStoreRoute='loja-delivery';
@@ -140,12 +141,13 @@
   routeNames[deliveryCreditRoute]='Vendas a prazo';
   routeNames[deliveryFiscalRoute]='Fiscal';
   routeNames[deliveryReportRoute]='Relatórios';
+  routeNames[deliveryFleetRoute]='Controle de Frota';
   routeNames[deliveryLogisticsRoute]='Logística';
   routeNames[deliveryCouriersRoute]='Entregadores';
   routeNames[deliveryStoreRoute]='Loja rápida';
   routeNames[deliveryWhatsAppRoute]='Conectar WhatsApp';
   routeNames[deliveryDashboardRoute]='Dashboard';
-  const deliveryRoutes=[deliveryFiscalRoute,deliveryDashboardRoute,deliveryCatalogRoute,deliveryOrdersRoute,deliveryDispatchRoute,deliveryContainersRoute,deliveryCreditRoute,deliveryReportRoute,deliveryLogisticsRoute,deliveryCouriersRoute,deliveryStoreRoute,deliveryWhatsAppRoute];
+  const deliveryRoutes=[deliveryFiscalRoute,deliveryDashboardRoute,deliveryCatalogRoute,deliveryOrdersRoute,deliveryDispatchRoute,deliveryContainersRoute,deliveryCreditRoute,deliveryReportRoute,deliveryFleetRoute,deliveryLogisticsRoute,deliveryCouriersRoute,deliveryStoreRoute,deliveryWhatsAppRoute];
   const mainNav=[['verificador-numeros','check'],['link-whatsapp','link'],['contatos','users'],['grupos-contatos','list'],['dispositivos','phone'],['chatbot','bot'],['testar-chatbot','flask'],['templates','layers'],['mensagens-enviadas','fileCheck'],['diagnosticos','activity'],['campanhas','megaphone'],['programadas','calendarClock'],['massa','broadcast'],['enviar-mensagem','send'],['aquecimento','flame'],['evitar-banimento','shieldCheck'],['resolver-banimento','shieldAlert'],['extrator-contatos','usersSearch'],['adicionar-ao-grupo','userPlus'],['dashboard','dashboard'],['agenda','calendar'],['clientes','users'],['clinica','tooth'],['pacientes-odonto','users'],['proteses-odonto','prosthesis'],['estoque-odonto','box'],['vendas-odonto','layers'],['ajustes-odonto','settings'],['inbox','chat'],['servicos','scissors'],['funcionarios','badgeUser'],['financeiro','wallet'],['desempenho','chart'],['marketing','sparkles'],['site','globe'],['fidelizacao','gift'],['consultor','brain'],['plano','credit'],['configuracoes','settings']];
   const subscriptionNavigation=[
     ['Gestão',['dashboard']],
@@ -210,6 +212,7 @@
   const routePermitted=route=>{
     if(route===deliveryWhatsAppRoute)return deliveryPreview()&&tenant()?.role==='owner'&&state.bridge.user?.role==='member'&&!state.bridge.user?.maintenance?.active&&permitted('devices.manage');
     if(route===deliveryFiscalRoute)return deliveryPreview()&&writable(true)&&state.entitlements?.fiscal_workspace===true;
+    if(route===deliveryFleetRoute)return deliveryPreview()&&permitted('finance.basic');
     if(deliveryRoutes.includes(route))return deliveryPreview();
     if(affiliateWorkspace())return affiliatePanelRoute(route)||route==='afiliados-whatsapp'&&affiliateDevices()||['novidades','ajuda','member'].includes(route)||
       route==='configuracoes'&&permitted('account.manage')||route==='perfil'&&appLayoutEnabled();
@@ -509,7 +512,7 @@
     const delivery=deliveryPreview()&&state.route!=='dashboard-delivery';
     const symbols={'pedidos-delivery':'deliveryReceipt','entregas-delivery':'deliveryTruck','produtos-delivery':'box',
       'vasilhames-delivery':'deliveryVessel','vendas-prazo-delivery':'deliveryDeferred','relatorio-delivery':'chart','fiscal-delivery':'fileCheck',
-      'logistica-delivery':'deliveryRoute','entregadores-delivery':'users','loja-delivery':'deliveryStorefront','whatsapp-delivery':'phone',
+      'logistica-delivery':'deliveryRoute','entregadores-delivery':'users','loja-delivery':'deliveryStorefront','whatsapp-delivery':'phone','frota-delivery':'deliveryTruck',
       clientes:'users',financeiro:'wallet',inbox:'chat',configuracoes:'settings'};
     const symbol=delivery?symbols[state.route]:null;
     return '<div class="os-title-row'+(symbol?' os-delivery-title':'')+'"><div>'+
@@ -728,7 +731,7 @@
     }else if(delivery){
       nav+=navGroup('Gestão',[[deliveryDashboardRoute,'dashboard'],[deliveryOrdersRoute,'deliveryReceipt'],[deliveryDispatchRoute,'deliveryTruck'],[deliveryCouriersRoute,'users'],[deliveryCatalogRoute,'box'],[deliveryContainersRoute,'deliveryVessel'],['clientes','users'],...(routePermitted(deliveryFiscalRoute)?[[deliveryFiscalRoute,'fileCheck']]:[])]);
       nav+=navGroup('Atendimento',[[deliveryStoreRoute,'deliveryStorefront'],[deliveryWhatsAppRoute,'phone'],['inbox','chat']]);
-      nav+=navGroup('Financeiro',[[deliveryCreditRoute,'deliveryDeferred'],['financeiro','wallet'],[deliveryReportRoute,'chart']]);
+      nav+=navGroup('Financeiro',[[deliveryCreditRoute,'deliveryDeferred'],['financeiro','wallet'],[deliveryFleetRoute,'deliveryTruck'],[deliveryReportRoute,'chart']]);
       nav+=navGroup('Administração',[[deliveryLogisticsRoute,'deliveryRoute'],['configuracoes','settings']]);
     }else if(barbershop){
       for(const [heading,items] of barbershopNavigation)nav+=navGroup(heading,items,route=>routeNames[route]);
@@ -1077,6 +1080,7 @@
     if(state.route===deliveryCreditRoute)html='<div id="osPageBody">'+loading('Carregando vendas a prazo…')+'</div>';
     if(state.route===deliveryFiscalRoute)html='<div id="osPageBody">'+loading('Carregando documentos fiscais…')+'</div>';
     if(state.route===deliveryReportRoute)html='<div id="osPageBody">'+loading('Carregando o relatório…')+'</div>';
+    if(state.route===deliveryFleetRoute)html='<div id="osPageBody">'+loading('Carregando Controle de Frota…')+'</div>';
     if(state.route===deliveryLogisticsRoute)html='<div id="osPageBody">'+loading('Carregando logística…')+'</div>';
     if(state.route===deliveryCouriersRoute)html='<div id="osPageBody">'+loading('Carregando entregadores…')+'</div>';
     if(state.route===deliveryStoreRoute)html='<div id="osPageBody">'+loading('Carregando loja…')+'</div>';
@@ -1278,7 +1282,9 @@
     const choices=[['all','Todos'],['income','Entradas'],['expense','Saídas'],['pending','Pendentes']];
     const selected=f.financeStatus==='pending'&&!f.financeKind?'pending':!f.financeStatus&&f.financeKind?f.financeKind:!f.financeStatus&&!f.financeKind?'all':'';
     const shortcuts=deliveryFinanceSegments(choices,selected,'finance-quick-filter','data-finance-filter','Tipo de lançamento',true);
-    const filters='<div id="osFinanceFilters" class="os-filter-row os-finance-filters'+(f.financeFiltersOpen?'':' hidden')+'"><select id="osFinanceKind" aria-label="Tipo"><option value="">Todos os tipos</option><option value="income"'+(f.financeKind==='income'?' selected':'')+'>Receitas</option><option value="expense"'+(f.financeKind==='expense'?' selected':'')+'>Despesas</option></select><select id="osFinanceStatus" aria-label="Situação"><option value="">Todos os status</option>'+['paid','pending','cancelled'].map(v=>'<option value="'+v+'"'+(f.financeStatus===v?' selected':'')+'>'+statusLabels[v]+'</option>').join('')+'</select>'+button('Limpar','finance-clear-filters','os-outline os-small','refresh')+'</div>';
+    const filters='<div id="osFinanceFilters" class="os-filter-row os-finance-filters'+(f.financeFiltersOpen?'':' hidden')+'"><select id="osFinanceKind" aria-label="Tipo"><option value="">Todos os tipos</option><option value="income"'+(f.financeKind==='income'?' selected':'')+'>Receitas</option><option value="expense"'+(f.financeKind==='expense'?' selected':'')+'>Despesas</option></select><select id="osFinanceStatus" aria-label="Situação"><option value="">Todos os status</option>'+['paid','pending','cancelled'].map(v=>'<option value="'+v+'"'+(f.financeStatus===v?' selected':'')+'>'+statusLabels[v]+'</option>').join('')+'</select>'+
+      (routePermitted(deliveryFleetRoute)?'<label class="os-check"><input id="osFinanceFleetOnly" type="checkbox" '+(f.financeFleetOnly?'checked':'')+'> Despesas da frota</label>':'')+
+      button('Limpar','finance-clear-filters','os-outline os-small','refresh')+'</div>';
     const ledger=deliveryFinancePanel('ledger','Lançamentos',number(data.total).toLocaleString('pt-BR')+' registro(s) no filtro',
       '<div class="odd-period-form">'+shortcuts+'</div>'+filters+(list.length?financeTable(data):empty('wallet','Nenhum lançamento encontrado','Registre uma entrada ou saída ou altere os filtros.')),
       button('Filtros','finance-filters','os-outline os-small','settings','aria-expanded="'+(f.financeFiltersOpen?'true':'false')+'" aria-controls="osFinanceFilters"'),true);
@@ -1314,7 +1320,8 @@
       f.financeReceivables=false;
       const history=f.financeTab==='history';
       const [entries,summary]=await Promise.all([
-        request(mgmt('/finance?'+query({start_date:f.periodStart,end_date:f.periodEnd,kind:history?'':f.financeKind,status:history?'':f.financeStatus,limit:100,offset:f.financeOffset||0}))),
+        request(mgmt('/finance?'+query({start_date:f.periodStart,end_date:f.periodEnd,kind:history?'':f.financeKind,status:history?'':f.financeStatus,
+          fleet_only:f.financeFleetOnly&&routePermitted(deliveryFleetRoute)?'true':'',limit:100,offset:f.financeOffset||0}))),
         request(mgmt('/finance/summary?'+periodQuery()))
       ]);
       if(!current(c))return;
@@ -1420,6 +1427,14 @@
     };
   }
 
+  function deliveryFleetView(c){
+    const shared=deliveryView(c),href=path=>mgmt('/finance/fleet'+path);
+    return {...shared,href,call:(path,method,data)=>request(href(path),method,data),
+      allowed:()=>current(c)&&routePermitted(deliveryFleetRoute),dialog:()=>$('osDialog'),
+      ui:{...shared.ui,categoryTotals},editExpense:(record,vehicle,maintenance=false)=>
+        showFinance('expense',record,{vehicle,maintenance,required:true})};
+  }
+
   function openFromDeliveryDashboard(page,{day='',lowStock=false}={}){
     const destinations={orders:deliveryOrdersRoute,deliveries:deliveryDispatchRoute,credit:deliveryCreditRoute,
       stock:deliveryCatalogRoute,store:deliveryStoreRoute};
@@ -1453,6 +1468,10 @@
           call:path=>request(apiPath('/delivery'+path)),exportPath:apiPath('/delivery/reports'),
           allowed:()=>current(c)&&deliveryPreview(),ui:{esc,loading,field,selectField,title,metric,money,fmtDate,dateKey,timeLabel,query,button,icon,empty},
         });
+        break;
+      case deliveryFleetRoute:
+        if(!window.OrionFleetExpenses)throw Error('Atualize o painel para carregar o Controle de Frota.');
+        await window.OrionFleetExpenses.mount({...deliveryFleetView(c),filters:state.filters.deliveryFleet??={}});
         break;
       case deliveryCatalogRoute:
       case deliveryOrdersRoute:
@@ -2876,21 +2895,22 @@
     let html='<div class="os-table-scroll os-finance-table-scroll"><table class="os-table os-finance-data-table os-finance-ledger-table"><thead><tr><th>Descrição</th><th>Data</th><th>Categoria</th><th>Valor</th><th>Status</th><th aria-label="Ações"></th></tr></thead><tbody>'+
       entries.map(e=>{
         const id=esc(e.id),description=esc(financeEntryTitle(e)),isExpense=e.kind==='expense';
-        return '<tr class="os-finance-entry"><td data-label="Descrição" class="os-finance-primary"><strong>'+description+'</strong><small>'+esc(paymentLabels[e.payment_method]||'')+'</small>'+(e.kind==='income'&&e.appointment_id?'<small class="os-receipt-note">'+esc(receiptInfo(e))+'</small>':'')+'</td>'+
+        const fleet=e.fleet_vehicle_id&&window.OrionFleetExpenses;
+        return '<tr class="os-finance-entry"><td data-label="Descrição" class="os-finance-primary"><strong>'+description+'</strong><small>'+esc(paymentLabels[e.payment_method]||'')+'</small>'+(fleet?'<small>'+esc(e.fleet_plate+' · '+e.fleet_vehicle_name)+'</small>':'')+(e.kind==='income'&&e.appointment_id?'<small class="os-receipt-note">'+esc(receiptInfo(e))+'</small>':'')+'</td>'+
           '<td data-label="Data" class="os-finance-date">'+fmtDate(dateKey(new Date(e.received_at||e.occurred_at)))+(history?'<small>Versão '+number(e.version)+'</small>':'')+'</td>'+
           '<td data-label="Categoria" class="os-finance-category">'+esc(e.category||'Geral')+'</td>'+
           '<td data-label="Valor" class="os-finance-value '+(isExpense?'os-negative':'os-positive')+'">'+(isExpense?'− ':'+ ')+money(e.amount_cents)+'</td>'+
-          '<td data-label="Status" class="os-finance-status">'+badge(e.status)+'</td>'+
-          '<td data-label="Ações" class="os-finance-actions-cell"><div class="os-receipt-actions">'+(e.kind==='income'&&e.appointment_id&&e.status!=='cancelled'?'<button type="button" class="os-button os-outline os-small" data-os-receipt="'+id+'">'+(e.status==='pending'&&writable()?'Receber':'Ver')+'</button>':'')+'<button type="button" class="os-icon-button" data-os-finance="'+id+'"  aria-label="Ver lançamento '+description+'">'+icon(writable()?'edit':'chevron')+'</button></div></td></tr>';
+          '<td data-label="Status" class="os-finance-status">'+(fleet&&e.status==='pending'?'<span class="os-badge os-warning">'+esc(fleet.situationLabels[fleet.situation(e)])+'</span>':badge(e.status))+'</td>'+
+          '<td data-label="Ações" class="os-finance-actions-cell"><div class="os-receipt-actions">'+(e.kind==='income'&&e.appointment_id&&e.status!=='cancelled'?'<button type="button" class="os-button os-outline os-small" data-os-receipt="'+id+'">'+(e.status==='pending'&&writable()?'Receber':'Ver')+'</button>':'')+(fleet&&routePermitted(deliveryFleetRoute)?button('Anexos','finance-fleet-documents','os-outline os-small','fileCheck','data-entry="'+id+'"'):'')+'<button type="button" class="os-icon-button" data-os-finance="'+id+'"  aria-label="Ver lançamento '+description+'">'+icon(writable()?'edit':'chevron')+'</button></div></td></tr>';
       }).join('')+'</tbody></table></div>';
     if(number(data.total)>100){const offset=state.filters.financeOffset||0;html+='<div class="os-pagination os-finance-pagination"><span>'+String(offset+1)+'–'+(offset+entries.length)+' de '+number(data.total)+'</span><div class="os-actions">'+button('Anterior','finance-page-prev','os-outline os-small','left',offset?'':'disabled')+button('Próxima','finance-page-next','os-outline os-small','chevron',offset+entries.length<number(data.total)?'':'disabled')+'</div></div>';}
     return html;
   }
   function categoryTotals(items,kind){if(!items?.length)return '<p class="os-finance-empty">Sem '+(kind==='expense'?'despesas':'receitas')+'.</p>';const maximum=Math.max(...items.map(x=>number(x.amount_cents)),1);return '<div class="os-category-list">'+items.slice(0,6).map(x=>'<div><div class="os-summary-row"><span>'+esc(x.category||'Geral')+'</span><strong>'+money(x.amount_cents)+'</strong></div><div class="os-progress"><span style="width:'+number(x.amount_cents)/maximum*100+'%;background:var(--os-'+(kind==='expense'?'danger':'success')+')"></span></div></div>').join('')+'</div>';}
-  function seriesChart(series,keys=[['income_cents','Receitas','success'],['expense_cents','Despesas','danger']]){
+  function seriesChart(series,keys=[['income_cents','Receitas','success'],['expense_cents','Despesas','danger']],tick=date=>String(date||'').slice(8,10)){
     if(!series.length)return '<div class="os-chart-empty" aria-label="Sem movimentações no período"></div>';
     const max=Math.max(1,...series.flatMap(row=>keys.map(([key])=>number(row[key]))));
-    return '<div class="os-chart-legend">'+keys.map(([,label,color])=>'<span><i style="background:var(--os-'+color+')"></i>'+esc(label)+'</span>').join('')+'</div><div class="os-series-scroll"><div class="os-series-chart" style="--os-series-count:'+series.length+'">'+series.map((row,i)=>'<div class="os-series-column">'+keys.map(([key,label,color])=>'<div class="os-series-bar" title="'+esc(fmtDate(row.date)+' · '+label+': '+money(row[key]))+'" aria-label="'+esc(fmtDate(row.date)+' · '+label+': '+money(row[key]))+'" style="height:'+Math.max(0,number(row[key])/max*100)+'%;background:var(--os-'+color+')"></div>').join('')+'<span>'+esc(String(row.date||'').slice(8,10))+'</span></div>').join('')+'</div></div>';
+    return '<div class="os-chart-legend">'+keys.map(([,label,color])=>'<span><i style="background:var(--os-'+color+')"></i>'+esc(label)+'</span>').join('')+'</div><div class="os-series-scroll"><div class="os-series-chart" style="--os-series-count:'+series.length+'">'+series.map(row=>'<div class="os-series-column">'+keys.map(([key,label,color])=>'<div class="os-series-bar" title="'+esc(fmtDate(row.date)+' · '+label+': '+money(row[key]))+'" aria-label="'+esc(fmtDate(row.date)+' · '+label+': '+money(row[key]))+'" style="height:'+Math.max(0,number(row[key])/max*100)+'%;background:var(--os-'+color+')"></div>').join('')+'<span>'+esc(tick(row.date))+'</span></div>').join('')+'</div></div>';
   }
   function renderFinance(data){
     const aggregate=state.data.financeSummary||{},s=aggregate.summary||aggregate,list=rows(data),tab=state.filters.financeTab,income=number(s.income_cents),balance=number(s.balance_cents),dre=state.data.dre?.summary||{},count=number(s.count);
@@ -5712,11 +5732,33 @@
     const content=selectField('Profissional','professional_id',[['','Selecionar'],...pros.filter(p=>p.active).map(p=>[p.id,p.name])],'','required')+selectField('Tipo de bloqueio','block_type',[['hours','Horário específico'],['days','Dia inteiro / Férias']],'hours')+'<div id="osBlockHours" class="os-form">'+field('Data','day','date',selectedDay,'required')+'<div class="os-form-grid">'+field('Início','start_time','time','12:00','required')+field('Fim','end_time','time','13:00','required')+'</div>'+checkField('Repetir este bloqueio','repeat',false)+'<div id="osBlockRepeat" class="os-form hidden">'+selectField('Frequência','frequency',[['daily','Todos os dias'],['weekly','Toda semana (mesmo dia)'],['weekdays','Dias específicos da semana']],'weekly')+'<div id="osBlockWeekdays" class="os-checkbox-chips hidden">'+['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'].map((day,i)=>'<label class="os-check"><input type="checkbox" name="weekdays" value="'+i+'" '+(i===(dayDate(selectedDay).getUTCDay()+6)%7?'checked':'')+'><span>'+day+'</span></label>').join('')+'</div>'+field('Repetir até','until_date','date',repeatUntil.toISOString().slice(0,10))+'<p class="os-help">Ideal para almoço, folga fixa ou treinamento semanal. Depois você pode remover só um dia ou a série inteira.</p></div></div><div id="osBlockDays" class="os-form-grid hidden">'+field('De','from_day','date',selectedDay)+field('Até','to_day','date',selectedDay)+'</div>'+field('Motivo (opcional)','reason','text','','maxlength="200" placeholder="Ex.: Compromisso, folga ou férias"');
     showDialog('block','Bloquear agenda',dialogForm('block',content,'Bloquear horário'),{professionals:pros});
   }
-  function showFinance(kind='expense',record=null){
+  async function showFinance(kind='expense',record=null,fleetOrigin=null){
     const e=record||{},date=(e.received_at||e.occurred_at)?dateKey(new Date(e.received_at||e.occurred_at)):dateKey();
     if(['advance','commission_payment'].includes(e.entry_type)){void showStaffFinance(e.entry_type,e.professional_id,e);return;}
-    const content=(record?financeAppointmentSummary(e):'')+selectField('Tipo','kind',[['expense','Despesa'],['income','Receita']],e.kind||kind)+field('Categoria','category','text',e.category||'Geral','required maxlength="64" list="osFinanceCategories"')+'<datalist id="osFinanceCategories">'+['Geral','Serviços','Produtos','Aluguel','Materiais','Energia','Internet','Manutenção','Outros'].map(x=>'<option value="'+x+'">').join('')+'</datalist><div class="os-form-grid">'+moneyField('Valor (R$)','amount','text',e.amount_cents!=null?currencyInput(e.amount_cents):'','required data-field-min="1" inputmode="decimal" placeholder="0,00"')+field('Data','day','date',date,'required')+'</div>'+field('Descrição','description','text',financeEntryTitle(e),'required maxlength="255" placeholder="Descrição do lançamento"')+'<details class="os-more-fields" '+(record?'open':'')+'><summary>'+icon('credit')+'<span class="os-disclosure-label">Pagamento e observações</span></summary><div class="os-disclosure-body"><div class="os-form" style="margin-top:16px">'+selectField('Forma de pagamento','payment_method',Object.entries(paymentLabels),e.payment_method||'pix')+selectField('Situação','status',[['paid','Pago'],['pending','Pendente'],['cancelled','Cancelado']],e.status||'paid')+textField('Observações','notes',e.notes||'','maxlength="5000"')+'</div></div></details>';
-    showDialog('finance',record?'Editar lançamento':'Novo lançamento',dialogForm('finance',content,'Salvar',record&&writable()?button('Cancelar lançamento','delete-finance','os-ghost','trash'):''),{record});
+    const module=window.OrionFleetExpenses,c=context(),view=deliveryFleetView(c);
+    let fleetConfig;
+    if(module&&view.allowed()&&(!record||(kind==='expense'&&!e.appointment_id&&!e.customer_id&&!e.professional_id))){
+      try{
+        fleetConfig=await module.financeContext(view,record,fleetOrigin?.vehicle,fleetOrigin?.maintenance);
+        fleetConfig.required=Boolean(fleetOrigin?.required||e.fleet_vehicle_id);
+      }catch(error){
+        if(fleetOrigin||e.fleet_vehicle_id){if(current(c))toast(error.message,true);return;}
+      }
+      if(!current(c))return;
+    }
+    const kinds=fleetConfig?.required?[['expense','Despesa']]:[['expense','Despesa'],['income','Receita']];
+    const content=(record?financeAppointmentSummary(e):'')+selectField('Tipo','kind',kinds,e.kind||kind)+
+      field('Categoria','category','text',e.category||'Geral','required maxlength="64" list="osFinanceCategories"')+
+      '<datalist id="osFinanceCategories">'+['Geral','Serviços','Produtos','Aluguel','Materiais','Energia','Internet','Manutenção','Outros'].map(x=>'<option value="'+x+'">').join('')+'</datalist>'+
+      '<div class="os-form-grid">'+moneyField('Valor (R$)','amount','text',e.amount_cents!=null?currencyInput(e.amount_cents):'','required data-field-min="1" inputmode="decimal" placeholder="0,00"')+field('Data','day','date',date,'required')+'</div>'+
+      field('Descrição','description','text',financeEntryTitle(e),'required maxlength="255" placeholder="Descrição do lançamento"')+
+      (fleetConfig?module.financeFields(fleetConfig):'')+
+      '<details class="os-more-fields" '+(record?'open':'')+'><summary>'+icon('credit')+'<span class="os-disclosure-label">Pagamento e observações</span></summary><div class="os-disclosure-body"><div class="os-form" style="margin-top:16px">'+selectField('Forma de pagamento','payment_method',Object.entries(paymentLabels),e.payment_method||'pix')+selectField('Situação','status',[['paid','Pago'],['pending','Pendente'],['cancelled','Cancelado']],e.status||'paid')+textField('Observações','notes',e.notes||'','maxlength="5000"')+'</div></div></details>';
+    const canCancel=record&&writable(Boolean(e.fleet_vehicle_id))&&e.status!=='cancelled';
+    const heading=record?(writable()?'Editar lançamento':'Lançamento'):fleetOrigin?'Registrar despesa':'Novo lançamento';
+    if(showDialog('finance',heading,dialogForm('finance',content,'Salvar',canCancel?button('Cancelar lançamento','delete-finance','os-ghost','trash'):''),{record,fleetConfig})&&fleetConfig){
+      module.bindFinance($('osDialog').querySelector('form'),fleetConfig);
+    }
   }
   async function showStaffFinance(entryType,professionalId='',record=null){
     const c=context();let professionals=state.data.professionals;
@@ -6029,7 +6071,19 @@
       if(kind==='staff-finance'){const r=d.record,payload={kind:'expense',entry_type:d.entryType,description:f.description.trim(),amount_cents:cents(f.amount,{min:1}),category:d.entryType==='advance'?'Vale':'Comissão',payment_method:f.payment_method,status:r?.status||'paid',professional_id:f.professional_id,occurred_at:localISO(f.day,'12:00'),notes:f.notes?.trim()||null};if(!payload.amount_cents)throw Error('Informe um valor maior que zero.');await saveForm(form,()=>request(mgmt('/finance'+(r?'/'+encodeURIComponent(r.id):'')),r?'PATCH':'POST',{...payload,...(r?{expected_version:r.version}:{idempotency_key:d.key})}),r?'Lançamento atualizado.':d.entryType==='advance'?'Vale registrado.':'Pagamento registrado.');}
       if(kind==='finance'){
         const r=d.record,description=f.description.trim(),payload={kind:f.kind,description:r&&description===financeEntryTitle(r)?r.description:description,amount_cents:cents(f.amount,{min:1}),category:f.category?.trim()||'Geral',payment_method:f.payment_method,status:f.status,occurred_at:financeOccurredAt(r,f.day),notes:f.notes?.trim()||null};
-        if(!payload.amount_cents)throw Error('O valor do lançamento deve ser maior que zero.');await saveForm(form,()=>request(mgmt('/finance'+(r?'/'+encodeURIComponent(r.id):'')),r?'PATCH':'POST',{...payload,...(r?{expected_version:r.version}:{idempotency_key:d.key})}),r?'Lançamento atualizado.':'Lançamento registrado.');
+        const module=window.OrionFleetExpenses;
+        if(d.fleetConfig)Object.assign(payload,module.ledgerFields(f,r));
+        if(!payload.amount_cents)throw Error('O valor do lançamento deve ser maior que zero.');
+        await saveForm(form,async()=>{
+          const signature=JSON.stringify(payload);
+          if(!d.fleetSaved||d.fleetSaved.signature!==signature){
+            const saved=await request(mgmt('/finance'+(r?'/'+encodeURIComponent(r.id):'')),r?'PATCH':'POST',{...payload,...(r?{expected_version:r.version}:{idempotency_key:d.key})});
+            if(d.fleetConfig){d.fleetSaved={signature,saved};d.record={...r,...saved};}
+            if(!payload.fleet_vehicle_id)return saved;
+          }
+          if(payload.fleet_vehicle_id)await module.attachSelected(d.fleetConfig.view,form,d.fleetSaved.saved,f.fleet_doc_kind);
+          return d.fleetSaved?.saved;
+        },r?'Lançamento atualizado.':'Lançamento registrado.');
       }
       if(kind==='delete-series')await saveForm(form,()=>request(mgmt('/block-series/'+encodeURIComponent(d.series.id)+'?'+query({scope:f.scope,occurrence_date:d.occurrenceDate})),'DELETE'),'Bloqueio removido.');
       if(kind==='campaign'){const r=d.record,payload={name:f.name.trim(),message:f.message.trim(),audience:f.audience,scheduled_at:f.scheduled_day?localISO(f.scheduled_day,f.scheduled_time||'09:00'):null};await saveForm(form,()=>request(mgmt('/marketing'+(r?'/'+encodeURIComponent(r.id):'')),r?'PATCH':'POST',{...payload,...(r?{expected_version:r.version}:{idempotency_key:d.key})}),'Rascunho salvo.');}
@@ -6102,7 +6156,7 @@
       case 'new-package':await showPackage();break;
       case 'delete-package':{if(!d?.record||!writable())return;const r=d.record,path=mgmt('/service-packages/'+encodeURIComponent(r.id));confirmMutation('Excluir combo','O combo '+r.name+' deixará de aparecer no catálogo. Os atendimentos anteriores serão preservados.',()=>request(path,'DELETE',{expected_version:r.version}),'Combo excluído.');break;}
       case 'finance-filters':f.financeFiltersOpen=!f.financeFiltersOpen;$('osFinanceFilters')?.classList.toggle('hidden',!f.financeFiltersOpen);element.setAttribute('aria-expanded',String(f.financeFiltersOpen));break;
-      case 'finance-clear-filters':f.financeKind='';f.financeStatus='';f.financeOffset=0;f.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});break;
+      case 'finance-clear-filters':f.financeKind='';f.financeStatus='';f.financeFleetOnly=false;f.financeOffset=0;f.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});break;
       case 'finance-prev':case 'finance-next':{const month=dayDate(f.periodStart);month.setUTCDate(1);f.financeChartGroup='';f.financeChartIndex=null;month.setUTCMonth(month.getUTCMonth()+(name==='finance-prev'?-1:1));setMonth(month.toISOString().slice(0,7));f.financeRangeChoice={type:'month',start:f.periodStart,end:f.periodEnd};await open('financeiro',{keepScroll:true});break;}
       case 'finance-today':resetPeriod();f.financeOffset=0;await open('financeiro',{keepScroll:true});break;
       case 'delivery-fiscal-order':
@@ -6371,6 +6425,7 @@
       case 'google-revoke':showGoogleAction('revoke');break;
       case 'delete-customer':deleteResource('customer',d?.record);break;
       case 'delete-finance':deleteResource('finance',d?.record);break;
+      case 'finance-fleet-documents':if(routePermitted(deliveryFleetRoute))await window.OrionFleetExpenses?.openDocuments(deliveryFleetView(context()),'entries',element.dataset.entry);break;
       case 'delete-campaign':deleteResource('campaign',d?.record);break;
       case 'delete-loyalty':deleteResource('loyalty',d?.record);break;
       case 'delete-goal':{
@@ -6639,6 +6694,7 @@
     if(el.id==='osAdvanceStatus'){state.filters.advanceStatus=el.value;state.filters.advanceOffset=0;await open('financeiro',{keepScroll:true});return;}
     if(el.id==='osFinanceKind'){state.filters.financeKind=el.value;state.filters.financeOffset=0;state.filters.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});return;}
     if(el.id==='osFinanceStatus'){state.filters.financeStatus=el.value;state.filters.financeOffset=0;state.filters.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});return;}
+    if(el.id==='osFinanceFleetOnly'&&routePermitted(deliveryFleetRoute)){state.filters.financeFleetOnly=el.checked;state.filters.financeOffset=0;state.filters.financeFiltersOpen=true;await open('financeiro',{keepScroll:true});return;}
     if(state.dialog?.type==='appointment-extras'&&el.dataset.osExtraService){const d=state.dialog;if(d.pendingExtras)return;const selected=el.form.querySelectorAll('[name=extra_service_ids]:checked');if(selected.length>d.extraLimit){el.checked=false;toast('Este atendimento permite mais '+d.extraLimit+' serviços.',true);return;}resetExtrasPreview(d);return;}
     if(state.dialog?.type==='appointment-extras'&&el.name==='actual_duration_min'){resetExtrasPreview();return;}
     if(el.dataset.osBookAddon){const d=state.dialog;if(d?.type!=='appointment'||d.holdForm||d.manualOperation)return;const id=el.dataset.osBookAddon;if(!d.addons?.some(item=>item.addon_service_id===id))return;d.addonIds=el.checked?[...new Set([...d.addonIds,id])]:d.addonIds.filter(value=>value!==id);await updateAvailability();return;}

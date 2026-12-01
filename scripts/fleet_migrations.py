@@ -11,7 +11,7 @@ from scripts.apply_variable_combo_migration import migrated_version
 from scripts.backup_and_migrate_commissions import connection_values,perform_backup,storage_values
 from scripts.backup_and_migrate_exceptional_overlap import release_lock
 
-TARGET="0001_delivery_fleet"
+TARGET="0002_fleet_expenses"
 CORE="0119_delivery_invite_email"
 
 
@@ -32,8 +32,10 @@ def main():
     with release_lock(raw):
         if migrated_version(raw)!=CORE:raise RuntimeError("Revisão comercial inesperada.")
         current=version(raw)
-        if current==TARGET:return
-        if current is not None:raise RuntimeError("Revisão de veículos inesperada.")
+        if current==TARGET:
+            print(f"orion_fleet_schema_ready fleet={TARGET}",flush=True)
+            return
+        if current not in {None,"0001_delivery_fleet"}:raise RuntimeError("Revisão de veículos inesperada.")
         with TemporaryDirectory() as folder:
             perform_backup(url,storage_values(),Path(folder)/"database.dump",backup_context="delivery-fleet",
                 schema_revision=CORE,preserve_ownership=True)
@@ -41,7 +43,7 @@ def main():
         subprocess.run([sys.executable,"-m","alembic","-n","fleet","upgrade",TARGET],check=True,timeout=600,
             env={**os.environ,"ORION_MIGRATION_SWITCH_ROLE":"1"},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         if version(raw)!=TARGET:raise RuntimeError("Esquema de veículos não confirmado.")
-        print("orion_fleet_schema_ready",flush=True)
+        print(f"orion_fleet_schema_ready fleet={TARGET}",flush=True)
 
 
 if __name__=="__main__":

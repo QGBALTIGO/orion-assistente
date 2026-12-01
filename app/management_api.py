@@ -29,6 +29,7 @@ from app.management_schemas import (
 from app.tenant_access import resolve_tenant_access
 from app import loyalty_rewards as rewards
 from app import financial_settlements as settlements
+from app import fleet_expenses as fleet
 from app import service_receipts as receipts
 from app.qr_api import customer_display_names, whatsapp_name_matches
 
@@ -227,9 +228,16 @@ async def list_finance(tenant_id: UUID, start_date: date | None = None, end_date
                        category: str | None = Query(default=None, max_length=64), payment_method: PaymentMethod | None = None,
                        entry_type: Literal["general", "advance", "commission_payment"] | None = None, professional_id: UUID | None = None,
                        limit: int = Query(default=50, ge=1, le=250), offset: int = Query(default=0, ge=0),
-                       actor: Actor = Depends(authenticate), receivables: bool = False):
+                       actor: Actor = Depends(authenticate), receivables: bool = False,
+                       fleet_only: bool = False, fleet_vehicle_id: UUID | None = None):
     async with management_session(tenant_id, actor) as db:
-        return await data.finance(db, tenant_id, start_date, end_date, kind, status, category, payment_method, limit, offset, entry_type, professional_id, receivables)
+        if fleet_only or fleet_vehicle_id:
+            await fleet.require_workspace(db, tenant_id)
+            if receivables:
+                raise HTTPException(422, "Despesas de frota não fazem parte das contas a receber")
+        return await data.finance(db, tenant_id, start_date, end_date, kind, status, category,
+                                  payment_method, limit, offset, entry_type, professional_id, receivables,
+                                  fleet_only=fleet_only, fleet_vehicle_id=fleet_vehicle_id)
 
 
 @router.get("/finance/summary")
@@ -365,6 +373,14 @@ async def service_receipt_action(tenant_id: UUID, entry_id: UUID, payload: recei
 async def create_finance(tenant_id: UUID, payload: FinanceCreate, actor: Actor = Depends(authenticate)):
     async with management_session(tenant_id, actor, write=True) as db:
         values = values_from(payload)
+        if payload.fleet_vehicle_id:
+            await fleet.require_workspace(db, tenant_id)
+            if payload.fleet_phase == "approved":
+                raise HTTPException(422, "Registre o orçamento antes de aprová-lo")
+            if payload.status == "cancelled":
+                fleet.check_owner(db)
+        else:
+            values = {field: value for field, value in values.items() if not field.startswith("fleet_")}
         await data.validate_links(db, tenant_id, values)
         return data.clean_row(await data.insert_row(db, tenant_id, "financial_entries", values, payload.idempotency_key))
 
@@ -374,6 +390,11 @@ async def update_finance(tenant_id: UUID, entry_id: UUID, payload: FinancePatch,
     async with management_session(tenant_id, actor, write=True) as db:
         current = await data.get_row(db, tenant_id, "financial_entries", entry_id)
         changes = merged_changes(current, payload, FinanceFields)
+        await fleet.update_expense_scope(db, tenant_id, current, changes)
+        if not current.get("fleet_vehicle_id") and not changes.get("fleet_vehicle_id"):
+            changes = {field: value for field, value in changes.items() if not field.startswith("fleet_")}
+            if not changes:
+                raise HTTPException(422, "Informe pelo menos um campo para alterar")
         await data.validate_links(db, tenant_id, {**current, **changes})
         return data.clean_row(await data.update_row(db, tenant_id, "financial_entries", entry_id, payload.expected_version, changes))
 
@@ -381,6 +402,8 @@ async def update_finance(tenant_id: UUID, entry_id: UUID, payload: FinancePatch,
 @router.delete("/finance/{entry_id}")
 async def cancel_finance(tenant_id: UUID, entry_id: UUID, payload: VersionedOperation, actor: Actor = Depends(authenticate)):
     async with management_session(tenant_id, actor, write=True) as db:
+        current = await data.get_row(db, tenant_id, "financial_entries", entry_id)
+        await fleet.update_expense_scope(db, tenant_id, current, {"status": "cancelled"})
         return data.clean_row(await data.update_row(db, tenant_id, "financial_entries", entry_id, payload.expected_version, {"status": "cancelled"}))
 
 
