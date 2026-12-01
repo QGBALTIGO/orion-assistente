@@ -21,12 +21,17 @@ jobs:
           POSTGRES_PASSWORD: ci-postgres-only
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U postgres -d orion_evidence" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       API_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:baltigoflix-evidence-${{ github.sha }}
       APP_DATABASE_URL: postgresql+asyncpg://app_runtime:ci-runtime-only@127.0.0.1:5432/orion_evidence
       MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:ci-migrator-only@127.0.0.1:5432/orion_evidence
       SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/orion_evidence
       SUPPORT_API_TOKEN: test-support-ci-token-of-64-characters-000000000000000000000000000
+      REDIS_URL: redis://127.0.0.1:6379/15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -58,13 +63,13 @@ jobs:
           docker run --rm --network host -e MIGRATION_DATABASE_URL \
             --entrypoint python "$API_IMAGE" -m alembic upgrade head
           docker run --rm --network host --read-only --tmpfs /tmp:size=128m \
-            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN -e REDIS_URL \
             -e REQUIRE_POSTGRES_TESTS=1 -e META_LIVE_SEND=0 -e INBOX_SEND_ENABLED=0 \
             --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
             --entrypoint python "$API_IMAGE" -m pytest -q -ra -p no:cacheprovider \
             tests/integration/test_qr_ingress_review_postgres.py | tee artifacts/postgres.log
           docker run --rm --network host --read-only --tmpfs /tmp:size=128m \
-            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN \
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN -e REDIS_URL \
             -e REQUIRE_POSTGRES_TESTS=1 -e META_LIVE_SEND=0 -e INBOX_SEND_ENABLED=0 \
             --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
             --entrypoint python "$API_IMAGE" -m pytest -q -ra -p no:cacheprovider \
