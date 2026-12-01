@@ -32,6 +32,7 @@ jobs:
       SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:ci-support-only@127.0.0.1:5432/orion_evidence
       SUPPORT_API_TOKEN: test-support-ci-token-of-64-characters-000000000000000000000000000
       REDIS_URL: redis://127.0.0.1:6379/15
+      INTEGRATION_FERNET_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -64,6 +65,7 @@ jobs:
             --entrypoint python "$API_IMAGE" -m alembic upgrade head
           docker run --rm --network host --read-only --tmpfs /tmp:size=128m \
             -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN -e REDIS_URL \
+            -e INTEGRATION_FERNET_KEY \
             -e REQUIRE_POSTGRES_TESTS=1 -e META_LIVE_SEND=0 -e INBOX_SEND_ENABLED=0 \
             --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly" \
             --entrypoint python "$API_IMAGE" -m pytest -q -ra -p no:cacheprovider \
