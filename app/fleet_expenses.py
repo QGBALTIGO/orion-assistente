@@ -195,10 +195,12 @@ def vehicle_filter(tenant, *, search="", state="all"):
 def cost_scope(tenant, lower, upper, filters):
     where, params = ledger.finance_filter(tenant, lower, upper, kind="expense", category=filters.category)
     where += " AND e.fleet_vehicle_id IS NOT NULL"
-    for field, value in (("fleet_vehicle_id", filters.vehicle_id), ("fleet_expense_type", filters.expense_type)):
-        if value:
-            where += f" AND e.{field}=:{field}"
-            params[field] = value
+    if filters.vehicle_id:
+        where += " AND e.fleet_vehicle_id=:vehicle_id"
+        params["vehicle_id"] = filters.vehicle_id
+    if filters.expense_type:
+        where += " AND lower(e.fleet_expense_type)=lower(:expense_type)"
+        params["expense_type"] = filters.expense_type
     if filters.plate:
         where += " AND strpos(v.plate,upper(:plate))>0"
         params["plate"] = filters.plate.replace(" ", "").replace("-", "")

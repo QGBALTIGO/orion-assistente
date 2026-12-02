@@ -11,29 +11,17 @@ from package_delivery_fiscal_candidate import APP_DIR, BASE_LABEL, REVISION_LABE
 
 
 REPOSITORY = "ghcr.io/qgbaltigo/orion-assistente-api"
-BASE = REPOSITORY + "@sha256:b2e0d4634db530e0c8acb8cf2c561b94b16fbf63c48a5cb325eb4e140a9619e0"
-BASE_REF = "eb96a66b72a0b26b6242871129cc17b34c83aa9e"
+BASE = REPOSITORY + "@sha256:e8718cfa8000ffa21cfd6b872858f48cbad0ef68bc175284d5acd5c618bddd74"
+BASE_REF = "c5f244f64d7a1bf9285276cfda872711fc6d2539"
 RUNTIME = {
-    "app/dental_clinic_media.py",
-    "app/fleet_documents.py",
     "app/fleet_expenses.py",
-    "app/fleet_expenses_api.py",
-    "app/fleet_migrations/versions/0002_fleet_expenses.py",
-    "app/main.py",
-    "app/management_api.py",
-    "app/management_models.py",
     "app/management_schemas.py",
-    "app/private_documents.py",
+    "app/static/orion-delivery-dashboard.css",
     "app/static/orion-fleet-expenses.js",
     "app/static/orion-suite.js",
-    "app/static/panel.html",
-    "scripts/fleet_migrations.py",
 }
 QUALIFICATION = {
-    "tests/e2e/test_delivery_fleet.py",
     "tests/integration/test_fleet_expenses_browser_postgres.py",
-    "tests/integration/test_fleet_expenses_postgres.py",
-    "tests/unit/test_auth_ui.py",
     "scripts/package_fleet_expenses_candidate.py",
     ".github/workflows/fleet-expenses.yml",
 }

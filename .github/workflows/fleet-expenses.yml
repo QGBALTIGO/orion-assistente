@@ -1,7 +1,7 @@
 name: Qualificar Controle de Frota
 on:
   push:
-    branches: [codex/controle-frota-20261201]
+    branches: [codex/frota-interface-20261202]
 permissions:
   contents: read
   packages: write

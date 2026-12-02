@@ -92,7 +92,10 @@ async def test_register_approve_and_cancel_with_the_same_finance_form(workspace,
               });
             }""", str(tenant))
             await open_route(page, "frota-delivery")
-            await expect(page.locator("[data-fleet-metrics]")).to_contain_text("Veículos cadastrados")
+            await expect(page.locator("[data-fleet-metrics]")).to_contain_text("Total pago")
+            await expect(page.locator("[data-fleet-metrics] article")).to_have_count(4)
+            await page.get_by_text("Resumo completo da frota").click()
+            await expect(page.get_by_text("Veículos cadastrados")).to_be_visible()
             await page.get_by_role("tab", name="Visão geral").press("ArrowRight")
             await expect(page.get_by_text("Nenhum veículo encontrado")).to_be_visible()
             await page.get_by_role("button", name="Novo veículo").click()
@@ -111,6 +114,7 @@ async def test_register_approve_and_cancel_with_the_same_finance_form(workspace,
             assert selected and selected == successful(await http.get(fleet + "/vehicles"))["items"][0]["id"]
             await dialog.locator("[name=fleet_category]").select_option("Manutenção")
             await dialog.locator("[name=fleet_expense_type]").select_option("Troca de óleo")
+            await dialog.get_by_text("Detalhes opcionais", exact=True).click()
             await dialog.locator("[name=description]").fill("Troca de óleo de avaliação")
             await dialog.locator("[name=amount]").fill("65,00")
             await dialog.locator("[name=fleet_situation]").select_option("quote")
@@ -196,6 +200,25 @@ async def test_register_approve_and_cancel_with_the_same_finance_form(workspace,
             await expect(page.locator("#osPageBody table")).to_contain_text("Cancelado")
             cancelled = successful(await http.get(fleet + "/expenses", params=PERIOD))["items"]
             assert len(cancelled) == 1 and cancelled[0]["id"] == entry["id"] and cancelled[0]["status"] == "cancelled"
+            await page.get_by_role("tab", name="Manutenções").click()
+            await page.get_by_role("button", name="Registrar manutenção").click()
+            await expect(dialog.get_by_role("heading", name="Registrar manutenção")).to_be_visible()
+            await expect(dialog.locator("[name=fleet_vehicle_id]")).to_have_value(selected)
+            await expect(dialog.locator("select[name=kind], input[name=category]")).to_have_count(0)
+            await expect(dialog.get_by_label("Serviço realizado")).to_be_visible()
+            await dialog.get_by_label("Serviço realizado").select_option(label="Outros")
+            await dialog.locator("[name=fleet_custom_type]").fill("Ajuste do cavalete")
+            await dialog.locator("[name=amount]").fill("38,02")
+            assert await dialog.evaluate("e=>e.scrollWidth<=e.clientWidth+2")
+            assert await dialog.locator(".of-expense-amount").evaluate(
+                "e=>getComputedStyle(e).gridTemplateColumns.split(' ').length===2"
+            )
+            if evidence:
+                await dialog.screenshot(path=folder / f"manutencao-{engine}-{width}-{theme}.png")
+            await dialog.get_by_role("button", name="Salvar", exact=True).click()
+            await expect(page.locator("#osPageBody table")).to_contain_text("Ajuste do cavalete")
+            filtered = successful(await http.get(fleet + "/expenses", params={**PERIOD, "expense_type": "ajuste do cavalete"}))
+            assert filtered["total"] == 1 and filtered["items"][0]["amount_cents"] == 3802
             assert not errors, errors
         finally:
             await browser.close()

@@ -141,7 +141,7 @@ FLEET_EXPENSE_TYPES = {
         "Troca de óleo", "Câmara de ar", "Pneu", "Relação", "Corrente", "Coroa", "Pinhão",
         "Freios", "Pastilhas de freio", "Bateria", "Filtros", "Velas", "Suspensão",
         "Revisão preventiva", "Manutenção corretiva", "Peças e componentes", "Mão de obra",
-        "Serviços mecânicos",
+        "Serviços mecânicos", "Elétrica", "Embreagem", "Cabos",
     ),
     "Outras despesas": ("Lavagem", "Licenciamento", "Documentação", "Seguro", "Outros gastos"),
 }
@@ -192,8 +192,13 @@ class FinanceFields(FleetExpenseFields):
             (self.appointment_id, self.professional_id, self.customer_id)
         ):
             raise ValueError("O veículo só pode ser vinculado a uma despesa avulsa")
-        if self.fleet_phase is None or self.fleet_expense_type not in FLEET_EXPENSE_TYPES.get(self.category, ()):
+        types = FLEET_EXPENSE_TYPES.get(self.category)
+        if self.fleet_phase is None or types is None or not self.fleet_expense_type:
             raise ValueError("Informe a situação e um tipo de despesa válido para a categoria da frota")
+        if self.fleet_expense_type not in types and any(
+            self.fleet_expense_type in options for options in FLEET_EXPENSE_TYPES.values()
+        ):
+            raise ValueError("Esse tipo de despesa já pertence a outra categoria")
         if self.fleet_phase == "quote" and self.status not in {"pending", "cancelled"}:
             raise ValueError("Aprove o orçamento antes de registrar o pagamento")
         if self.category != "Abastecimento" and any(

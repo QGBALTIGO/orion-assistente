@@ -9,6 +9,7 @@
   const items = value => Array.isArray(value?.items) ? value.items : [];
   const asCount = value => Number(value || 0).toLocaleString('pt-BR');
   const maxFileBytes = 8 * 1024 * 1024;
+  const customType = '__custom__';
   function hide(node, hidden) {
     node.hidden = hidden;
     node.classList.toggle('hidden',hidden);
@@ -24,10 +25,19 @@
 
   function dateRange(preset, today) {
     if (preset === 'today') return {start_date:today,end_date:today};
+    if (preset === 'week') {
+      const start=new Date(today+'T00:00:00Z');
+      start.setUTCDate(start.getUTCDate()-6);
+      return {start_date:start.toISOString().slice(0,10),end_date:today};
+    }
     if (preset === 'previous') {
       const [year,month] = today.split('-').map(Number);
       const day = d => d.toISOString().slice(0,10);
       return {start_date:day(new Date(Date.UTC(year,month-2,1))),end_date:day(new Date(Date.UTC(year,month-1,0)))};
+    }
+    if (preset === 'quarter') {
+      const [year,month]=today.split('-').map(Number);
+      return {start_date:new Date(Date.UTC(year,month-3,1)).toISOString().slice(0,10),end_date:today};
     }
     return {start_date:today.slice(0,7)+'-01',end_date:today};
   }
@@ -41,28 +51,46 @@
     const top = ranked[0];
     const periodTitle = key === 'expense_cents' ? 'Total pago no período' : situationLabels[filters.situation];
     const metrics = [
-      ['Veículos cadastrados',asCount(totals.vehicles),'deliveryTruck'],
-      ['Veículos ativos',asCount(totals.active_vehicles),'check'],
-      [periodTitle,ui.money(amount(totals)),'wallet'],
-      ['Abastecimento',ui.money(byCategory('Abastecimento')),'deliveryTruck'],
-      ['Manutenção',ui.money(byCategory('Manutenção')),'settings'],
-      ['Outras despesas',ui.money(byCategory('Outras despesas')),'list'],
-      ['Média por veículo',ui.money(totals.vehicles ? Math.round(amount(totals)/Number(totals.vehicles)) : 0),'chart'],
-      ['Maior custo',top ? top.plate+' · '+ui.money(amount(top)) : '—','chart'],
-      ['Orçamentos pendentes',ui.money(totals.quoted_cents),'fileCheck',asCount(totals.quote_count)+' registro(s)'],
-      ['Comprometido a pagar',ui.money(totals.pending_expense_cents),'calendarClock'],
+      [key==='expense_cents'?'Total pago':periodTitle,ui.money(amount(totals)),'wallet','revenue'],
+      ['Abastecimento',ui.money(byCategory('Abastecimento')),'deliveryTruck','primary'],
+      ['Manutenção',ui.money(byCategory('Manutenção')),'settings','violet'],
+      ['A pagar',ui.money(totals.pending_expense_cents),'calendarClock','warning'],
     ];
-    const graphs = [
-      ['Evolução mensal',ui.seriesChart((data.months || []).map(x => ({date:x.month,amount_cents:amount(x)})),
-        [['amount_cents',periodTitle,'danger']],date => new Intl.DateTimeFormat('pt-BR',{month:'short',year:'2-digit',timeZone:'UTC'}).format(new Date(date+'T00:00:00Z')))],
-      ['Despesas por veículo',ui.categoryTotals(ranked.map(x => ({category:x.plate+' · '+x.vehicle_name,amount_cents:amount(x)})),'expense')],
-      ['Despesas por categoria',ui.categoryTotals(categories.filter(x => amount(x)>0).map(x => ({category:x.category,amount_cents:amount(x)})),'expense')],
-      ['Abastecimento e manutenção',ui.categoryTotals(['Abastecimento','Manutenção']
-        .filter(name => byCategory(name)>0).map(name => ({category:name,amount_cents:byCategory(name)})),'expense')],
+    const secondary=[
+      ['Veículos cadastrados',asCount(totals.vehicles)],
+      ['Veículos ativos',asCount(totals.active_vehicles)],
+      ['Outras despesas',ui.money(byCategory('Outras despesas'))],
+      ['Média por veículo',ui.money(totals.vehicles?Math.round(amount(totals)/Number(totals.vehicles)):0)],
+      ['Maior custo',top?top.plate+' · '+ui.money(amount(top)):'—'],
+      ['Orçamentos pendentes',ui.money(totals.quoted_cents)+' · '+asCount(totals.quote_count)+' registro(s)'],
     ];
-    return '<div class="os-metrics" data-fleet-metrics>'+metrics.map(args => ui.metric(...args)).join('')+
-      '</div><div class="os-delivery-dashboard-grid os-section-gap">'+graphs.map(([heading,html]) =>
-        '<section class="os-card"><div class="os-card-header"><h2>'+ui.esc(heading)+'</h2></div>'+html+'</section>').join('')+'</div>';
+    const byMonth=(data.months||[]).map(row=>({date:row.month,amount_cents:amount(row)}));
+    const months=byMonth.some(row=>row.amount_cents>0)?'<div class="odd-chart-readout of-fleet-chart-total"><strong>'+
+      ui.money(amount(totals))+'</strong><span>'+ui.esc(periodTitle)+'</span></div>'+
+      ui.seriesChart(byMonth,[['amount_cents',periodTitle,'primary']],
+        day=>new Intl.DateTimeFormat('pt-BR',{month:'short',year:'2-digit',timeZone:'UTC'}).format(new Date(day+'T00:00:00Z'))):
+      ui.empty('chart','Sem valores no período','Altere o período ou a situação financeira.');
+    const mix=categories.filter(row=>amount(row)>0).sort((a,b)=>amount(b)-amount(a));
+    const costs=mix.length?'<div class="os-category-list">'+mix.map(row=>{
+      const percent=Math.round(amount(row)/amount(totals)*100);
+      return '<div><div class="os-summary-row"><span>'+ui.esc(row.category)+'</span><strong>'+ui.money(amount(row))+
+        '</strong></div><div class="of-share"><div class="os-progress"><span style="width:'+percent+
+        '%;background:var(--os-primary)"></span></div><small>'+percent+'%</small></div></div>';
+    }).join('')+'</div>':ui.empty('chart','Sem despesas para comparar','');
+    const panels=[
+      ui.deliveryFinancePanel('fleet-months','Evolução mensal','',months),
+      ui.deliveryFinancePanel('fleet-categories','Despesas por categoria','Participação no total do período',costs),
+      ...(ranked.length?[
+        ui.deliveryFinancePanel('fleet-ranking','Veículos com maior custo','Até seis veículos, em ordem de valor',
+          ui.categoryTotals(ranked.map(x=>({category:x.plate+' · '+x.vehicle_name,amount_cents:amount(x)})),'expense'),'',true)
+      ]:[]),
+    ];
+    const charts='<div class="os-delivery-dashboard-grid of-fleet-charts">'+panels.join('')+'</div>';
+    if(filters.detail)return charts;
+    return '<div class="os-delivery-dashboard-metrics of-fleet-metrics" data-fleet-metrics>'+metrics.map(args=>ui.deliveryCompactMetric(...args)).join('')+
+      '</div>'+charts+'<details class="os-more-fields of-fleet-summary"><summary>'+ui.icon('list')+
+      '<span class="os-disclosure-label">Resumo completo da frota</span></summary><dl class="os-disclosure-body of-fleet-summary-list">'+
+      secondary.map(([label,value])=>'<div><dt>'+ui.esc(label)+'</dt><dd>'+ui.esc(value)+'</dd></div>').join('')+'</dl></details>';
   }
 
   function action(ui, label, name, id='', symbol='', style='os-outline os-small') {
@@ -102,22 +130,25 @@
     const {ui} = view;
     const title = maintenance?'Nenhuma manutenção encontrada':'Nenhuma despesa encontrada';
     return (result.items.length ? table(ui,['Lançamento','Veículo','Data','Fornecedor','Valor','Situação','Ações'],
-      result.items.map(row => [
-        '<strong>'+ui.esc(row.description)+'</strong><small>'+ui.esc(row.fleet_expense_type||row.category)+
-          (row.fleet_odometer_km!=null?' · '+asCount(row.fleet_odometer_km)+' km':'')+'</small>',
+      result.items.map(row => {
+        const subtitle=[row.fleet_expense_type!==row.description?row.fleet_expense_type:null,
+          row.fleet_odometer_km!=null?asCount(row.fleet_odometer_km)+' km':null].filter(Boolean).join(' · ');
+        return [
+        '<strong>'+ui.esc(row.description)+'</strong>'+(subtitle?'<small>'+ui.esc(subtitle)+'</small>':''),
         '<strong>'+ui.esc(row.fleet_vehicle_name)+'</strong><small>'+ui.esc(row.fleet_plate)+'</small>',
         ui.fmtDate(ui.dateKey(new Date(row.occurred_at))),ui.esc(row.fleet_supplier||'—'),ui.money(row.amount_cents),
         '<span class="os-badge '+(row.status==='paid'?'os-success':row.status==='pending'?'os-warning':'os-neutral')+'">'+
           ui.esc(situationLabels[situation(row)])+'</span>',
         '<div class="os-actions">'+action(ui,view.canWrite()?'Editar':'Ver','edit-expense',row.id,view.canWrite()?'edit':'chevron')+
           action(ui,'Anexos'+(Number(row.file_count)>0?' ('+asCount(row.file_count)+')':''),'attachments',row.id,'fileCheck')+'</div>',
-      ])) : ui.empty('wallet',title,'Registre uma despesa ou altere os filtros.')) + pageControls(ui,result);
+      ];})) : ui.empty('wallet',title,maintenance?'Registre uma manutenção ou altere os filtros.':'Registre uma despesa ou altere os filtros.')) + pageControls(ui,result);
   }
 
   function expenseTotals(ui, summary) {
-    return '<div class="os-metrics">'+ui.metric('Pago',ui.money(summary.expense_cents),'wallet')+
-      ui.metric('Comprometido a pagar',ui.money(summary.pending_expense_cents),'calendarClock')+
-      ui.metric('Em orçamento',ui.money(summary.quoted_cents),'fileCheck')+'</div>';
+    return '<div class="os-delivery-dashboard-metrics of-fleet-metrics of-fleet-list-metrics">'+
+      ui.deliveryCompactMetric('Pago',ui.money(summary.expense_cents),'wallet','revenue')+
+      ui.deliveryCompactMetric('A pagar',ui.money(summary.pending_expense_cents),'calendarClock','warning')+
+      ui.deliveryCompactMetric('Em orçamento',ui.money(summary.quoted_cents),'fileCheck','violet')+'</div>';
   }
 
   function filterForm(view, filters, meta, vehicles) {
@@ -128,19 +159,21 @@
     const dates = period==='custom' ? filters : dateRange(period,ui.dateKey());
     const select = (label,name,opts,value,extra='') => ui.selectField(label,name,opts,value,extra);
     const filterMode = filters.tab === 'vehicles' && !filters.detail ? 'vehicles' : 'costs';
-    const periodFields = select('Período','period',[['today','Hoje'],['month','Este mês'],['previous','Mês anterior'],['custom','Personalizado']],period)+
-      '<div class="os-form-grid'+(period==='custom'?'':' hidden')+'" data-fleet-dates '+(period==='custom'?'':'hidden')+'>'+
+    const periodFields = select('Período','period',[['today','Hoje'],['week','7 dias'],['month','Este mês'],['quarter','3 meses'],['previous','Mês anterior'],['custom','Personalizado']],period)+
+      '<div class="os-form-grid os-wide'+(period==='custom'?'':' hidden')+'" data-fleet-dates '+(period==='custom'?'':'hidden')+'>'+
       ui.field('De','start_date','date',dates.start_date||'','required')+
       ui.field('Até','end_date','date',dates.end_date||'','required')+'</div>';
-    return '<form id="osFleetFilters" class="os-form'+(filters.filtersOpen?'':' hidden')+'" data-fleet-filter'+
-      (filters.filtersOpen?'':' hidden')+'><div class="os-form-grid">'+periodFields+
+    return '<form id="osFleetFilters" class="os-form of-fleet-filters'+(filters.filtersOpen?'':' hidden')+'" data-fleet-filter'+
+      (filters.filtersOpen?'':' hidden')+'><div class="os-form-grid of-filter-fields">'+periodFields+
       (filterMode==='vehicles' ?
         ui.field('Buscar veículo','search','search',filters.search||'','maxlength="120" placeholder="Placa, nome, marca ou modelo"')+
         select('Cadastro','vehicle_state',[['all','Todos'],['active','Ativos'],['inactive','Inativos']],filters.vehicle_state||'all')
         : (filters.detail?'':select('Veículo','vehicle_id',emptyOption('Todos os veículos').concat(vehicles.map(v=>[v.id,labelVehicle(v)])),selectedVehicle)+
           ui.field('Placa','plate','text',filters.plate||'','maxlength="12" placeholder="Ex.: ABC1D23"'))+
           (filters.tab==='maintenance'?'':select('Categoria','category',emptyOption('Todas as categorias').concat(Object.keys(meta.categories).map(x=>[x,x])),category||''))+
-          select('Tipo de despesa','expense_type',emptyOption('Todos os tipos').concat(types.map(x=>[x,x])),filters.expense_type||'')+
+          select('Tipo de despesa','expense_type',typeOptions(types,'Todos os tipos'),filters.expense_type||'')+
+          '<div data-fleet-type-filter class="'+(filters.expense_type===customType?'':'hidden')+'">'+
+          ui.field('Tipo informado','expense_type_name','text',filters.expense_type_name||'','maxlength="40" placeholder="Nome do serviço ou despesa"')+'</div>'+
           select('Situação financeira','situation',[['all','Todas'],...situations],filters.situation||'all')+
           ui.field('Fornecedor','supplier','text',filters.supplier||'','maxlength="160"'))+
       '</div><div class="os-form-message" data-fleet-filter-message role="alert"></div><div class="os-form-actions">'+action(ui,'Limpar filtros','reset','','refresh')+
@@ -152,7 +185,7 @@
       dateRange(state.period || 'month',view.ui.dateKey());
     if (tab==='vehicles' && !state.detail) return range;
     return {...range,vehicle_id:state.detail||state.vehicle_id||'',plate:state.detail?'':state.plate,
-      category:tab==='maintenance'?'Manutenção':state.category,expense_type:state.expense_type,
+      category:tab==='maintenance'?'Manutenção':state.category,expense_type:state.expense_type===customType?state.expense_type_name?.trim():state.expense_type,
       situation:state.situation||'all',supplier:state.supplier};
   }
 
@@ -202,11 +235,11 @@
           ]);
           if (!active()) return;
           vehicle=record; result=expenses;
-          content=detailHeader(view,record)+stats(ui,trend,filters)+
+          content=detailHeader(view,record)+
             '<section class="os-card os-section-gap"><div class="os-card-header"><h2>Histórico de despesas</h2>'+
             action(ui,'Exportar CSV','export','','download')+'</div>'+expenseTotals(ui,expenses.summary)+expenseTable(view,expenses)+'</section>'+
             '<section class="os-card os-section-gap"><div class="os-card-header"><h2>Últimas manutenções no período</h2></div>'+
-            expenseTable(view,{...maintenance,total:5,offset:0,items:maintenance.items.slice(0,5)},true)+'</section>';
+            expenseTable(view,{...maintenance,total:5,offset:0,items:maintenance.items.slice(0,5)},true)+'</section>'+stats(ui,trend,filters);
           result={...expenses,items:[...expenses.items,...maintenance.items.slice(0,5)]};
         } else if (filters.tab==='overview') {
           const report=await view.call('/overview?'+qs);
@@ -228,8 +261,9 @@
         if(view.canWrite()){
           const onVehicles=filters.tab==='vehicles'&&!filters.detail;
           const create=action(ui,'Novo veículo','new-vehicle','','plus',onVehicles?'':'os-outline os-small');
-          const register=action(ui,'Registrar despesa','new-expense','','wallet',onVehicles?'os-outline os-small':'');
-          buttons=onVehicles?create+register:register+create;
+          const maintenance=filters.tab==='maintenance';
+          const register=action(ui,maintenance?'Registrar manutenção':'Registrar despesa','new-expense','',maintenance?'settings':'wallet',onVehicles?'os-outline os-small':'');
+          buttons=onVehicles?create+register:register+(filters.tab==='overview'?create:'');
         }
         const nav=filters.detail ? action(ui,'Voltar para veículos','back','','left') :
           '<div class="os-pill-tabs od-tab-strip" role="tablist" aria-label="Controle de Frota">'+tabs.map(([value,label])=>
@@ -237,11 +271,14 @@
             '" tabindex="'+(filters.tab===value?'0':'-1')+'" data-fleet-action="tab" data-fleet-id="'+value+'">'+ui.esc(label)+'</button>').join('')+'</div>';
         const range=(filter.start_date===filter.end_date ? ui.fmtDate(filter.start_date) :
           ui.fmtDate(filter.start_date)+' – '+ui.fmtDate(filter.end_date));
-        host.innerHTML=ui.title('Controle de Frota','Custos de abastecimento e manutenção por veículo.',buttons)+nav+
-          '<section class="os-card os-section-gap"><div class="os-card-header"><span>'+ui.esc(range)+'</span>'+
-          ui.button('Filtros','fleet-toggle-filters','os-outline os-small','settings','data-fleet-action="toggle-filters" aria-controls="osFleetFilters" aria-expanded="'+
-            String(!!filters.filtersOpen)+'"')+'</div>'+
-          filterForm(view,filters,meta,items(selection))+'</section><div class="os-section-gap">'+content+'</div>';
+        const presets=ui.deliveryFinanceSegments([['today','Hoje'],['week','7 dias'],['month','Este mês'],['quarter','3 meses']],
+          filters.period||'month','fleet-preset','data-fleet-period','Período da frota',true);
+        const filterButton=ui.button('Filtros','fleet-toggle-filters','os-ghost os-small','settings',
+          'data-fleet-action="toggle-filters" aria-controls="osFleetFilters" aria-expanded="'+String(!!filters.filtersOpen)+'"');
+        const period=ui.deliveryFinancePanel('fleet-period','Período',range,
+          '<div class="of-fleet-period">'+presets+'</div>'+filterForm(view,filters,meta,items(selection)),filterButton);
+        host.innerHTML='<div class="os-delivery-dashboard of-fleet-workspace">'+ui.title('Controle de Frota','',buttons)+nav+period+
+          '<div class="of-fleet-content">'+content+'</div></div>';
         window.OrionFields?.refresh(host);
       } catch (error) {
         if (active()) host.innerHTML=ui.title('Controle de Frota','')+
@@ -252,11 +289,14 @@
     }
 
     host.onclick=async event=>{
-      const button=event.target.closest('[data-fleet-action]');
+      const button=event.target.closest('[data-fleet-action], [data-fleet-period]');
       if (!button || !view.allowed()) return;
       const {fleetAction: verb,fleetId: id}=button.dataset;
       try {
-        if (verb==='tab' && tabs.some(([tab])=>tab===id)) {
+        if(button.dataset.fleetPeriod){
+          Object.assign(filters,{period:button.dataset.fleetPeriod,offset:0});await render();
+          host.querySelector('[data-fleet-period][aria-pressed=true]')?.focus({preventScroll:true});
+        } else if (verb==='tab' && tabs.some(([tab])=>tab===id)) {
           Object.assign(filters,{tab:id,detail:'',offset:0,category:'',expense_type:''}); await render();
           host.querySelector('[data-fleet-action="tab"][aria-selected=true]')?.focus();
         } else if (verb==='detail' && validId(id)) {
@@ -299,8 +339,10 @@
       if (event.target.name==='period') hide(form.querySelector('[data-fleet-dates]'),event.target.value!=='custom');
       if (event.target.name==='category') {
         const types=meta.categories[event.target.value] || Object.values(meta.categories).flat();
-        form.elements.expense_type.replaceChildren(new Option('Todos os tipos',''),...types.map(x=>new Option(x,x)));
+        form.elements.expense_type.replaceChildren(...typeOptions(types,'Todos os tipos').map(([value,label])=>new Option(label,value)));
       }
+      if(['category','expense_type'].includes(event.target.name))
+        hide(form.querySelector('[data-fleet-type-filter]'),form.elements.expense_type.value!==customType);
     };
     host.onsubmit=event=>{
       const form=event.target.closest('[data-fleet-filter]');
@@ -332,21 +374,23 @@
     if (!view.canWrite()) return;
     const couriers=await view.call('/courier-options?'+ui.query({selected:v.courier_id}));
     if (!view.allowed()) return;
-    const content='<div class="os-form-grid">'+ui.field('Identificação','name','text',v.name||'','required maxlength="100"')+
+    const content='<div class="os-form of-vehicle-editor">'+ui.field('Identificação','name','text',v.name||'','required maxlength="100" placeholder="Ex.: Moto Start 01"')+
+      '<div class="os-form-grid of-vehicle-main">'+
       ui.field('Marca','make','text',v.make||'','required maxlength="80"')+
       ui.field('Modelo','model','text',v.model||'','required maxlength="100"')+
       ui.field('Placa','plate','text',v.plate||'','required maxlength="12" autocapitalize="characters" placeholder="ABC1D23"')+
       ui.selectField('Tipo de veículo','kind',Object.entries(view.meta.vehicle_types),v.kind||'motorcycle','required')+
-      ui.selectField('Situação','active',[['yes','Ativo'],['no','Inativo']],v.active===false?'no':'yes',
-        view.canManagePolicy()?'':'disabled')+'</div><details class="os-more-fields"><summary>'+ui.icon('settings')+
+      '</div><details class="os-more-fields"><summary>'+ui.icon('settings')+
       '<span class="os-disclosure-label">Mais dados do veículo</span></summary><div class="os-disclosure-body os-form-grid">'+
+      ui.selectField('Situação','active',[['yes','Ativo'],['no','Inativo']],v.active===false?'no':'yes',
+        view.canManagePolicy()?'':'disabled')+
       ui.field('Ano','model_year','number',v.model_year??'','min="1900" max="2100"')+
       ui.field('Cor','color','text',v.color||'','maxlength="60"')+
       ui.field('Quilometragem atual','odometer_km','number',v.odometer_km??'','min="0" max="9999999"')+
       ui.field('Data de aquisição','acquired_on','date',v.acquired_on||'')+
       ui.selectField('Entregador responsável','courier_id',emptyOption('Sem vínculo').concat(items(couriers).map(c=>[c.id,c.name])),v.courier_id||'')+
-      ui.textField('Observações','notes',v.notes||'','maxlength="2000"')+'</div></details>'+
-      '<label class="os-field"><span>Foto do veículo (opcional)</span><input type="file" data-fleet-vehicle-photo accept="image/jpeg,image/png"></label>';
+      ui.textField('Observações','notes',v.notes||'','maxlength="2000"')+
+      '<label class="os-field os-wide"><span>Foto do veículo</span><input type="file" data-fleet-vehicle-photo accept="image/jpeg,image/png"></label></div></details></div>';
     let editor, saved=null, savedSignature;
     view.openEditor(vehicle?'Editar veículo':'Novo veículo',content,async(form,values,requestKey)=>{
       const payload=vehiclePayload(values,values.active==null?v.active!==false:values.active==='yes');
@@ -476,30 +520,52 @@
     return {view,meta,vehicles:items(options),record,initial,maintenance};
   }
 
-  function financeFields(config) {
+  function typeOptions(types, label) {
+    return emptyOption(label).concat(types.map(value=>[value,value]),[[customType,'Outros']]);
+  }
+
+  function financeFields(config, essentials=null) {
     const {view,meta,record,initial,maintenance,vehicles}=config,{ui}=view;
     const categories=Object.keys(meta.categories),category=record?.fleet_vehicle_id?record.category:
       maintenance?'Manutenção':categories[0];
     const old=situation(record||{status:'paid'});
     const isQuote=record?.fleet_phase==='quote';
+    const fixedMaintenance=config.maintenance&&!record;
     const options=isQuote
       ? (view.canManagePolicy()&&record.status!=='cancelled' ? [['quote',situationLabels.quote],['approved',situationLabels.approved],['paid',situationLabels.paid]] : [[old,situationLabels[old]]])
       : situations.filter(([value])=>value!=='approved'&&value!=='cancelled'&&(!record?.fleet_vehicle_id||value!=='quote'));
     if(!options.some(([value])=>value===old))options.push([old,situationLabels[old]]);
-    return '<div data-fleet-picker class="os-form-grid">'+
+    const type=record?.fleet_expense_type||'',isCustom=type&&!meta.categories[category].includes(type);
+    const picker='<div data-fleet-picker class="os-form">'+
+      (vehicles.length>12?ui.field('Buscar veículo','fleet_vehicle_search','search','','maxlength="120" placeholder="Nome ou placa"'):'')+
       ui.selectField('Veículo','fleet_vehicle_id',emptyOption(config.required?'Selecione o veículo':'Sem vínculo com a frota').concat(vehicles.map(v=>[v.id,labelVehicle(v)])),initial,config.required?'required':'')+
-      ui.field('Buscar veículo por nome ou placa','fleet_vehicle_search','search','','maxlength="120"')+'</div>'+
-      '<fieldset class="os-form" data-fleet-linked hidden disabled><div class="os-form-grid">'+
-      ui.selectField('Categoria da frota','fleet_category',categories.map(x=>[x,x]),category,'required')+
-      ui.selectField('Tipo de despesa','fleet_expense_type',meta.categories[category].map(x=>[x,x]),record?.fleet_expense_type||'','required')+
-      ui.field('Fornecedor ou estabelecimento','fleet_supplier','text',record?.fleet_supplier||'','maxlength="160"')+
-      ui.field('Quilometragem (opcional)','fleet_odometer_km','number',record?.fleet_odometer_km??'','min="0" max="9999999"')+
-      ui.selectField('Situação financeira','fleet_situation',options,old)+'</div>'+
-      '<div class="os-form-grid" data-fleet-fuel>'+
+      (config.required&&!vehicles.length?'<p class="os-help">Cadastre um veículo ativo na aba Veículos para registrar o lançamento.</p>':'')+'</div>';
+    const categoryField=fixedMaintenance?'<input type="hidden" name="fleet_category" value="Manutenção">':
+      ui.selectField(essentials?'Categoria':'Categoria da frota','fleet_category',categories.map(x=>[x,x]),category,'required');
+    const serviceType=ui.selectField(fixedMaintenance?'Serviço realizado':'Tipo de despesa','fleet_expense_type',
+      typeOptions(meta.categories[category],fixedMaintenance?'Selecione o serviço':'Selecione o tipo'),isCustom?customType:type,'required');
+    const custom='<div data-fleet-custom>'+ui.field('Qual foi o serviço ou despesa?','fleet_custom_type','text',
+      isCustom?type:'','required maxlength="40" placeholder="Ex.: Ajuste do cavalete"')+'</div>';
+    const situationField=ui.selectField('Situação financeira','fleet_situation',options,old);
+    const supplemental=ui.field(fixedMaintenance?'Oficina ou fornecedor':'Fornecedor','fleet_supplier','text',record?.fleet_supplier||'','maxlength="160"')+
+      ui.field('Quilometragem','fleet_odometer_km','number',record?.fleet_odometer_km??'','min="0" max="9999999"')+
+      '<div class="os-form-grid os-wide" data-fleet-fuel>'+
       ui.field('Litros (opcional)','fleet_liters','text',scaledLabel(record?.fleet_fuel_ml),'inputmode="decimal" maxlength="14"')+
       ui.field('Valor por litro (R$, opcional)','fleet_unit_price','text',scaledLabel(record?.fleet_unit_price_mills),'inputmode="decimal" maxlength="14"')+
-      '</div><details class="os-more-fields"><summary>'+ui.icon('fileCheck')+'<span class="os-disclosure-label">Anexar documentos</span></summary>'+
+      '</div>';
+    const attachments='<details class="os-more-fields"><summary>'+ui.icon('fileCheck')+'<span class="os-disclosure-label">Anexar documentos</span></summary>'+
       '<div class="os-disclosure-body">'+documentControls(ui,meta.document_types,'entries')+'</div></details></fieldset>';
+    if(!essentials)return picker+'<fieldset class="os-form of-expense-fields" data-fleet-linked hidden disabled>'+
+      '<div class="os-form-grid">'+categoryField+serviceType+situationField+'</div>'+custom+
+      '<div class="os-form-grid">'+supplemental+'</div>'+attachments;
+    return '<div class="os-form of-expense-editor"><input type="hidden" name="kind" value="expense">'+picker+
+      '<fieldset class="os-form of-expense-fields" data-fleet-linked>'+
+      (fixedMaintenance?categoryField+serviceType:'<div class="os-form-grid">'+categoryField+serviceType+'</div>')+custom+
+      '<div class="os-form-grid of-expense-amount">'+essentials.amount+essentials.day+'</div>'+
+      '<div class="os-form-grid of-expense-payment">'+situationField+essentials.payment+'</div>'+
+      '<details class="os-more-fields"><summary>'+ui.icon('settings')+'<span class="os-disclosure-label">Detalhes opcionais</span></summary>'+
+      '<div class="os-disclosure-body os-form-grid">'+essentials.description+supplemental+essentials.notes+'</div></details>'+
+      attachments+'</div>';
   }
 
   function scaledLabel(value) {
@@ -514,17 +580,19 @@
   function bindFinance(form,config) {
     const {view,meta,record}=config, fields=form.elements;
     const linked=form.querySelector('[data-fleet-linked]'),picker=form.querySelector('[data-fleet-picker]');
-    const category=fields.category.closest('[data-field-wrapper]'),status=fields.status.closest('[data-field-wrapper]');
-    const fuel=linked.querySelector('[data-fleet-fuel]');
+    const category=fields.category?.closest('[data-field-wrapper]'),status=fields.status?.closest('[data-field-wrapper]');
+    const fuel=linked.querySelector('[data-fleet-fuel]'),custom=linked.querySelector('[data-fleet-custom]');
     function sync() {
       const isExpense=fields.kind.value==='expense';
       const active=isExpense&&!!fields.fleet_vehicle_id.value;
       hide(picker,!isExpense);
       fields.fleet_vehicle_id.disabled=!isExpense;
-      fields.fleet_vehicle_search.disabled=!isExpense;
-      hide(linked,!active);linked.disabled=!active;
-      hide(category,active);fields.category.disabled=active;
-      hide(status,active);fields.status.disabled=active;
+      if(fields.fleet_vehicle_search)fields.fleet_vehicle_search.disabled=!isExpense;
+      hide(linked,!config.required&&!active);linked.disabled=!config.required&&!active;
+      if(category){hide(category,active);fields.category.disabled=active;}
+      if(status){hide(status,active);fields.status.disabled=active;}
+      hide(custom,fields.fleet_expense_type.value!==customType);
+      fields.fleet_custom_type.disabled=custom.hidden;
       hide(fuel,fields.fleet_category.value!=='Abastecimento');
       fields.fleet_liters.disabled=fuel.hidden;
       fields.fleet_unit_price.disabled=fuel.hidden;
@@ -534,14 +602,14 @@
     if(outer.disabled){outer.disabled=false;sync();outer.disabled=true;}
     else sync();
     form.addEventListener('change',event=>{
-      if(event.target===fields.kind||event.target===fields.fleet_vehicle_id)sync();
       if(event.target===fields.fleet_category){
-        fields.fleet_expense_type.replaceChildren(...meta.categories[fields.fleet_category.value].map(x=>new Option(x,x)));
-        sync();
+        fields.fleet_expense_type.replaceChildren(...typeOptions(meta.categories[fields.fleet_category.value],'Selecione o tipo')
+          .map(([value,label])=>new Option(label,value)));
       }
+      if([fields.kind,fields.fleet_vehicle_id,fields.fleet_category,fields.fleet_expense_type].includes(event.target))sync();
     });
     let currentSearch=0, timer;
-    fields.fleet_vehicle_search.addEventListener('input',()=>{
+    fields.fleet_vehicle_search?.addEventListener('input',()=>{
       const revision=++currentSearch;
       clearTimeout(timer);
       timer=setTimeout(async()=>{
@@ -567,8 +635,10 @@
     const fleet_phase=desired==='quote'?'quote':desired==='approved'||record?.fleet_phase==='approved'||
       (record?.fleet_phase==='quote'&&desired==='paid')?'approved':record?.fleet_phase||'expense';
     const fuel=values.fleet_category==='Abastecimento';
+    const type=values.fleet_expense_type===customType?values.fleet_custom_type?.trim():values.fleet_expense_type;
+    if(!type)throw Error('Informe qual foi o serviço ou a despesa.');
     return {fleet_vehicle_id:selected,fleet_phase,category:values.fleet_category,
-      status:['approved','quote'].includes(desired)?'pending':desired,fleet_expense_type:values.fleet_expense_type,
+      status:['approved','quote'].includes(desired)?'pending':desired,fleet_expense_type:type,
       fleet_supplier:values.fleet_supplier?.trim()||null,fleet_odometer_km:values.fleet_odometer_km?Number(values.fleet_odometer_km):null,
       fleet_fuel_ml:fuel?scaledValue(values.fleet_liters,10000):null,
       fleet_unit_price_mills:fuel?scaledValue(values.fleet_unit_price,1000):null};
