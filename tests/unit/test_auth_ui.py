@@ -196,7 +196,8 @@ def test_member_logs_directly_into_normal_dashboard_without_admin_claim():
     assert 'id="sidebarAccountName"' in html
     assert 'id="sidebarAvatarInitial"' in html
     assert 'if(!isAdmin){' in html
-    assert 'if(await loadBusinesses()&&epoch===authEpoch)startBusinessSession();' in html
+    assert re.search(r'if\(await loadBusinesses\(\{resolveSetup:role!=="admin"\}\)'
+                     r'&&epoch===authEpoch\)\s*\{\s*startBusinessSession\(\);', html)
     member_block=html.split('if(!isAdmin){',1)[1].split('return;',1)[0]
     assert "updateStatus()" not in member_block
     assert "loadTenants()" not in member_block
@@ -245,7 +246,9 @@ def test_orion_theme_ui_is_accessible_and_mobile_usable():
     for label in ("Tema Automático, seguir o dispositivo","Tema Claro","Tema Escuro"):
         assert f'aria-label="{label}"' in html
     assert "role=\"group\" aria-label=\"Escolher aparência\"" in html
-    assert html.count('data-theme-choice="')==6, "Login and administration both expose the same three preferences"
+    for selector in ('id="authThemeMenu"', 'class="theme-switch"', 'id="setupThemeMenu"'):
+        group = html.split(selector, 1)[1].split("</div>", 1)[0]
+        assert set(re.findall(r'data-theme-choice="(.*?)"', group)) == {"auto", "light", "dark"}
     assert 'button.setAttribute("aria-pressed",String(button.dataset.themeChoice===safe))' in html
     assert "@media(max-width:790px)" in html
     assert ".sidebar-bottom{display:flex" in html

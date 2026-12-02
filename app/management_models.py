@@ -21,7 +21,9 @@ from app import site_branding
 
 WRITE_FIELDS = {
     "customers": frozenset({"name", "whatsapp_e164", "instagram", "neighborhood", "city", "email", "birth_date", "birth_month", "birth_day", "notes", "active", "deleted_at"}),
-    "financial_entries": frozenset({"kind", "description", "amount_cents", "category", "payment_method", "status", "entry_type", "occurred_at", "customer_id", "professional_id", "appointment_id", "notes"}),
+    "financial_entries": frozenset({"kind", "description", "amount_cents", "category", "payment_method", "status", "entry_type", "occurred_at", "customer_id", "professional_id", "appointment_id", "notes",
+        "fleet_vehicle_id", "fleet_phase", "fleet_expense_type", "fleet_supplier", "fleet_odometer_km",
+        "fleet_fuel_ml", "fleet_unit_price_mills"}),
     "loyalty_rules": frozenset({"name", "earning_mode", "points_per_visit", "spend_step_cents", "points_per_step", "reward_points", "reward_description", "active",
                               "reward_type", "reward_percent", "reward_value_cents", "reward_service_id", "reward_valid_days"}),
     "loyalty_transactions": frozenset({"customer_id", "rule_id", "appointment_id", "points_delta", "reason"}),
@@ -40,6 +42,10 @@ def clean_row(row):
         return None
     data = dict(row)
     data.pop("tenant_id", None)
+    if "fleet_vehicle_id" in data and data["fleet_vehicle_id"] is None:
+        for field in tuple(data):
+            if field.startswith("fleet_"):
+                data.pop(field)
     if "whatsapp_e164" in data:
         data["phone"] = data.pop("whatsapp_e164")
         data = display_customer(data)
@@ -120,6 +126,9 @@ async def insert_row(db, tenant_id, table, values, key, operation=None):
     if replay:
         row = await get_row(db, tenant_id, table, identity)
         return {**row, "reused_existing": True} if table == "customers" else row
+    if table == "financial_entries" and values.get("fleet_vehicle_id"):
+        from app.fleet_expenses import validate_vehicle_link
+        await validate_vehicle_link(db, tenant_id, values["fleet_vehicle_id"])
     fields = list(values)
     result = (await db.execute(text(f"INSERT INTO {table} (tenant_id,id,{','.join(fields)}) "
         f"VALUES (:tenant,:id,{','.join(':'+field for field in fields)}) RETURNING *"),
@@ -316,23 +325,28 @@ async def customer_service_history(db, tenant_id, customer_id, limit=6, offset=0
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
-def finance_filter(tenant_id, lower, upper, kind=None, status=None, category=None, payment_method=None, entry_type=None, professional_id=None):
+def finance_filter(tenant_id, lower, upper, kind=None, status=None, category=None, payment_method=None,
+                   entry_type=None, professional_id=None, *, fleet_only=False, fleet_vehicle_id=None):
     clauses = ["e.tenant_id=:tenant", "COALESCE(e.received_at,e.occurred_at)>=:lower", "COALESCE(e.received_at,e.occurred_at)<:upper"]
     parameters = {"tenant": tenant_id, "lower": lower, "upper": upper}
     for name, value in (("kind", kind), ("status", status), ("category", category), ("payment_method", payment_method),
-                        ("entry_type", entry_type), ("professional_id", professional_id)):
+                        ("entry_type", entry_type), ("professional_id", professional_id),
+                        ("fleet_vehicle_id", fleet_vehicle_id)):
         if value is not None:
             clauses.append(f"e.{name}=:{name}")
             parameters[name] = value
+    if fleet_only and fleet_vehicle_id is None:
+        clauses.append("e.fleet_vehicle_id IS NOT NULL")
     return " AND ".join(clauses), parameters
 
 
 FINANCE_TOTALS = """
     count(*) AS count,
-    COALESCE(sum(amount_cents) FILTER (WHERE kind='income' AND status='paid'),0) AS income_cents,
-    COALESCE(sum(amount_cents) FILTER (WHERE kind='expense' AND status='paid'),0) AS expense_cents,
-    COALESCE(sum(amount_cents) FILTER (WHERE kind='income' AND status='pending'),0) AS pending_income_cents,
-    COALESCE(sum(amount_cents) FILTER (WHERE kind='expense' AND status='pending'),0) AS pending_expense_cents
+    COALESCE(sum(e.amount_cents) FILTER (WHERE e.kind='income' AND e.status='paid'),0) AS income_cents,
+    COALESCE(sum(e.amount_cents) FILTER (WHERE e.kind='expense' AND e.status='paid'),0) AS expense_cents,
+    COALESCE(sum(e.amount_cents) FILTER (WHERE e.kind='income' AND e.status='pending'),0) AS pending_income_cents,
+    COALESCE(sum(e.amount_cents) FILTER (WHERE e.kind='expense' AND e.status='pending'
+        AND (to_jsonb(e)->>'fleet_phase') IS DISTINCT FROM 'quote'),0) AS pending_expense_cents
 """
 
 
@@ -358,9 +372,12 @@ async def finance_summary(db, where, parameters, tz):
     return result
 
 
-async def finance(db, tenant_id, start_date=None, end_date=None, kind=None, status=None, category=None, payment_method=None, limit=50, offset=0, entry_type=None, professional_id=None, receivables=False):
+async def finance(db, tenant_id, start_date=None, end_date=None, kind=None, status=None, category=None,
+                  payment_method=None, limit=50, offset=0, entry_type=None, professional_id=None,
+                  receivables=False, *, fleet_only=False, fleet_vehicle_id=None):
     period, lower, upper = await period_for(db, tenant_id, start_date, end_date)
-    where, parameters = finance_filter(tenant_id, lower, upper, kind, status, category, payment_method, entry_type, professional_id)
+    where, parameters = finance_filter(tenant_id, lower, upper, kind, status, category, payment_method,
+                                       entry_type, professional_id, fleet_only=fleet_only, fleet_vehicle_id=fleet_vehicle_id)
     if receivables:
         where = "e.tenant_id=:tenant AND e.kind='income' AND e.entry_type='general' AND e.status='pending' AND e.appointment_id IS NOT NULL"
         if professional_id:
@@ -402,11 +419,20 @@ async def finance(db, tenant_id, start_date=None, end_date=None, kind=None, stat
                 "price_mode_snapshot": service["price_mode_snapshot"],
             })
 
+    vehicle_ids = list({row.get("fleet_vehicle_id") for row in rows} - {None})
+    vehicles = {}
+    if vehicle_ids:
+        vehicles = {v["id"]: v for v in (await db.execute(text("""
+            SELECT id,name,plate FROM delivery_fleet_vehicles
+            WHERE tenant_id=:tenant AND id=ANY(CAST(:ids AS uuid[]))
+        """), {"tenant": tenant_id, "ids": vehicle_ids})).mappings()}
     items = []
     from app.service_receipts import settings as receipt_settings
     policy = await receipt_settings(db, tenant_id)
     for row in rows:
         item = clean_row(row)
+        if vehicle := vehicles.get(item.get("fleet_vehicle_id")):
+            item["fleet_vehicle_name"], item["fleet_plate"] = vehicle["name"], vehicle["plate"]
         item['auto_receipt_active'] = bool(row['service_receivable'] and row['status']=='pending'
             and not row['keep_pending'] and row['auto_receipt_due_at'] and policy['mode']=='after_24h'
             and row['auto_receipt_policy_version']==policy['version'])

@@ -62,6 +62,14 @@ def test_courier_selection_capacity(engine,width):
         browser=getattr(pw,engine).launch()
         context=browser.new_context(viewport={"width":width,"height":850},service_workers="block")
         page=context.new_page();errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+        # The queue represents an available courier who already authorized tracking.
+        # Keep geolocation synthetic and idle while exercising vehicle capacity.
+        page.add_init_script(f"""
+            localStorage.setItem('orion-driver-tracking:{TENANT}:synthetic','yes');
+            Object.defineProperty(navigator,'geolocation',{{value:{{
+                watchPosition(){{return 1;}}, clearWatch(){{}}, getCurrentPosition(){{}}
+            }}}});
+        """)
         vehicle={"id":"23000000-0000-4000-8000-000000000001","kind":"sidecar","label":"Moto com sidecar","plate":"ABC1D23","image_url":"/panel-assets/delivery-vehicles/sidecar.webp","max_weight_g":112000,"allow_mixed":False,"rules":[{"variant_id":VARIANT,"unit_weight_g":28000,"return_weight_g":15000,"max_units":4}]}
         orders=[{"id":"23000000-0000-4000-8000-00000000000"+str(i),"revision":1,"total_cents":1250,"address":{"neighborhood":"Centro"},"items":[{"variant_id":VARIANT,"name":"P13","quantity":q}],"capacity_eligible":q<=4,"capacity_reason":"Limite de carga atingido"} for i,q in [(4,3),(5,2),(6,5)]]
         state={"managed":True,"vehicles":[vehicle],"active_vehicle":vehicle,"return_ids":[],"open_orders":0,"can_switch":True,"weight_g":0,"remaining_g":112000,"used_percent":0,"space_percent":0,"full_quantities":{},"return_quantities":{},"allowed":True}

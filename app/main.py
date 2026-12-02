@@ -77,6 +77,7 @@ from app.dental_clinic_api import router as dental_clinic_router
 from app.dental_reception import router as dental_reception_router
 import app.dental_clinic_media  # registers protected exam endpoints on the same router
 from app.plan_routing import include_plan_router, enforce_endpoint_plan
+from app.fleet_expenses_api import router as fleet_expenses_router
 
 app = FastAPI(
     title="Orion Barbearias",
@@ -235,6 +236,7 @@ include_plan_router(app, central_appointment_reply_router)
 include_plan_router(app, business_profile_router)
 include_plan_router(app, account_business_router)
 include_plan_router(app, management_router)
+include_plan_router(app, fleet_expenses_router)
 include_plan_router(app, dental_clinic_router)
 include_plan_router(app, dental_reception_router)
 include_plan_router(app, management_blocks_router)
@@ -335,6 +337,7 @@ async def panel_asset(asset: str) -> FileResponse:
                "orion-delivery-driver.js": "text/javascript", "orion-delivery-driver.css": "text/css",
                "orion-delivery-containers.js": "text/javascript", "orion-delivery-order-containers.js": "text/javascript",
                "orion-delivery-logistics.js": "text/javascript", "orion-delivery-reports.js": "text/javascript",
+               "orion-fleet-expenses.js": "text/javascript",
                "orion-fiscal.js": "text/javascript",
                "orion-delivery-store-admin.js": "text/javascript",
                "orion-channels.css": "text/css", "orion-channels.js": "text/javascript",

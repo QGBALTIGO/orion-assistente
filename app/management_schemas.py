@@ -135,7 +135,30 @@ class CustomerPatch(VersionedOperation):
         return self
 
 
-class FinanceFields(CleanModel):
+FLEET_EXPENSE_TYPES = {
+    "Abastecimento": ("Gasolina", "Etanol", "Diesel", "Outro combustível"),
+    "Manutenção": (
+        "Troca de óleo", "Câmara de ar", "Pneu", "Relação", "Corrente", "Coroa", "Pinhão",
+        "Freios", "Pastilhas de freio", "Bateria", "Filtros", "Velas", "Suspensão",
+        "Revisão preventiva", "Manutenção corretiva", "Peças e componentes", "Mão de obra",
+        "Serviços mecânicos",
+    ),
+    "Outras despesas": ("Lavagem", "Licenciamento", "Documentação", "Seguro", "Outros gastos"),
+}
+FleetPhase = Literal["expense", "quote", "approved"]
+
+
+class FleetExpenseFields(CleanModel):
+    fleet_vehicle_id: UUID | None = None
+    fleet_phase: FleetPhase | None = None
+    fleet_expense_type: str | None = Field(default=None, min_length=1, max_length=40)
+    fleet_supplier: str | None = Field(default=None, min_length=1, max_length=160)
+    fleet_odometer_km: StrictInt | None = Field(default=None, ge=0, le=9_999_999)
+    fleet_fuel_ml: StrictInt | None = Field(default=None, ge=1, le=10_000_000)
+    fleet_unit_price_mills: StrictInt | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class FinanceFields(FleetExpenseFields):
     kind: Literal["income", "expense"]
     description: str = Field(min_length=1, max_length=255)
     amount_cents: StrictInt = Field(ge=1, le=MAX_MONEY)
@@ -161,6 +184,22 @@ class FinanceFields(CleanModel):
     def staff_expense(self):
         if self.entry_type != "general" and (self.kind != "expense" or self.professional_id is None):
             raise ValueError("Vales e pagamentos de comissão exigem despesa e profissional")
+        if self.fleet_vehicle_id is None:
+            if any(getattr(self, field) is not None for field in FleetExpenseFields.model_fields):
+                raise ValueError("Selecione um veículo para informar os dados da frota")
+            return self
+        if self.kind != "expense" or self.entry_type != "general" or any(
+            (self.appointment_id, self.professional_id, self.customer_id)
+        ):
+            raise ValueError("O veículo só pode ser vinculado a uma despesa avulsa")
+        if self.fleet_phase is None or self.fleet_expense_type not in FLEET_EXPENSE_TYPES.get(self.category, ()):
+            raise ValueError("Informe a situação e um tipo de despesa válido para a categoria da frota")
+        if self.fleet_phase == "quote" and self.status not in {"pending", "cancelled"}:
+            raise ValueError("Aprove o orçamento antes de registrar o pagamento")
+        if self.category != "Abastecimento" and any(
+            value is not None for value in (self.fleet_fuel_ml, self.fleet_unit_price_mills)
+        ):
+            raise ValueError("Litros e preço por litro são exclusivos do abastecimento")
         return self
 
 
@@ -168,7 +207,7 @@ class FinanceCreate(FinanceFields, CreateOperation):
     pass
 
 
-class FinancePatch(VersionedOperation):
+class FinancePatch(VersionedOperation, FleetExpenseFields):
     kind: Literal["income", "expense"] | None = None
     description: str | None = Field(default=None, min_length=1, max_length=255)
     amount_cents: StrictInt | None = Field(default=None, ge=1, le=MAX_MONEY)

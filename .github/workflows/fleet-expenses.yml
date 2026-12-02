@@ -1,0 +1,124 @@
+name: Qualificar Controle de Frota
+on:
+  push:
+    branches: [codex/controle-frota-20261201]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: fleet-expenses-release
+  cancel-in-progress: true
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: orion_fleet
+          POSTGRES_PASSWORD: synthetic-test-pg
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres -d orion_fleet" --health-interval 3s --health-timeout 4s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      FLEET_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:controle-frota-${{ github.sha }}
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:synthetic-runtime@127.0.0.1:5432/orion_fleet
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:synthetic-migrator@127.0.0.1:5432/orion_fleet
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_fleet
+      SUPPORT_API_TOKEN: synthetic-token-fleet-qualification-only-00000000000000000000000
+      REDIS_URL: redis://127.0.0.1:6379/15
+      REQUIRE_POSTGRES_TESTS: '1'
+      META_LIVE_SEND: '0'
+      INBOX_SEND_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Montar e verificar a imagem da API
+        run: python3 scripts/package_fleet_expenses_candidate.py --tag "$FLEET_IMAGE" --manifest artifacts/api.json
+      - name: Migrar uma base legada e verificar os papéis PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=synthetic-test-pg
+          pg=(psql -h 127.0.0.1 -U postgres -d orion_fleet -v ON_ERROR_STOP=1)
+          "${pg[@]}" -v db_name=orion_fleet -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
+          migrate() { docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$FLEET_IMAGE" -m alembic "$@"; }
+          migrate upgrade head
+          migrate -n fleet upgrade 0001_delivery_fleet
+          "${pg[@]}" <<'SQL'
+          INSERT INTO tenants(id,name,slug) VALUES ('d202f65f-0985-46c2-a344-077ebdf9cd9b','Empresa sintética legada','prev-fleet');
+          INSERT INTO financial_entries(tenant_id,id,kind,description,amount_cents,occurred_at,status)
+          VALUES ('d202f65f-0985-46c2-a344-077ebdf9cd9b','adddada7-5c30-495b-be5e-41b26b9cd0c9','expense','Despesa anterior',13750,'2026-12-01T12:00:00-04:00','pending');
+          SQL
+          migrate -n fleet upgrade head
+          migrate -n fleet upgrade head
+          test "$("${pg[@]}" -Atc "SELECT version_num FROM alembic_fleet_version")" = 0002_fleet_expenses
+          test "$("${pg[@]}" -Atc "SELECT description,amount_cents,status,version,fleet_vehicle_id IS NULL FROM financial_entries WHERE id='adddada7-5c30-495b-be5e-41b26b9cd0c9'")" = 'Despesa anterior|13750|pending|1|t'
+      - name: Ledger, anexos, autenticação e entregadores na imagem candidata
+        run: |
+          set -euo pipefail
+          options=(
+            --rm --network host --read-only --tmpfs /tmp:size=128m
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN -e REDIS_URL
+            -e REQUIRE_POSTGRES_TESTS -e META_LIVE_SEND -e INBOX_SEND_ENABLED
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/srv/app/tests,readonly"
+          )
+          tests=(
+            tests/integration/test_fleet_expenses_postgres.py
+            tests/integration/test_management.py tests/integration/test_finance_entry_context.py
+            tests/integration/test_delivery_fleet_postgres.py tests/integration/test_delivery_courier_directory_postgres.py
+            tests/unit/test_management_unit.py tests/unit/test_dental_clinic_unit.py tests/unit/test_auth_ui.py
+            tests/unit/test_plan_permissions.py tests/unit/test_plan_permissions_release.py tests/unit/test_delivery_fleet.py
+          )
+          docker run "${options[@]}" --entrypoint python "$FLEET_IMAGE" -m pytest -q -ra -p no:cacheprovider "${tests[@]}" | tee artifacts/api-tests.log
+          if grep -Eq '^SKIPPED' artifacts/api-tests.log; then exit 1; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Painel Orion em Chromium e WebKit
+        env:
+          ORION_FLEET_SCREENSHOTS: artifacts/screenshots
+        run: |
+          set -euo pipefail
+          python -m pip install -c requirements.lock '.[test]' -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          container=$(docker create "$FLEET_IMAGE")
+          trap 'docker rm "$container"' EXIT
+          docker cp "$container:/srv/app/app/static/." app/static/
+          node --check app/static/orion-fleet-expenses.js
+          node --check app/static/orion-suite.js
+          tests=(
+            tests/integration/test_fleet_expenses_browser_postgres.py
+            tests/e2e/test_finance_responsive.py tests/e2e/test_delivery_finance_command_center.py
+            tests/e2e/test_delivery_fleet.py tests/e2e/test_delivery_reports_responsive.py
+          )
+          python -m pytest -q -ra "${tests[@]}" | tee artifacts/browser-tests.log
+          if grep -Eq '^SKIPPED' artifacts/browser-tests.log; then exit 1; fi
+      - name: Publicar o digest testado no registro
+        run: |
+          set -euo pipefail
+          built=$(docker image inspect --format '{{.Id}}' "$FLEET_IMAGE")
+          docker push "$FLEET_IMAGE" | tee "$RUNNER_TEMP/fleet-push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}).*/\1/p' "$RUNNER_TEMP/fleet-push.log" | tail -1)
+          test "${#digest}" = 71
+          immutable="ghcr.io/qgbaltigo/orion-assistente-api@$digest"
+          docker pull "$immutable"
+          test "$(docker image inspect --format '{{.Id}}' "$immutable")" = "$built"
+          printf '%s %s\n' "$immutable" "$GITHUB_SHA" | tee artifacts/images.txt "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: controle-frota-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: warn
