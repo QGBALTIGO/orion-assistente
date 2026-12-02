@@ -22,6 +22,32 @@
     cancelled:'cancelled_cents'})[filter] || 'expense_cents';
   const validId = id => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
   const pathId = id => encodeURIComponent(id);
+  const attachmentLabel = count => 'Anexos'+(Number(count)>0?' ('+asCount(count)+')':'');
+
+  function validDateRange(start, end) {
+    const days=(Date.parse(end)-Date.parse(start))/86400000;
+    return Number.isInteger(days)&&days>=0&&days<366&&start>='1900-01-01'&&end<='2100-12-31';
+  }
+
+  function rememberPeriod(key, filters) {
+    if(!key)return;
+    const {tab, period, start_date, end_date}=filters;
+    try{
+      sessionStorage.setItem(key,JSON.stringify({tab,period,start_date,end_date}));
+    }catch{}
+  }
+
+  function restorePeriod(key, filters) {
+    if(!key||filters.tab)return;
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(key));
+      if(tabs.some(([value])=>value===saved?.tab))filters.tab=saved.tab;
+      if(['today','week','month','quarter','previous'].includes(saved?.period))filters.period=saved.period;
+      if(saved?.period==='custom'&&validDateRange(saved.start_date,saved.end_date)){
+        Object.assign(filters,{period:'custom',start_date:saved.start_date,end_date:saved.end_date});
+      }
+    }catch{}
+  }
 
   function dateRange(preset, today) {
     if (preset === 'today') return {start_date:today,end_date:today};
@@ -140,7 +166,7 @@
         '<span class="os-badge '+(row.status==='paid'?'os-success':row.status==='pending'?'os-warning':'os-neutral')+'">'+
           ui.esc(situationLabels[situation(row)])+'</span>',
         '<div class="os-actions">'+action(ui,view.canWrite()?'Editar':'Ver','edit-expense',row.id,view.canWrite()?'edit':'chevron')+
-          action(ui,'Anexos'+(Number(row.file_count)>0?' ('+asCount(row.file_count)+')':''),'attachments',row.id,'fileCheck')+'</div>',
+          action(ui,attachmentLabel(row.file_count),'attachments',row.id,'fileCheck')+'</div>',
       ];})) : ui.empty('wallet',title,maintenance?'Registre uma manutenção ou altere os filtros.':'Registre uma despesa ou altere os filtros.')) + pageControls(ui,result);
   }
 
@@ -211,6 +237,7 @@
 
   async function mount(view) {
     const {ui,host,filters} = view;
+    restorePeriod(view.preferenceKey,filters);
     filters.tab ||= 'overview';
     let vehicle = null, result = null, epoch=0;
     const meta = await view.call('/options');
@@ -223,17 +250,19 @@
       host.innerHTML=ui.loading('Carregando Controle de Frota…');
       const qs=ui.query(filter), offset=filters.offset || 0;
       try {
-        const selection=await view.call('/vehicle-options?'+ui.query({active_only:'false',selected:filters.detail||filters.vehicle_id}));
+        const paths=['/vehicle-options?'+ui.query({active_only:'false',selected:filters.detail||filters.vehicle_id})];
+        if(filters.detail){
+          paths.push('/vehicles/'+pathId(filters.detail),'/expenses?'+ui.query({...filter,offset}),'/overview?'+qs,
+            '/expenses?'+ui.query({...filter,category:'Manutenção',situation:'paid',expense_type:''}));
+        } else if(filters.tab==='overview') paths.push('/overview?'+qs);
+        else if(filters.tab==='vehicles'){
+          paths.push('/vehicles?'+ui.query({...filter,search:filters.search,state:filters.vehicle_state||'all',offset}));
+        } else paths.push('/expenses?'+ui.query({...filter,offset}));
+        const [selection,...data]=await Promise.all(paths.map(path=>view.call(path)));
         if (!active()) return;
         let content;
         if (filters.detail) {
-          const [record, expenses, trend, maintenance] = await Promise.all([
-            view.call('/vehicles/'+pathId(filters.detail)),view.call('/expenses?'+ui.query({...filter,offset})),
-            view.call('/overview?'+qs), view.call('/expenses?'+ui.query({
-              ...filter,category:'Manutenção',situation:'paid',expense_type:'',
-            })),
-          ]);
-          if (!active()) return;
+          const [record,expenses,trend,maintenance]=data;
           vehicle=record; result=expenses;
           content=detailHeader(view,record)+
             '<section class="os-card os-section-gap"><div class="os-card-header"><h2>Histórico de despesas</h2>'+
@@ -242,16 +271,13 @@
             expenseTable(view,{...maintenance,total:5,offset:0,items:maintenance.items.slice(0,5)},true)+'</section>'+stats(ui,trend,filters);
           result={...expenses,items:[...expenses.items,...maintenance.items.slice(0,5)]};
         } else if (filters.tab==='overview') {
-          const report=await view.call('/overview?'+qs);
-          if (!active()) return;
+          const [report]=data;
           vehicle=null;result=null;content=stats(ui,report,filters);
         } else if (filters.tab==='vehicles') {
-          const records=await view.call('/vehicles?'+ui.query({...filter,search:filters.search,state:filters.vehicle_state||'all',offset}));
-          if (!active()) return;
+          const [records]=data;
           vehicle=null;result=records;content='<section class="os-card">'+vehiclesTable(view,records)+'</section>';
         } else {
-          const records=await view.call('/expenses?'+ui.query({...filter,offset}));
-          if (!active()) return;
+          const [records]=data;
           vehicle=null;result=records;
           content=expenseTotals(ui,records.summary)+'<section class="os-card os-section-gap"><div class="os-card-header"><h2>'+
             (filters.tab==='maintenance'?'Histórico de manutenção':'Lançamentos da frota')+'</h2>'+
@@ -294,10 +320,14 @@
       const {fleetAction: verb,fleetId: id}=button.dataset;
       try {
         if(button.dataset.fleetPeriod){
-          Object.assign(filters,{period:button.dataset.fleetPeriod,offset:0});await render();
+          Object.assign(filters,{period:button.dataset.fleetPeriod,offset:0});
+          rememberPeriod(view.preferenceKey,filters);
+          await render();
           host.querySelector('[data-fleet-period][aria-pressed=true]')?.focus({preventScroll:true});
         } else if (verb==='tab' && tabs.some(([tab])=>tab===id)) {
-          Object.assign(filters,{tab:id,detail:'',offset:0,category:'',expense_type:''}); await render();
+          Object.assign(filters,{tab:id,detail:'',offset:0,category:'',expense_type:''});
+          rememberPeriod(view.preferenceKey,filters);
+          await render();
           host.querySelector('[data-fleet-action="tab"][aria-selected=true]')?.focus();
         } else if (verb==='detail' && validId(id)) {
           Object.assign(filters,{detail:id,offset:0,category:'',expense_type:'',situation:'all',supplier:''}); await render();
@@ -309,7 +339,9 @@
           const tab=verb==='back'?'vehicles':filters.tab, detail=verb==='reset'?filters.detail:'';
           const filtersOpen=filters.filtersOpen;
           for (const field of Object.keys(filters)) delete filters[field];
-          Object.assign(filters,{tab,detail,filtersOpen,offset:0});await render();
+          Object.assign(filters,{tab,detail,filtersOpen,offset:0});
+          rememberPeriod(view.preferenceKey,filters);
+          await render();
         } else if (verb==='page') {
           filters.offset=Number(id);await render();
         } else if (verb==='reload') await render();
@@ -317,7 +349,14 @@
         else if (verb==='edit-expense') {
           const entry=result?.items.find(x=>x.id===id);
           if (entry) await view.editExpense(entry,entry.fleet_vehicle_id);
-        } else if (verb==='attachments') await openDocuments(view,'entries',id);
+        } else if (verb==='attachments') {
+          await openDocuments(view,'entries',id,count=>{
+            for(const item of result?.items||[])if(item.id===id)item.file_count=count;
+            for(const link of host.querySelectorAll('[data-fleet-action="attachments"]')){
+              if(link.dataset.fleetId===id)link.lastChild.textContent=attachmentLabel(count);
+            }
+          });
+        }
         else if (verb==='photo') await openDocuments(view,'vehicles',id);
         else if (verb==='export') await fetchFile(view,'/expenses/export.csv?'+ui.query(selectedFilters(view,filters)),'orion-despesas-frota.csv');
         else if (verb==='new-vehicle'||verb==='edit-vehicle') await vehicleEditor(view,verb==='edit-vehicle'?vehicle:null);
@@ -350,14 +389,13 @@
       event.preventDefault();
       if(!view.allowed())return;
       const values=Object.fromEntries(new FormData(form));
-      if(values.period==='custom'){
-        const days=(Date.parse(values.end_date)-Date.parse(values.start_date))/86400000;
-        if(!Number.isInteger(days)||days<0||days>=366||values.start_date<'1900-01-01'||values.end_date>'2100-12-31'){
-          form.querySelector('[data-fleet-filter-message]').textContent='Selecione um período de até 366 dias, com início anterior ou igual ao fim.';
-          return;
-        }
+      if(values.period==='custom'&&!validDateRange(values.start_date,values.end_date)){
+        form.querySelector('[data-fleet-filter-message]').textContent='Selecione um período de até 366 dias, com início anterior ou igual ao fim.';
+        return;
       }
-      Object.assign(filters,values,{offset:0});void render();
+      Object.assign(filters,values,{offset:0});
+      rememberPeriod(view.preferenceKey,filters);
+      void render();
     };
     await render();
   }
@@ -369,11 +407,11 @@
       courier_id:values.courier_id||null,notes:values.notes||null};
   }
 
-  async function vehicleEditor(view, vehicle) {
+  async function vehicleEditor(view, vehicle, canPresent=()=>true) {
     const {ui}=view, v=vehicle||{};
     if (!view.canWrite()) return;
     const couriers=await view.call('/courier-options?'+ui.query({selected:v.courier_id}));
-    if (!view.allowed()) return;
+    if (!view.allowed()||!canPresent()) return;
     const content='<div class="os-form of-vehicle-editor">'+ui.field('Identificação','name','text',v.name||'','required maxlength="100" placeholder="Ex.: Moto Start 01"')+
       '<div class="os-form-grid of-vehicle-main">'+
       ui.field('Marca','make','text',v.make||'','required maxlength="80"')+
@@ -463,13 +501,15 @@
     setTimeout(()=>URL.revokeObjectURL(url),60000);
   }
 
-  async function openDocuments(view, subject, id) {
+  async function openDocuments(view, subject, id, onCount, canPresent=()=>true) {
     const {ui}=view;
     if(!validId(id))return;
     const folder='/documents/'+subject+'/'+pathId(id);
     const [records,meta]=await Promise.all([view.call(folder),view.meta?Promise.resolve(view.meta):view.call('/options')]);
     if(!view.allowed())return;
     const files=items(records);
+    onCount?.(files.length);
+    if(!canPresent())return;
     const list=files.length ? table(ui,['Documento','Tipo','Ações'],files.map(file=>[
       '<strong>'+ui.esc(file.filename)+'</strong><small>'+asCount(Math.ceil(file.byte_count/1024))+' KB</small>',
       ui.esc(meta.document_types[file.kind]||'Foto do veículo'),
@@ -500,14 +540,20 @@
             status.textContent='Enviando arquivo '+String(i+1)+' de '+String(selected.length)+'…';
             await upload(view,subject,id,item,kind);
           }
-          if(view.allowed()&&status.isConnected){view.notify('Arquivos salvos.');await openDocuments(view,subject,id);}
+          if(view.allowed()){
+            if(status.isConnected)view.notify('Arquivos salvos.');
+            await openDocuments(view,subject,id,onCount,()=>status.isConnected);
+          }
         } else if(verb==='remove'&&view.canManagePolicy()){
           if(!button.dataset.fleetConfirmed){
             button.dataset.fleetConfirmed='1';button.textContent='Confirmar remoção';status.textContent='Confirme a remoção de '+file.filename+'.';
             return;
           }
           await view.call(folder+'/'+pathId(file.id),'DELETE');
-          if(view.allowed()&&status.isConnected){view.notify('Documento removido.');await openDocuments(view,subject,id);}
+          if(view.allowed()){
+            if(status.isConnected)view.notify('Documento removido.');
+            await openDocuments(view,subject,id,onCount,()=>status.isConnected);
+          }
         } else await fetchFile(view,folder+'/'+pathId(file.id),file.filename,verb==='view'?dialog.querySelector('[data-fleet-preview]'):null);
       } catch(error){if(status.isConnected)status.textContent=error.message;}
       finally{working=false;button.disabled=false;}
@@ -518,6 +564,21 @@
     const initial=selected||record?.fleet_vehicle_id||'';
     const [meta, options]=await Promise.all([view.call('/options'),view.call('/vehicle-options?'+view.ui.query({selected:initial}))]);
     return {view,meta,vehicles:items(options),record,initial,maintenance};
+  }
+
+  function promptForVehicle(view, meta) {
+    const {ui}=view;
+    const content=ui.empty('deliveryTruck','Cadastre um veículo ativo',
+      'Vincule o lançamento a um veículo para acompanhar seus gastos e manutenções.')+
+      '<div class="os-form-actions">'+action(ui,'Novo veículo','new-vehicle','','plus','')+'</div>';
+    if(!view.openDetails('Veículo necessário',content))return;
+    const button=view.dialog().querySelector('[data-fleet-action="new-vehicle"]');
+    button.addEventListener('click',async()=>{
+      button.disabled=true;
+      try{await vehicleEditor({...view,meta},null,()=>button.isConnected);}
+      catch(error){if(view.allowed())view.notify(error.message,true);}
+      finally{button.disabled=false;}
+    });
   }
 
   function typeOptions(types, label) {
@@ -656,5 +717,5 @@
     }
   }
 
-  window.OrionFleetExpenses=Object.freeze({mount,openDocuments,financeContext,financeFields,bindFinance,ledgerFields,attachSelected,situationLabels,situation});
+  window.OrionFleetExpenses=Object.freeze({mount,openDocuments,financeContext,promptForVehicle,financeFields,bindFinance,ledgerFields,attachSelected,situationLabels,situation});
 })();

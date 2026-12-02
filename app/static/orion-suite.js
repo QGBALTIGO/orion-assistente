@@ -1434,7 +1434,9 @@
 
   function deliveryFleetView(c){
     const shared=deliveryView(c),href=path=>mgmt('/finance/fleet'+path);
+    const identity=state.bridge.user?.id||state.bridge.user?.email;
     return {...shared,href,call:(path,method,data)=>request(href(path),method,data),
+      preferenceKey:identity&&c.tenantId?'orion-fleet-period-v1:'+c.tenantId+':'+identity:'',
       allowed:()=>current(c)&&routePermitted(deliveryFleetRoute),dialog:()=>$('osDialog'),
       ui:{...shared.ui,categoryTotals,deliveryCompactMetric,deliveryFinancePanel,deliveryFinanceSegments},editExpense:(record,vehicle,maintenance=false)=>
         showFinance('expense',record,{vehicle,maintenance,required:true})};
@@ -5751,6 +5753,10 @@
         if(fleetOrigin||e.fleet_vehicle_id){if(current(c))toast(error.message,true);return;}
       }
       if(!current(c))return;
+      if(fleetOrigin?.required&&!record&&fleetConfig&&!fleetConfig.vehicles.length){
+        module.promptForVehicle(view,fleetConfig.meta);
+        return;
+      }
     }
     const amount=moneyField('Valor (R$)','amount','text',e.amount_cents!=null?currencyInput(e.amount_cents):'','required data-field-min="1" inputmode="decimal" placeholder="0,00"');
     const day=field('Data','day','date',date,'required');
