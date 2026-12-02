@@ -1199,10 +1199,15 @@
     f.financeOffset=0;f.financeChartGroup='';f.financeChartIndex=null;f.financeRangeChoice={type:value,start:f.periodStart,end:f.periodEnd};return true;
   }
   function deliveryFinanceAvailable(value){return value!==null&&value!==undefined&&Number.isSafeInteger(Number(value));}
+  function deliveryCompactMetric(label,amount,symbol,tone,attribute=''){
+    return '<article class="os-card os-delivery-dashboard-metric" data-density="compact" '+attribute+
+      ' data-tone="'+esc(tone)+'"><div class="os-delivery-dashboard-metric-label"><span class="os-square-icon">'+icon(symbol)+
+      '</span><span>'+esc(label)+'</span></div><strong>'+esc(amount)+'</strong></article>';
+  }
   function deliveryFinanceMetrics(s){
     const available=deliveryFinanceAvailable,value=key=>available(s[key])?money(s[key]):'—';
     // Shared Dashboard card, compact when the metric does not need a caption.
-    const card=(key,label,amount,symbol,tone)=>'<article class="os-card os-delivery-dashboard-metric" data-density="compact" data-finance-kpi="'+key+'" data-tone="'+tone+'"><div class="os-delivery-dashboard-metric-label"><span class="os-square-icon">'+icon(symbol)+'</span><span>'+esc(label)+'</span></div><strong>'+esc(amount)+'</strong></article>';
+    const card=(key,label,amount,symbol,tone)=>deliveryCompactMetric(label,amount,symbol,tone,'data-finance-kpi="'+key+'"');
     const income=number(s.income_cents),balance=number(s.balance_cents);
     const margin=income>0&&available(s.balance_cents)?new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(balance/income*100)+'%':'—';
     return '<div class="os-delivery-dashboard-metrics" data-finance-metrics aria-label="Indicadores financeiros">'+
@@ -1431,7 +1436,7 @@
     const shared=deliveryView(c),href=path=>mgmt('/finance/fleet'+path);
     return {...shared,href,call:(path,method,data)=>request(href(path),method,data),
       allowed:()=>current(c)&&routePermitted(deliveryFleetRoute),dialog:()=>$('osDialog'),
-      ui:{...shared.ui,categoryTotals},editExpense:(record,vehicle,maintenance=false)=>
+      ui:{...shared.ui,categoryTotals,deliveryCompactMetric,deliveryFinancePanel,deliveryFinanceSegments},editExpense:(record,vehicle,maintenance=false)=>
         showFinance('expense',record,{vehicle,maintenance,required:true})};
   }
 
@@ -5741,21 +5746,27 @@
       try{
         fleetConfig=await module.financeContext(view,record,fleetOrigin?.vehicle,fleetOrigin?.maintenance);
         fleetConfig.required=Boolean(fleetOrigin?.required||e.fleet_vehicle_id);
+        if(fleetConfig.required&&!fleetConfig.initial&&fleetConfig.vehicles.length===1)fleetConfig.initial=fleetConfig.vehicles[0].id;
       }catch(error){
         if(fleetOrigin||e.fleet_vehicle_id){if(current(c))toast(error.message,true);return;}
       }
       if(!current(c))return;
     }
-    const kinds=fleetConfig?.required?[['expense','Despesa']]:[['expense','Despesa'],['income','Receita']];
-    const content=(record?financeAppointmentSummary(e):'')+selectField('Tipo','kind',kinds,e.kind||kind)+
+    const amount=moneyField('Valor (R$)','amount','text',e.amount_cents!=null?currencyInput(e.amount_cents):'','required data-field-min="1" inputmode="decimal" placeholder="0,00"');
+    const day=field('Data','day','date',date,'required');
+    const payment=selectField('Forma de pagamento','payment_method',Object.entries(paymentLabels),e.payment_method||'pix');
+    const notes=textField('Observações','notes',e.notes||'','maxlength="5000"');
+    const content=fleetConfig?.required?module.financeFields(fleetConfig,{
+      amount,day,payment,notes,description:field('Descrição','description','text',e.description||'','maxlength="255" placeholder="Use o tipo de despesa ou informe uma descrição"'),
+    }):(record?financeAppointmentSummary(e):'')+selectField('Tipo','kind',[['expense','Despesa'],['income','Receita']],e.kind||kind)+
       field('Categoria','category','text',e.category||'Geral','required maxlength="64" list="osFinanceCategories"')+
       '<datalist id="osFinanceCategories">'+['Geral','Serviços','Produtos','Aluguel','Materiais','Energia','Internet','Manutenção','Outros'].map(x=>'<option value="'+x+'">').join('')+'</datalist>'+
-      '<div class="os-form-grid">'+moneyField('Valor (R$)','amount','text',e.amount_cents!=null?currencyInput(e.amount_cents):'','required data-field-min="1" inputmode="decimal" placeholder="0,00"')+field('Data','day','date',date,'required')+'</div>'+
+      '<div class="os-form-grid">'+amount+day+'</div>'+
       field('Descrição','description','text',financeEntryTitle(e),'required maxlength="255" placeholder="Descrição do lançamento"')+
       (fleetConfig?module.financeFields(fleetConfig):'')+
-      '<details class="os-more-fields" '+(record?'open':'')+'><summary>'+icon('credit')+'<span class="os-disclosure-label">Pagamento e observações</span></summary><div class="os-disclosure-body"><div class="os-form" style="margin-top:16px">'+selectField('Forma de pagamento','payment_method',Object.entries(paymentLabels),e.payment_method||'pix')+selectField('Situação','status',[['paid','Pago'],['pending','Pendente'],['cancelled','Cancelado']],e.status||'paid')+textField('Observações','notes',e.notes||'','maxlength="5000"')+'</div></div></details>';
+      '<details class="os-more-fields" '+(record?'open':'')+'><summary>'+icon('credit')+'<span class="os-disclosure-label">Pagamento e observações</span></summary><div class="os-disclosure-body"><div class="os-form" style="margin-top:16px">'+payment+selectField('Situação','status',[['paid','Pago'],['pending','Pendente'],['cancelled','Cancelado']],e.status||'paid')+notes+'</div></div></details>';
     const canCancel=record&&writable(Boolean(e.fleet_vehicle_id))&&e.status!=='cancelled';
-    const heading=record?(writable()?'Editar lançamento':'Lançamento'):fleetOrigin?'Registrar despesa':'Novo lançamento';
+    const heading=record?(writable()?'Editar lançamento':'Lançamento'):fleetOrigin?.maintenance?'Registrar manutenção':fleetOrigin?'Registrar despesa':'Novo lançamento';
     if(showDialog('finance',heading,dialogForm('finance',content,'Salvar',canCancel?button('Cancelar lançamento','delete-finance','os-ghost','trash'):''),{record,fleetConfig})&&fleetConfig){
       module.bindFinance($('osDialog').querySelector('form'),fleetConfig);
     }
@@ -6070,9 +6081,10 @@
       if(kind==='settlement'){const preview=d.preview;if(!preview)return;await saveForm(form,()=>request(mgmt('/finance/settlements'),'POST',{professional_id:d.professionalId,expected_snapshot:preview.snapshot_hash,payment_method:f.payment_method,occurred_at:f.day?localISO(f.day,'12:00'):null,notes:f.notes?.trim()||null,idempotency_key:d.key}),'Quitação registrada no financeiro.');return;}
       if(kind==='staff-finance'){const r=d.record,payload={kind:'expense',entry_type:d.entryType,description:f.description.trim(),amount_cents:cents(f.amount,{min:1}),category:d.entryType==='advance'?'Vale':'Comissão',payment_method:f.payment_method,status:r?.status||'paid',professional_id:f.professional_id,occurred_at:localISO(f.day,'12:00'),notes:f.notes?.trim()||null};if(!payload.amount_cents)throw Error('Informe um valor maior que zero.');await saveForm(form,()=>request(mgmt('/finance'+(r?'/'+encodeURIComponent(r.id):'')),r?'PATCH':'POST',{...payload,...(r?{expected_version:r.version}:{idempotency_key:d.key})}),r?'Lançamento atualizado.':d.entryType==='advance'?'Vale registrado.':'Pagamento registrado.');}
       if(kind==='finance'){
-        const r=d.record,description=f.description.trim(),payload={kind:f.kind,description:r&&description===financeEntryTitle(r)?r.description:description,amount_cents:cents(f.amount,{min:1}),category:f.category?.trim()||'Geral',payment_method:f.payment_method,status:f.status,occurred_at:financeOccurredAt(r,f.day),notes:f.notes?.trim()||null};
+        const r=d.record,description=f.description?.trim(),payload={kind:f.kind,description:r&&description===financeEntryTitle(r)?r.description:description,amount_cents:cents(f.amount,{min:1}),category:f.category?.trim()||'Geral',payment_method:f.payment_method,status:f.status,occurred_at:financeOccurredAt(r,f.day),notes:f.notes?.trim()||null};
         const module=window.OrionFleetExpenses;
         if(d.fleetConfig)Object.assign(payload,module.ledgerFields(f,r));
+        if(!payload.description)payload.description=payload.fleet_expense_type||'';
         if(!payload.amount_cents)throw Error('O valor do lançamento deve ser maior que zero.');
         await saveForm(form,async()=>{
           const signature=JSON.stringify(payload);
