@@ -26,6 +26,7 @@ jobs:
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       FLEET_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:controle-frota-${{ github.sha }}
+      BROWSER_IMAGE: mcr.microsoft.com/playwright/python@sha256:a7f6cf3ae520c9d670ad956572c13747ed5abdbba5123a01526f873ed1662528
       APP_DATABASE_URL: postgresql+asyncpg://app_runtime:synthetic-runtime@127.0.0.1:5432/orion_fleet_e2e
       MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:synthetic-migrator@127.0.0.1:5432/orion_fleet_e2e
       SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_fleet_e2e
@@ -83,22 +84,16 @@ jobs:
           )
           docker run "${options[@]}" --entrypoint python "$FLEET_IMAGE" -m pytest -q -ra -p no:cacheprovider "${tests[@]}" | tee artifacts/api-tests.log
           if grep -Eq '^SKIPPED' artifacts/api-tests.log; then exit 1; fi
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Instalar dependências dos testes de navegador
+      - name: Baixar imagem de homologação dos navegadores
         timeout-minutes: 6
-        env:
-          PIP_DEFAULT_TIMEOUT: '30'
-          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: '30000'
-        run: |
-          set -euo pipefail
-          python -m pip install -c requirements.lock '.[test]' -r tests/e2e/requirements.txt
-          python -m playwright install --with-deps chromium webkit
-      - name: Painel Orion em Chromium e WebKit
-        timeout-minutes: 7
+        run: docker pull "$BROWSER_IMAGE"
+      - name: Painel Orion e login real em Chromium e WebKit
+        timeout-minutes: 12
         env:
           ORION_FLEET_SCREENSHOTS: artifacts/screenshots
+          ORION_E2E_ENABLED: '1'
+          ORION_E2E_REDIS_URL: redis://127.0.0.1:6379/14
+          ORION_E2E_ARTIFACTS: artifacts/fleet-https
         run: |
           set -euo pipefail
           container=$(docker create "$FLEET_IMAGE")
@@ -106,23 +101,28 @@ jobs:
           docker cp "$container:/srv/app/app/static/." app/static/
           node --check app/static/orion-fleet-expenses.js
           node --check app/static/orion-suite.js
-          tests=(
-            tests/integration/test_fleet_expenses_browser_postgres.py
-            tests/e2e/test_finance_responsive.py tests/e2e/test_delivery_finance_command_center.py
-            tests/e2e/test_delivery_fleet.py tests/e2e/test_delivery_reports_responsive.py
+          options=(
+            --rm --init --network host --ipc host --user "$(id -u):$(id -g)"
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" --workdir /workspace
+            -e HOME=/tmp -e PIP_DEFAULT_TIMEOUT=30
+            -e APP_DATABASE_URL -e MIGRATION_DATABASE_URL -e SUPPORT_DATABASE_URL -e SUPPORT_API_TOKEN -e REDIS_URL
+            -e REQUIRE_POSTGRES_TESTS -e META_LIVE_SEND -e INBOX_SEND_ENABLED
+            -e ORION_FLEET_SCREENSHOTS -e ORION_E2E_ENABLED -e ORION_E2E_REDIS_URL -e ORION_E2E_ARTIFACTS
           )
-          python -m pytest -q -ra "${tests[@]}" | tee artifacts/browser-tests.log
-          if grep -Eq '^SKIPPED' artifacts/browser-tests.log; then exit 1; fi
-      - name: Login e operação real da Frota por HTTPS
-        timeout-minutes: 5
-        env:
-          ORION_E2E_ENABLED: '1'
-          ORION_E2E_REDIS_URL: redis://127.0.0.1:6379/14
-          ORION_E2E_ARTIFACTS: artifacts/fleet-https
-        run: |
-          set -euo pipefail
-          python -m pytest -q -ra tests/e2e/browser_fleet_operations.py | tee artifacts/https-tests.log
-          if grep -Eq '^SKIPPED' artifacts/https-tests.log; then exit 1; fi
+          docker run "${options[@]}" "$BROWSER_IMAGE" bash -c '
+            set -euo pipefail
+            python3 -m venv /tmp/orion-fleet-test
+            source /tmp/orion-fleet-test/bin/activate
+            python -m pip install -c requirements.lock ".[test]" -r tests/e2e/requirements.txt
+            tests=(
+              tests/integration/test_fleet_expenses_browser_postgres.py
+              tests/e2e/test_finance_responsive.py tests/e2e/test_delivery_finance_command_center.py
+              tests/e2e/test_delivery_fleet.py tests/e2e/test_delivery_reports_responsive.py
+            )
+            python -m pytest -q -ra "${tests[@]}" | tee artifacts/browser-tests.log
+            python -m pytest -q -ra tests/e2e/browser_fleet_operations.py | tee artifacts/https-tests.log
+            if grep -Eq "^SKIPPED" artifacts/browser-tests.log artifacts/https-tests.log; then exit 1; fi
+          '
       - name: Publicar o digest testado no registro
         run: |
           set -euo pipefail
