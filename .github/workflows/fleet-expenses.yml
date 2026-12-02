@@ -111,7 +111,7 @@ jobs:
           )
           docker run "${options[@]}" "$BROWSER_IMAGE" bash -c '
             set -euo pipefail
-            python3 -m venv /tmp/orion-fleet-test
+            python3 -m virtualenv /tmp/orion-fleet-test
             source /tmp/orion-fleet-test/bin/activate
             python -m pip install -c requirements.lock ".[test]" -r tests/e2e/requirements.txt
             tests=(
