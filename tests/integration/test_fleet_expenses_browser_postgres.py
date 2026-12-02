@@ -94,6 +94,11 @@ async def test_register_approve_and_cancel_with_the_same_finance_form(workspace,
             await open_route(page, "frota-delivery")
             await expect(page.locator("[data-fleet-metrics]")).to_contain_text("Total pago")
             await expect(page.locator("[data-fleet-metrics] article")).to_have_count(4)
+            tabs = page.get_by_role("tablist", name="Controle de Frota").get_by_role("tab")
+            await expect(tabs).to_have_count(4)
+            assert await tabs.evaluate_all("""tabs => tabs.every(tab =>
+                tab.offsetTop === tabs[0].offsetTop && tab.scrollWidth <= tab.clientWidth + 1
+            )"""), "As quatro abas da frota devem caber na mesma linha"
             await page.get_by_text("Resumo completo da frota").click()
             await expect(page.get_by_text("Veículos cadastrados")).to_be_visible()
             await page.get_by_role("tab", name="Visão geral").press("ArrowRight")
