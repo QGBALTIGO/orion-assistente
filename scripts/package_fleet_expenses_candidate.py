@@ -58,7 +58,6 @@ def build(tag, manifest):
     reviewed = {}
     with tempfile.TemporaryDirectory(prefix="orion-fleet-expenses-") as folder:
         context = Path(folder)
-        dockerfile = [f"FROM {BASE}"]
         for path in paths:
             before = git("cat-file", "blob", f"{BASE_REF}:{path}") if statuses[path] == "M" else None
             candidate = git("cat-file", "blob", f"{revision}:{path}")
@@ -66,8 +65,12 @@ def build(tag, manifest):
             dest = context / "overlay" / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(reviewed[path])
-            dockerfile.append(f"COPY --chmod=0644 overlay/{path} {APP_DIR}/{path}")
-        dockerfile.append(f'LABEL {REVISION_LABEL}="{revision}" {BASE_LABEL}="{BASE}"')
+            dest.chmod(0o644)
+        dockerfile = [
+            f"FROM {BASE}",
+            f"COPY overlay/ {APP_DIR}/",
+            f'LABEL {REVISION_LABEL}="{revision}" {BASE_LABEL}="{BASE}"',
+        ]
         (context / "Dockerfile").write_text("\n".join(dockerfile) + "\n", encoding="utf-8")
         subprocess.run(["docker", "build", "--platform", "linux/amd64", "--tag", tag, str(context)], check=True)
     if config(tag) != expected or read_image("api", tag, paths) != reviewed:
