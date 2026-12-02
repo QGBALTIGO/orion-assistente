@@ -117,6 +117,12 @@
     grid-template-columns:repeat(2,minmax(0,1fr));gap:10px
   }
 }
+@media(max-width:359px){
+  .of-fleet-workspace>.os-delivery-title .os-actions>.os-button{font-size:12px;gap:5px}
+  .of-fleet-metrics .os-delivery-dashboard-metric.os-card{padding:11px}
+  .of-fleet-metrics .os-delivery-dashboard-metric-label{gap:6px;font-size:11px}
+  .of-fleet-metrics .os-square-icon{width:26px;height:26px;flex-basis:26px}
+}
 .os-delivery-dashboard-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;
   min-height:120px;padding:15px 6px 8px;color:var(--os-muted);text-align:center;font:400 13px/1.5 var(--os-font)}
 .os-delivery-dashboard-empty strong{font-weight:500;overflow-wrap:anywhere}
