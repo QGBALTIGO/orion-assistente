@@ -86,13 +86,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Painel Orion em Chromium e WebKit
+      - name: Instalar dependências dos testes de navegador
+        timeout-minutes: 6
         env:
-          ORION_FLEET_SCREENSHOTS: artifacts/screenshots
+          PIP_DEFAULT_TIMEOUT: '30'
+          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: '30000'
         run: |
           set -euo pipefail
           python -m pip install -c requirements.lock '.[test]' -r tests/e2e/requirements.txt
           python -m playwright install --with-deps chromium webkit
+      - name: Painel Orion em Chromium e WebKit
+        timeout-minutes: 7
+        env:
+          ORION_FLEET_SCREENSHOTS: artifacts/screenshots
+        run: |
+          set -euo pipefail
           container=$(docker create "$FLEET_IMAGE")
           trap 'docker rm "$container"' EXIT
           docker cp "$container:/srv/app/app/static/." app/static/
@@ -106,6 +114,7 @@ jobs:
           python -m pytest -q -ra "${tests[@]}" | tee artifacts/browser-tests.log
           if grep -Eq '^SKIPPED' artifacts/browser-tests.log; then exit 1; fi
       - name: Login e operação real da Frota por HTTPS
+        timeout-minutes: 5
         env:
           ORION_E2E_ENABLED: '1'
           ORION_E2E_REDIS_URL: redis://127.0.0.1:6379/14
