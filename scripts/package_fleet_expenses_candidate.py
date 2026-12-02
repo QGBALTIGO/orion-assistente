@@ -30,6 +30,7 @@ RUNTIME = {
     "scripts/fleet_migrations.py",
 }
 QUALIFICATION = {
+    "tests/e2e/test_delivery_fleet.py",
     "tests/integration/test_fleet_expenses_browser_postgres.py",
     "tests/integration/test_fleet_expenses_postgres.py",
     "tests/unit/test_auth_ui.py",
