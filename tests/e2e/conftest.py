@@ -140,10 +140,13 @@ def qualification_server(request):
         "PANEL_LEGACY_ADMIN_IDENTITY_ENABLED": "0",
     })
     native_admin = None
+    fleet_tenants = {}
     mode = getattr(request, "param", None)
-    if mode is not None:
-        if mode != "synthetic_native_admin":
-            pytest.fail("Unknown E2E server opt-in; arbitrary environment overrides are forbidden")
+    if mode == "synthetic_delivery_fleet":
+        fleet_tenants = {engine: str(uuid4()) for engine in ("chromium", "webkit")}
+        env.update({"ORION_DELIVERY_PREVIEW_TENANTS": ",".join(fleet_tenants.values()),
+                    "INTEGRATION_FERNET_KEY": Fernet.generate_key().decode()})
+    elif mode == "synthetic_native_admin":
         # Only explicitly selected tests receive a known synthetic environment
         # operator. The ordinary qualification fixture remains disabled/random.
         username = "synthetic-native-e2e-" + uuid4().hex[:12]
@@ -155,6 +158,8 @@ def qualification_server(request):
         env.update({"PANEL_ADMIN_USERNAME": username, "PANEL_ADMIN_PASSWORD_HASH": password_hash,
                     "PANEL_LEGACY_ADMIN_IDENTITY_ENABLED": "1",
                     "PANEL_OPERATOR_TENANT_ID": native_admin.tenant_id})
+    elif mode is not None:
+        pytest.fail("Unknown E2E server opt-in; arbitrary environment overrides are forbidden")
     with tempfile.TemporaryDirectory(prefix="orion-e2e-tls-") as private_dir:
         cert, key = Path(private_dir) / "cert.pem", Path(private_dir) / "key.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -177,7 +182,8 @@ def qualification_server(request):
                 else:
                     pytest.fail("Real HTTPS API did not become healthy in 45s")
                 yield SimpleNamespace(origin=origin, dsn=migration_dsn, artifacts=artifacts,
-                                      native_admin=native_admin, email_fernet_key=env["PANEL_EMAIL_FERNET_KEY"])
+                                      native_admin=native_admin, fleet_tenants=fleet_tenants,
+                                      email_fernet_key=env["PANEL_EMAIL_FERNET_KEY"])
             finally:
                 process.terminate()
                 try:
@@ -187,7 +193,7 @@ def qualification_server(request):
                     process.wait(timeout=5)
                 output.flush()
                 text = (artifacts / "api.log").read_text(encoding="utf-8", errors="replace")
-                for secret in (runtime_url.password, migration_url.password, support_url.password, env["SUPPORT_API_TOKEN"], env["PANEL_ADMIN_PASSWORD_HASH"], env["PANEL_EMAIL_FERNET_KEY"], env["PANEL_OTP_SECRET"]):
+                for secret in (runtime_url.password, migration_url.password, support_url.password, env["SUPPORT_API_TOKEN"], env["PANEL_ADMIN_PASSWORD_HASH"], env["PANEL_EMAIL_FERNET_KEY"], env["PANEL_OTP_SECRET"], env.get("INTEGRATION_FERNET_KEY")):
                     if secret:
                         text = text.replace(secret, "[redacted-ci-credential]")
                 (artifacts / "api.log").write_text(redact_text(text), encoding="utf-8")
@@ -215,8 +221,11 @@ class Journey:
         self.context.tracing.start(screenshots=True, snapshots=True, sources=False)
 
     def _guard_network(self, route):
-        if urlsplit(route.request.url).netloc != urlsplit(self.server.origin).netloc:
-            self.external.append(urlsplit(route.request.url).hostname)
+        # Browsers can route a download from an object URL created on the app origin.
+        address = urlsplit(route.request.url.removeprefix("blob:"))
+        origin = urlsplit(self.server.origin)
+        if (address.scheme, address.netloc) != (origin.scheme, origin.netloc):
+            self.external.append(address.hostname or address.scheme)
             route.abort("blockedbyclient")
         else:
             route.continue_()

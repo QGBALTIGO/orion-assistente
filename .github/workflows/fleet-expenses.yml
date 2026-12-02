@@ -1,7 +1,7 @@
 name: Qualificar Controle de Frota
 on:
   push:
-    branches: [codex/frota-interface-20261202]
+    branches: [codex/frota-validacao-real-20261202]
 permissions:
   contents: read
   packages: write
@@ -16,19 +16,19 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: orion_fleet
+          POSTGRES_DB: orion_fleet_e2e
           POSTGRES_PASSWORD: synthetic-test-pg
         ports: ['5432:5432']
-        options: --health-cmd "pg_isready -U postgres -d orion_fleet" --health-interval 3s --health-timeout 4s --health-retries 20
+        options: --health-cmd "pg_isready -U postgres -d orion_fleet_e2e" --health-interval 3s --health-timeout 4s --health-retries 20
       redis:
         image: redis:7-alpine
         ports: ['6379:6379']
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       FLEET_IMAGE: ghcr.io/qgbaltigo/orion-assistente-api:controle-frota-${{ github.sha }}
-      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:synthetic-runtime@127.0.0.1:5432/orion_fleet
-      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:synthetic-migrator@127.0.0.1:5432/orion_fleet
-      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_fleet
+      APP_DATABASE_URL: postgresql+asyncpg://app_runtime:synthetic-runtime@127.0.0.1:5432/orion_fleet_e2e
+      MIGRATION_DATABASE_URL: postgresql+psycopg://app_migrator:synthetic-migrator@127.0.0.1:5432/orion_fleet_e2e
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://app_support:synthetic-support@127.0.0.1:5432/orion_fleet_e2e
       SUPPORT_API_TOKEN: synthetic-token-fleet-qualification-only-00000000000000000000000
       REDIS_URL: redis://127.0.0.1:6379/15
       REQUIRE_POSTGRES_TESTS: '1'
@@ -51,8 +51,8 @@ jobs:
         run: |
           set -euo pipefail
           export PGPASSWORD=synthetic-test-pg
-          pg=(psql -h 127.0.0.1 -U postgres -d orion_fleet -v ON_ERROR_STOP=1)
-          "${pg[@]}" -v db_name=orion_fleet -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
+          pg=(psql -h 127.0.0.1 -U postgres -d orion_fleet_e2e -v ON_ERROR_STOP=1)
+          "${pg[@]}" -v db_name=orion_fleet_e2e -v runtime_password=synthetic-runtime -v migrator_password=synthetic-migrator -v support_password=synthetic-support -f infra/postgres/init/001-roles.sql
           migrate() { docker run --rm --network host -e MIGRATION_DATABASE_URL --entrypoint python "$FLEET_IMAGE" -m alembic "$@"; }
           migrate upgrade head
           migrate -n fleet upgrade 0001_delivery_fleet
@@ -105,6 +105,15 @@ jobs:
           )
           python -m pytest -q -ra "${tests[@]}" | tee artifacts/browser-tests.log
           if grep -Eq '^SKIPPED' artifacts/browser-tests.log; then exit 1; fi
+      - name: Login e operação real da Frota por HTTPS
+        env:
+          ORION_E2E_ENABLED: '1'
+          ORION_E2E_REDIS_URL: redis://127.0.0.1:6379/14
+          ORION_E2E_ARTIFACTS: artifacts/fleet-https
+        run: |
+          set -euo pipefail
+          python -m pytest -q -ra tests/e2e/browser_fleet_operations.py | tee artifacts/https-tests.log
+          if grep -Eq '^SKIPPED' artifacts/https-tests.log; then exit 1; fi
       - name: Publicar o digest testado no registro
         run: |
           set -euo pipefail

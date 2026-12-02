@@ -11,17 +11,15 @@ from package_delivery_fiscal_candidate import APP_DIR, BASE_LABEL, REVISION_LABE
 
 
 REPOSITORY = "ghcr.io/qgbaltigo/orion-assistente-api"
-BASE = REPOSITORY + "@sha256:e8718cfa8000ffa21cfd6b872858f48cbad0ef68bc175284d5acd5c618bddd74"
-BASE_REF = "c5f244f64d7a1bf9285276cfda872711fc6d2539"
+BASE = REPOSITORY + "@sha256:c56e75a7f7c0d850c0947569e5f756f8e8575276fd317f02f8e3ed5ce6825ebe"
+BASE_REF = "3d6cf0d320a03162e2193c6d9a0e4f518d4b8e6e"
 RUNTIME = {
-    "app/fleet_expenses.py",
-    "app/management_schemas.py",
-    "app/static/orion-delivery-dashboard.css",
     "app/static/orion-fleet-expenses.js",
     "app/static/orion-suite.js",
 }
 QUALIFICATION = {
-    "tests/integration/test_fleet_expenses_browser_postgres.py",
+    "tests/e2e/browser_fleet_operations.py",
+    "tests/e2e/conftest.py",
     "scripts/package_fleet_expenses_candidate.py",
     ".github/workflows/fleet-expenses.yml",
 }
