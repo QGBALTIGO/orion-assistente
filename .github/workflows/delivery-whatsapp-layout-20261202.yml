@@ -1,0 +1,81 @@
+name: Orion - WhatsApp Delivery layout qualification
+on:
+  push:
+    branches: [codex/delivery-whatsapp-layout-20261202]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-api@sha256:f1f7bc428af4af4edceef27baeef218320abc77a63044a32be1754b7a2ba001d
+      BASE_REF: ebe04da35ca7868b0eae00fb2e1c653342ed906c
+      ASSET: app/static/orion-subscription-devices.css
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify only intended files changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE_REF" HEAD
+          diff -u <(printf '%s\n' .github/workflows/delivery-whatsapp-layout-20261202.yml "$ASSET" tests/e2e/browser_delivery_simple_whatsapp.py | sort) <(git diff --name-only "$BASE_REF" HEAD | sort)
+          git diff --check "$BASE_REF" HEAD
+      - name: Build immutable CSS-only overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$BASE"
+          test "$(docker image inspect "$BASE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$BASE_REF"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          base_container=$(docker create "$BASE")
+          docker cp "$base_container:/srv/app/$ASSET" "$dir/live.css"
+          docker rm "$base_container"
+          git show "$BASE_REF:$ASSET" > "$dir/base.css"
+          cmp "$dir/base.css" "$dir/live.css"
+          cp "$ASSET" "$dir/candidate.css"
+          printf 'FROM %s\nCOPY candidate.css /srv/app/%s\nLABEL org.opencontainers.image.revision="%s" org.opencontainers.image.base.name="%s"\n' "$BASE" "$ASSET" "$GITHUB_SHA" "$BASE" > "$dir/Dockerfile"
+          tag="ghcr.io/qgbaltigo/orion-assistente-api:wa-layout-$GITHUB_SHA"
+          docker build --tag "$tag" "$dir"
+          python -c 'import json,subprocess,os; cfg=lambda image:json.loads(subprocess.check_output(["docker","image","inspect",image]))[0]["Config"]; base=cfg(os.environ["BASE"]); new=cfg("ghcr.io/qgbaltigo/orion-assistente-api:wa-layout-"+os.environ["GITHUB_SHA"]); base["Labels"]={**base["Labels"],"org.opencontainers.image.revision":os.environ["GITHUB_SHA"],"org.opencontainers.image.base.name":os.environ["BASE"]}; assert base==new'
+          container=$(docker create "$tag")
+          docker cp "$container:/srv/app/$ASSET" "$dir/result.css"
+          cmp "$ASSET" "$dir/result.css"
+          docker cp "$container:/srv/app/app/static/." app/static/
+          docker rm "$container"
+          echo "CANDIDATE=$tag" >> "$GITHUB_ENV"
+      - name: DOM regression
+        run: |
+          npm ci --prefix ui-tests --ignore-scripts --no-audit --no-fund
+          node --test ui-tests/subscription-devices.test.mjs ui-tests/orion-suite.test.mjs
+      - name: Browser regression in Chromium and WebKit
+        run: |
+          python -m pip install -r tests/e2e/requirements.txt
+          python -m playwright install --with-deps chromium webkit
+          python tests/e2e/browser_delivery_simple_whatsapp.py
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish only qualified image
+        run: |
+          set -euo pipefail
+          built=$(docker image inspect "$CANDIDATE" --format '{{.Id}}')
+          docker push "$CANDIDATE"
+          immutable=$(docker image inspect "$CANDIDATE" --format '{{index .RepoDigests 0}}')
+          test "${immutable%%@*}" = "ghcr.io/qgbaltigo/orion-assistente-api"
+          docker pull "$immutable"
+          test "$(docker image inspect "$immutable" --format '{{.Id}}')" = "$built"
+          printf '%s\n' "$immutable" | tee -a "$GITHUB_STEP_SUMMARY"

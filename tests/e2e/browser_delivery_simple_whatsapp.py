@@ -102,9 +102,9 @@ def run(browser,width,method,theme):
     page.close()
 
 
-def run_assistant(browser,width,theme,incident=False):
+def run_assistant(browser,width,theme,incident=False,retained=False):
     page=browser.new_page(viewport={"width":width,"height":844},is_mobile=width<768,has_touch=width<768)
-    if incident: page.clock.install()
+    if incident or retained: page.clock.install()
     html='<!doctype html><html lang="pt-BR" data-theme="'+theme+'"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="appView" class="app"><aside class="sidebar"><div class="brand">Orion</div></aside><main class="content"><section id="page-original" class="page">Original</section></main></div></body></html>'
     page.route("https://orion.test/**",lambda route:route.fulfill(status=200,content_type="text/html",body=html) if route.request.is_navigation_request() else route.abort())
     for variant in ("light", "dark"):
@@ -121,15 +121,15 @@ def run_assistant(browser,width,theme,incident=False):
     page.add_style_tag(content="body{margin:0} #appView .content{min-width:0}")
     for name in ("orion-fields.js","orion-connect.js","orion-subscription-devices.js","orion-appointment-communications.js","orion-subscription-dashboard.js","orion-delivery-crm.js","orion-suite.js"):
         page.add_script_tag(path=STATIC/name)
-    page.evaluate("""({contract,png,incident})=>{
+    page.evaluate("""({contract,png,incident,retained})=>{
       window.OrionFields.bind(document);
       const tenant='10000000-0000-4000-8000-000000000001';
       const features=['plan.manage','account.manage','business.setup','clients.manage','finance.basic','devices.manage'];
       const effective_plan={code:'none',name:'Sem acesso ativo',source:'none',status:'inactive',active:false,valid_until:null,version:1,revision:'synthetic-none',features,permissions:Object.fromEntries(features.map(f=>[f,true])),limits:{max_professionals:0,active_professionals:0,excess_professionals:0},manual_assignment:null,commercial_subscription:null,trial:null,platform_workspace:false,delivery_catalog_preview:true};
       const item=structuredClone(contract.list_response.items[0]),id=item.id,base='/api/v1/tenants/'+tenant+'/subscription-whatsapp/devices';
-      let linked=incident,failed=incident,assistant={device_id:id,enabled:true,revision:item.revision,eligible_products:1};
-      const device=()=>({...item,revision:assistant.revision,status:failed?'degraded':linked?'connected':'qr_ready',transport_connected:linked,metrics:{...item.metrics,timezone:'America/Campo_Grande'},connection_health:failed?{state:'degraded',reason:'outbound_preparation_failed',action:'inspect_outbound_preparation',outbound_preparation_stage:'recipient_proof',outbound_preparation_at:'2026-11-29T20:04:11Z'}:null,phone_verified:linked,phone:linked?'5567999999901':null,pending_operation:null,capabilities:{...item.capabilities,connect:false,qr:!linked,pair:!linked}});
-      window.qa={writes:[],link:()=>{linked=true},recover:()=>{failed=false}};
+      let linked=incident||retained,failed=incident,held=retained,assistant={device_id:id,enabled:true,revision:item.revision,eligible_products:1};
+      const device=()=>({...item,revision:assistant.revision,status:held?'needs_attention':failed?'degraded':linked?'connected':'qr_ready',transport_connected:linked,metrics:{...item.metrics,timezone:'America/Campo_Grande'},connection_health:held?{state:'needs_attention',reason:'ingress_review_required',action:'review_incoming_messages',ingress_blocked:1,ingress_pending:0}:failed?{state:'degraded',reason:'outbound_preparation_failed',action:'inspect_outbound_preparation',outbound_preparation_stage:'recipient_proof',outbound_preparation_at:'2026-11-29T20:04:11Z'}:null,phone_verified:linked,phone:linked?'5567999999901':null,pending_operation:null,capabilities:{...item.capabilities,connect:false,qr:!linked,pair:!linked}});
+      window.qa={writes:[],link:()=>{linked=true},recover:()=>{failed=false;held=false}};
       window.OrionSuite.mount({user:{role:'member',name:'Synthetic',email:'synthetic@example.invalid'},tenants:[{id:tenant,name:'Empresa A',slug:'empresa-a',timezone:'America/Campo_Grande',role:'owner'}],tenantId:tenant,initialRoute:'whatsapp-delivery',openLegacy(){},onRouteChange(){},
       async request(path,method='GET',data){
         if(path.endsWith('/management/permissions'))return {effective_plan};
@@ -144,8 +144,27 @@ def run_assistant(browser,width,theme,incident=False):
         if(method!=='GET')throw Error('Unexpected mutation');
         return [];
       }});
-    }""",{"contract":CONTRACT,"png":PNG,"incident":incident})
+    }""",{"contract":CONTRACT,"png":PNG,"incident":incident,"retained":retained})
     card=page.locator("#osDeliveryAssistant")
+    if retained:
+        connection=page.locator(".os-sd-link-summary")
+        expect(connection.get_by_role("heading",name="WhatsApp conectado")).to_be_visible()
+        expect(connection.locator(".os-device-health")).to_contain_text("Uma mensagem recebida precisa")
+        expect(card.locator(".od-assistant-header .os-badge")).to_have_text("Precisa de atenção")
+        expect(connection.locator("[data-sd-action=restart],[data-sd-action=switch-number]")).to_have_count(0)
+        a,b=connection.bounding_box(),card.bounding_box()
+        assert abs(a["x"]-b["x"])<=2 and abs(a["width"]-b["width"])<=2 and a["width"]<=882,(width,a,b)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2")
+        assert page.evaluate("window.qa.writes.length===0")
+        page.screenshot(path=ART/f"{browser.browser_type.name}-{width}-{theme}-retained.png")
+        page.evaluate("window.qa.recover()")
+        page.clock.fast_forward(16000)
+        expect(card.locator(".od-assistant-header .os-badge")).to_have_text("Ativo")
+        expect(connection.locator(".os-device-health")).to_have_count(0)
+        assert page.evaluate("window.qa.writes.length===0")
+        assert not errors,errors
+        page.close()
+        return
     if incident:
         connection=page.locator(".os-sd-link-summary")
         expect(connection.get_by_role("heading",name="WhatsApp conectado")).to_be_visible()
@@ -154,6 +173,11 @@ def run_assistant(browser,width,theme,incident=False):
         expect(connection.get_by_role("button",name="Atualizar estado")).to_have_count(0)
         expect(card.locator(".od-assistant-header .os-badge")).to_have_text("Falha nas respostas")
         expect(card.locator(".od-assistant-facts")).to_contain_text("Conectado")
+        # Both independent panels must occupy the same column, also on desktop.
+        connection_box, assistant_box = connection.bounding_box(), card.bounding_box()
+        assert abs(connection_box["x"]-assistant_box["x"]) <= 2, (width, connection_box, assistant_box)
+        assert abs(connection_box["width"]-assistant_box["width"]) <= 2, (width, connection_box, assistant_box)
+        assert connection_box["width"] <= 882, (width, connection_box)
         head=connection.locator(".os-sd-link-heading").bounding_box()
         issue=connection.get_by_role("status").bounding_box()
         assert head["y"]+head["height"]<=issue["y"],(width,head,issue)
@@ -208,5 +232,9 @@ with sync_playwright() as p:
             for theme in ("dark","light"):
                 run_assistant(browser,width,theme,incident=True)
                 print("PASS reply readiness",engine.name,width,theme,flush=True)
+        for width in (320,768,1440,1920):
+            for theme in ("dark","light"):
+                run_assistant(browser,width,theme,retained=True)
+                print("PASS retained",engine.name,width,theme,flush=True)
         browser.close()
         print("PASS",engine.name,flush=True)

@@ -312,3 +312,28 @@
 .os-sd-reply-issue p{color:var(--os-text)}
 .os-sd-reply-issue small{font-size:12px}
 .os-sd-link-summary .os-sd-simple-options{margin:0;text-align:left}
+
+/* Delivery connection: a single responsive column with aligned panels. */
+#page-suite[data-os-current-route="whatsapp-delivery"] #osPageBody {
+  width:min(100%,880px);max-width:100%;margin-inline:auto;align-items:stretch;box-sizing:border-box;
+}
+#page-suite[data-os-current-route="whatsapp-delivery"] #osSubscriptionDevices,
+#page-suite[data-os-current-route="whatsapp-delivery"] #osDeliveryAssistant {
+  width:100%;max-width:none;min-width:0;margin:0;box-sizing:border-box;
+}
+#page-suite[data-os-current-route="whatsapp-delivery"] .os-sd-simple.os-connect {
+  width:100%;max-width:none;margin:0;box-sizing:border-box;
+}
+#page-suite[data-os-current-route="whatsapp-delivery"] .os-sd-link-summary,
+#page-suite[data-os-current-route="whatsapp-delivery"] .os-sd-simple-card {
+  width:100%;max-width:none;min-width:0;box-sizing:border-box;
+}
+#page-suite[data-os-current-route="whatsapp-delivery"] .os-device-health {
+  overflow-wrap:anywhere;white-space:normal;
+}
+@media(min-width:768px) {
+  #page-suite[data-os-current-route="whatsapp-delivery"] #osDeliveryAssistant,
+  #page-suite[data-os-current-route="whatsapp-delivery"] .os-sd-link-summary {
+    padding:20px;gap:16px;
+  }
+}
