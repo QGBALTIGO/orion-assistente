@@ -776,3 +776,41 @@ test('delivery device sends media as structured evidence and keeps two contacts 
   assert.deepEqual(f.events.find(e=>e.message_id==='hidden').delivery_media,{type:'view_once'});
   assert.deepEqual(f.events.find(e=>e.message_id==='moving').delivery_media,{type:'live_location'});
 });
+
+test('fresh audio without a broker ASR grant completes ingress even when transcription is enabled',async t=>{
+  const f=await fixture(t);
+  f.snapshot.settings.transcription={...f.snapshot.settings.transcription,enabled:true,max_minutes:30,reply_enabled:true};
+  const reply=f.effect('send_text',{phone,text:'Audio received without transcription grant'});
+  f.behavior.event=async event=>event.kind==='audio'?[reply]:[];
+  f.receive('audio-no-asr-grant',{audioMessage:{fileLength:100,seconds:10,mimetype:'audio/ogg'}});
+  await until(()=>f.sends.length===1);
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,0);
+  assert.equal(f.session.deviceDiagnostics().ingress.pending,0);
+  assert.equal(f.audioCalls.length,0);assert.equal(f.downloads.length,0);
+  assert.equal(f.authorizations.filter(x=>x.operation_id===reply.operation_id).length>=1,true);
+  const next=f.effect('send_text',{phone,text:'Next contact'});
+  f.behavior.event=async event=>event.kind==='text'?[next]:[];
+  f.receive('after-audio-no-asr','Oi');await until(()=>f.sends.length===2);
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,0);
+});
+
+test('fresh admitted audio without ASR does not amplify an existing retained control or release the outbound fence',async t=>{
+  const f=await fixture(t);
+  f.snapshot.settings.transcription={...f.snapshot.settings.transcription,enabled:true,max_minutes:30,reply_enabled:true};
+  f.behavior.event=async event=>{if(event.kind==='text')throw broker503();return [];};
+  f.receive('retained-control-before-audio','PARAR');
+  await until(()=>f.events.some(event=>event.message_id==='retained-control-before-audio'));await tick();
+  f.setTime(1300001);await f.poll();
+  await until(()=>f.session.deviceDiagnostics().ingress.blocked===1);
+  const reply=f.effect('send_text',{phone,text:'Must remain fenced'});
+  f.behavior.event=async event=>event.kind==='audio'?[reply]:[];
+  f.receive('fresh-audio-no-asr-with-backlog',{audioMessage:{fileLength:100,seconds:10,mimetype:'audio/ogg'}});
+  await until(()=>f.events.some(event=>event.message_id==='fresh-audio-no-asr-with-backlog'));
+  await until(()=>f.session.deviceDiagnostics().ingress.pending===0);await tick();await tick();
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
+  assert.equal(f.authorizations.length,0);assert.equal(f.sends.length,0);
+  assert.equal(f.audioCalls.length,0);
+  const retained=storedIngress(f).entries.filter(entry=>entry.state==='blocked');
+  assert.equal(retained.length,1);
+  assert.equal(retained[0].message.key.id,'retained-control-before-audio');
+});
