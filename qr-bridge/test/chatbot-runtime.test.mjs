@@ -8,6 +8,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import * as sdk from '@whiskeysockets/baileys';
 import {createBaileysChannelSession} from '../src/channel-session.mjs';
 import {normalizeChatbotInput,createOrderedIngress} from '../src/chatbot-input.mjs';
+import {createIngressJournal} from '../src/ingress-journal.mjs';
 
 process.env.ORION_RETRY_TEST_MODE='1';
 const phone='5567999999901',self='5567999999902',other='5567999999903';
@@ -472,3 +473,66 @@ test('Delivery journals and forwards long native and overflow events without int
   assert.equal(photo.delivery_media.type,'image');
   assert.equal(photo.text,undefined);
 });
+
+async function seedRetainedAudio(f,{key={},reason='business_started',text=false,second=false}={}){
+  f.session.close();
+  const journal=createIngressJournal({directory:path.join(f.context.deviceDirectory,'incoming',path.basename(f.context.directory)),
+    secret:f.context.secret,now:()=>f.now,serialize:value=>JSON.stringify(value,sdk.BufferJSON.replacer),
+    deserialize:value=>JSON.parse(value,sdk.BufferJSON.reviver)});
+  const scope={tenant_id:f.context.tenantId,channel_id:f.context.channelId,device_id:f.state.id,
+    generation:f.state.generation,settings_revision:f.state.settings_revision};
+  const id='retained-contact-isolation';
+  journal.append({id:'message:'+id,scope,at:f.now,order:1,message:{key:{id,fromMe:false,remoteJid:phone+'@s.whatsapp.net',...key},
+    messageTimestamp:f.now/1000,message:text?{conversation:'PARAR'}:{audioMessage:{fileLength:100,seconds:10,mimetype:'audio/ogg'}}}});
+  journal.block('message:'+id,reason);
+  if(second){
+    const id2=id+'-second';
+    journal.append({id:'message:'+id2,scope,at:f.now,order:2,message:{key:{id:id2,fromMe:false,remoteJid:phone+'@s.whatsapp.net'},
+      messageTimestamp:f.now/1000,message:{audioMessage:{fileLength:100,seconds:10,mimetype:'audio/ogg'}}}});
+    journal.block('message:'+id2,reason);
+  }
+  await f.open();
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,second?2:1);
+}
+
+test('retained audio isolates only newly admitted chatbot replies to a different verified contact',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f,{second:true});
+  const own=f.effect({type:'text',text:'Blocked source'}),next=f.effect({type:'text',text:'New contact reply'},{target:other});
+  const stale=f.effect({type:'text',text:'Old polled effect'},{target:other});
+  f.behavior.pending=async()=>({effects:[stale],reconcile:[]});
+  f.behavior.event=async row=>row.kind!=='text'?[]:row.phone===phone?[own]:[next];
+  f.receive('same-retained-peer');await until(()=>f.events.some(e=>e.message_id==='same-retained-peer'));await tick();await tick();
+  f.receive('new-independent-peer','Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>f.finished.some(e=>e.operation_id===next.operation_id));
+  await f.poll();
+  assert.equal(f.sends.length,1);assert.equal(f.sends[0].jid,other+'@s.whatsapp.net');
+  assert.equal(f.finished.find(e=>e.operation_id===next.operation_id).state,'accepted');
+  assert.equal(f.authorizations.some(e=>[own.operation_id,stale.operation_id].includes(e.operation_id)),false);
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,2);
+  assert.equal(f.audioCalls.length,0);
+  f.session.close();await f.open();await f.poll();assert.equal(f.sends.length,1);
+});
+
+test('retained audio isolation fails closed for a mismatched authorized recipient',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);
+  const wrong=f.effect({type:'text',text:'Wrong recipient'},{target:phone});
+  f.behavior.event=async row=>row.kind==='text'?[wrong]:[];
+  f.receive('new-wrong-permit','Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>f.finished.some(e=>e.operation_id===wrong.operation_id));
+  assert.equal(f.sends.length,0);assert.equal(f.finished.find(e=>e.operation_id===wrong.operation_id).state,'not_sent');
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
+});
+
+for(const [label,options] of [['unknown LID',{key:{remoteJid:'123456789012345@lid'}}],
+  ['conflicting provider PNs',{key:{remoteJidAlt:other+'@s.whatsapp.net'}}],
+  ['unresolved text control',{reason:'expired',text:true}]]){
+  test('retained audio isolation preserves the global fence for '+label,async t=>{
+    const f=await fixture(t);await seedRetainedAudio(f,options);
+    const next=f.effect({type:'text',text:'Must remain fenced'},{target:other});
+    f.behavior.event=async row=>row.kind==='text'?[next]:[];
+    f.receive('new-unsafe-peer','Oi',{remoteJid:other+'@s.whatsapp.net'});
+    await until(()=>f.events.some(e=>e.message_id==='new-unsafe-peer'));await tick();await tick();await f.poll();
+    assert.equal(f.authorizations.length,0);assert.equal(f.sends.length,0);
+    assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
+  });
+}
