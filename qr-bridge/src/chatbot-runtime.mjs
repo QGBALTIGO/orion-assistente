@@ -14,12 +14,12 @@ const types=new Set(['text','list','image','sticker','video','ptv','audio','docu
 const error=code=>Object.assign(Error(code),{code});
 
 export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
-  currentDevice,guardDevice,onAccepted=()=>{},onEffects=async()=>{},now=Date.now,
+  currentDevice,guardDevice,permitAllowed=()=>true,onAccepted=()=>{},onEffects=async()=>{},now=Date.now,
   schedule=setTimeout,cancel=clearTimeout,httpRequest=requestChatbotJSON,fetchImage}={}){
   const inflight=new Set(),controllers=new Set();let closed=false;
-  const current=(expected,rev)=>!closed&&currentDevice(expected)&&context.deviceSnapshot()?.chatbot?.revision===rev;
-  const guard=async(expected,rev)=>{await guardDevice(expected);if(!current(expected,rev))throw error('CHATBOT_REVOKED');};
-  function sync(){for(const item of controllers)if(!current(item.expected,item.rev))item.abort.abort();}
+  const current=(expected,rev,item)=>!closed&&currentDevice(expected,item)&&context.deviceSnapshot()?.chatbot?.revision===rev;
+  const guard=async(expected,rev,item)=>{await guardDevice(expected,item);if(!current(expected,rev,item))throw error('CHATBOT_REVOKED');};
+  function sync(){for(const item of controllers)if(!current(item.expected,item.rev,item.item))item.abort.abort();}
   async function pause(ms,abort){
     if(ms<=0)return;
     await new Promise((resolve,reject)=>{
@@ -33,7 +33,7 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
   async function finish(expected,item,state,extra={}){
     try{
       const result=await context.deviceEffectFinish({...scope(expected,item.chatbot_revision),operation_id:item.operation_id,state,...extra});
-      if(current(expected,item.chatbot_revision)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});
+      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});
     }catch{/* Ledger evidence survives a lost finish response. No resend. */}
   }
   const recordScope=(record,expected,item)=>record?.chatbot_revision===item.chatbot_revision&&record.device_id===expected.id&&record.generation===expected.generation;
@@ -42,12 +42,12 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
     if(record.state==='http_result'&&record.response_json){
       // This is persistence of bytes already received, never another external
       // request. A fresh generation can never use an old operation's result.
-      await guardDevice(expected);
+      await guardDevice(expected,item);
       const result=await context.deviceChatbotHttpResult({...scope(expected,item.chatbot_revision),
         settings_revision:record.settings_revision,operation_id:item.operation_id,response_json:record.response_json,...(reconcile?{reconcile:true}:{})});
       if(result?.recorded!==true||result.operation_id!==item.operation_id)throw error('CHATBOT_RESULT_UNCONFIRMED');
       ledger.save(item.operation_id,{...record,state:'accepted',accepted:true,response_json:undefined});
-      if(current(expected,item.chatbot_revision)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});
+      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});
       return;
     }
     if(record.accepted||record.state==='refused')await finish({...expected,settings_revision:record.settings_revision},item,
@@ -55,36 +55,36 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
         ...(!record.accepted&&safeMessageFailureCode(record.error_code)?{error_code:record.error_code}:{})});
   }
   async function execute(item,{expected}={}){
-    if(!isChatbotEffect(item)||!types.has(item.action_type)||!current(expected,item.chatbot_revision)||inflight.has(item.operation_id))return;
-    const id=item.operation_id,rev=item.chatbot_revision,abort=new AbortController(),entry={expected,rev,abort};
+    if(!isChatbotEffect(item)||!types.has(item.action_type)||!current(expected,item.chatbot_revision,item)||inflight.has(item.operation_id))return;
+    const id=item.operation_id,rev=item.chatbot_revision,abort=new AbortController(),entry={expected,rev,abort,item};
     inflight.add(id);controllers.add(entry);
     let permit,reserved,attempted=false;
     try{
-      await guard(expected,rev);
+      await guard(expected,rev,item);
       const old=ledger.get(id);
       if(old){await recover(expected,item,old,{reconcile:true});return;}
       const due=item.due_at==null?null:Date.parse(item.due_at);
       if(due!==null&&!Number.isFinite(due))throw error('CHATBOT_EFFECT_INVALID');
       const wait=due!==null?Math.max(0,due-now()):Number(item.delay_seconds||0)*1000;
       if(!Number.isFinite(wait)||wait<0||wait>30000)return;
-      await pause(wait,abort);await guard(expected,rev);
+      await pause(wait,abort);await guard(expected,rev,item);
       // The descriptor names only the resolved transport type. Admission is
       // before SQL claim, so queueing alone cannot create an uncertain send.
-      if(item.action_type!=='http')await capacity.acquire({wait:true,isCurrent:()=>current(expected,rev)&&!abort.signal.aborted});
-      await guard(expected,rev);
+      if(item.action_type!=='http')await capacity.acquire({wait:true,isCurrent:()=>current(expected,rev,item)&&!abort.signal.aborted});
+      await guard(expected,rev,item);
       permit=await context.deviceEffectAuthorize({...scope(expected,rev),operation_id:id});
-      await guard(expected,rev);
+      await guard(expected,rev,item);
       if(permit?.authorized!==true)return;
       const valid=value=>value?.authorized===true&&value.operation_id===id&&value.type==='chatbot_action'&&
         value.device_id===expected.id&&value.generation===expected.generation&&value.settings_revision===expected.settings_revision&&
         value.chatbot_revision===rev&&channelId(value.rule_id)&&revision(value.rule_revision)&&
-        phone(value.payload?.phone)&&value.payload?.action?.type===item.action_type;
+        phone(value.payload?.phone)&&value.payload?.action?.type===item.action_type&&permitAllowed(expected,item,value);
       if(!valid(permit))throw error('CHATBOT_EFFECT_INVALID');
       const fingerprint=digest(JSON.stringify([scope(expected,rev),permit.rule_id,permit.rule_revision,permit.payload]));
       const recheck=async()=>{
-        await guard(expected,rev);
+        await guard(expected,rev,item);
         const fresh=await context.deviceEffectAuthorize({...scope(expected,rev),operation_id:id,recheck:true});
-        await guard(expected,rev);
+        await guard(expected,rev,item);
         if(!valid(fresh)||digest(JSON.stringify([scope(expected,rev),fresh.rule_id,fresh.rule_revision,fresh.payload]))!==fingerprint)throw error('CHATBOT_REVOKED');
       };
       const data=permit.payload;
@@ -92,7 +92,7 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
       if(!reserved.fresh){await recover(expected,item,reserved.record,{reconcile:true});return;}
       reserved.record={...reserved.record,...scope(expected,rev),type:'chatbot_action'};
       ledger.save(id,reserved.record);
-      const active=()=>current(expected,rev)&&!abort.signal.aborted;
+      const active=()=>current(expected,rev,item)&&!abort.signal.aborted;
       if(data.action.type==='http'){
         await recheck();attempted=true;
         const result=await httpRequest({url:data.action.url,method:data.action.method,data:data.action.data,
@@ -122,8 +122,8 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
         // A durable HTTP response remains available for result reconciliation.
         const old=ledger.get(id);
         if(old?.state!=='http_result'&&!old?.accepted){
-          const error_code=item.action_type==='http'?(current(expected,rev)?'CHATBOT_EFFECT_FAILED':'CHATBOT_REVOKED'):
-            messageFailureCode(failure,{beforeSend:!attempted,current:current(expected,rev),chatbot:true});
+          const error_code=item.action_type==='http'?(current(expected,rev,item)?'CHATBOT_EFFECT_FAILED':'CHATBOT_REVOKED'):
+            messageFailureCode(failure,{beforeSend:!attempted,current:current(expected,rev,item),chatbot:true});
           if(reserved?.fresh&&!attempted)ledger.save(id,{...reserved.record,state:'refused',accepted:false,delivery:'not_sent',error_code});
           await finish(expected,item,attempted?'uncertain':'not_sent',{error_code});
         }
