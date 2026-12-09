@@ -1,0 +1,70 @@
+name: Qualificar isolamento de respostas da BaltigoFlix
+on:
+  push:
+    branches: [codex/baltigoflix-contact-isolation-20261209]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:0dc58ae02b287c9b44c98bcbe743b6f3c1cc3ef2fb2ee9ed9e858a5387b7e557
+      BASE_REV: 48dff4246d85dfb05ef26cf28050f30cf5947290
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge:contact-isolation-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build minimal overlay on the live immutable image
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE_REV" HEAD
+          git diff --check "$BASE_REV" HEAD
+          diff -u <(printf '%s\n' .github/workflows/baltigoflix-contact-isolation.yml qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs qr-bridge/test/chatbot-runtime.test.mjs | sort) <(git diff --name-only "$BASE_REV" HEAD | sort)
+          docker pull "$BASE"
+          test "$(docker image inspect "$BASE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$BASE_REV"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          c=$(docker create "$BASE")
+          mkdir -p "$dir/qr-bridge/src"
+          for f in device-runtime chatbot-runtime; do docker cp "$c:/srv/qr/src/$f.mjs" "$dir/qr-bridge/src/$f.mjs"; done
+          docker rm "$c"
+          git diff "$BASE_REV" HEAD -- qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs > "$dir/runtime.patch"
+          (cd "$dir" && git apply --check runtime.patch && git apply runtime.patch)
+          printf 'FROM %s\nCOPY qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs /srv/qr/src/\nLABEL org.opencontainers.image.revision="%s" org.opencontainers.image.base.name="%s"\n' "$BASE" "$GITHUB_SHA" "$BASE" > "$dir/Dockerfile"
+          docker build --tag "$IMAGE" "$dir"
+          python -c 'import json,subprocess,os; get=lambda x:json.loads(subprocess.check_output(["docker","image","inspect",x]))[0]; a=get(os.environ["BASE"]); b=get(os.environ["IMAGE"]); a["Config"]["Labels"]={**a["Config"]["Labels"],"org.opencontainers.image.revision":os.environ["GITHUB_SHA"],"org.opencontainers.image.base.name":os.environ["BASE"]}; assert a["Config"]==b["Config"]; assert a["RootFS"]["Layers"]==b["RootFS"]["Layers"][:-1]'
+          c=$(docker create "$IMAGE")
+          for f in device-runtime chatbot-runtime; do docker cp "$c:/srv/qr/src/$f.mjs" "$dir/result-$f.mjs"; cmp "$dir/qr-bridge/src/$f.mjs" "$dir/result-$f.mjs"; done
+          docker rm "$c"
+      - name: Isolated integration and security regression tests
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --tmpfs /tmp:size=128m \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/qr-bridge/test,target=/srv/qr/test,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests/fixtures,target=/srv/tests/fixtures,readonly" \
+            --entrypoint node "$IMAGE" --test --test-reporter=tap \
+            test/device-runtime.test.mjs test/ingress-journal.test.mjs test/ingress-health.test.mjs \
+            test/delivery-confirmation.test.mjs test/chatbot-runtime.test.mjs | tee /tmp/bridge.tap
+          grep -Fx '# fail 0' /tmp/bridge.tap
+          grep -E '^ok [0-9]+ - retained audio isolates only' /tmp/bridge.tap
+          grep -E '^ok [0-9]+ - retained audio isolation fails closed' /tmp/bridge.tap
+          test "$(grep -Ec '^ok [0-9]+ - retained audio isolation preserves the global fence' /tmp/bridge.tap)" = 3
+      - name: Publish exact tested image
+        run: |
+          set -euo pipefail
+          qualified=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          docker push "$IMAGE"
+          immutable=$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')
+          docker pull "$immutable"
+          test "$(docker image inspect --format '{{.Id}}' "$immutable")" = "$qualified"
+          printf '%s\n' "$immutable" | tee -a "$GITHUB_STEP_SUMMARY"
