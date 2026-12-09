@@ -96,7 +96,8 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
     for(const item of result.effects){
       if(freshReplies.size>=128)break;
       if(isChatbotEffect(item)&&isolatedTypes.has(item.action_type)&&item.chatbot_revision===expected.chatbot?.revision)
-        freshReplies.set(item.operation_id,{phone:data.phone,expected,chatbot_revision:item.chatbot_revision,expires:now()+300000});
+        freshReplies.set(item.operation_id,{phone:data.phone,expected,chatbot_revision:item.chatbot_revision,item,
+          ready_at:now(),expires:now()+600000});
     }
   }
   async function chatbotEffects(items,{expected,predecessor}={}){
@@ -107,10 +108,43 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       for(const item of items||[]){
         if(freshReplies.size>=128)break;
         if(isChatbotEffect(item)&&isolatedTypes.has(item.action_type)&&item.chatbot_revision===proof.chatbot_revision)
-          freshReplies.set(item.operation_id,{...proof});
+          freshReplies.set(item.operation_id,{...proof,item,ready_at:now(),stalled:false});
       }
     }
     return effects(items,{expected});
+  }
+  function replyRecoveryEvent(event,item,extra={}){
+    try{console.warn(JSON.stringify({component:'orion-chatbot-queue',event,channel_id:context.channelId,
+      tenant_id:context.tenantId,device_id:initial.id,operation_id:item.operation_id,action_type:item.action_type,...extra}));}catch{}
+  }
+  function resumeFreshReplies(expected){
+    // Resume only known fresh descriptors: never enumerate/admit the global
+    // outbox while retained input is fenced. A durable send reservation is
+    // terminal here; only persisting an already-received HTTP result is safe.
+    for(const [id,proof] of freshReplies){
+      let record;
+      try{record=ledger.get(id);}catch{
+        if(!proof.storage_error)replyRecoveryEvent('recovery_unavailable',proof.item,{reason:'ledger_unavailable'});
+        proof.storage_error=true;continue;
+      }
+      if(record&&record.state!=='http_result'){
+        if(chatbot.isInflight(id))continue;
+        if(proof.stalled&&record.accepted)replyRecoveryEvent('admission_recovered',proof.item);
+        freshReplies.delete(id);continue;
+      }
+      if(proof.expires<=now()||!same(proof.expected,expected)||proof.chatbot_revision!==expected.chatbot?.revision){
+        if(chatbot.isInflight(id))continue;
+        replyRecoveryEvent('admission_expired',proof.item);freshReplies.delete(id);continue;
+      }
+      if(!isolatedCurrent(expected,proof.item))continue;
+      const due=Date.parse(proof.item.due_at),age=now()-Math.max(proof.ready_at,Number.isFinite(due)?due:proof.ready_at);
+      if(!proof.stalled&&age>=60000){
+        proof.stalled=true;replyRecoveryEvent('admission_stalled',proof.item,
+          {reason:record?'result_persistence':'awaiting_authorization',age_ms:age});
+      }
+      if(chatbot.isInflight(id))continue;
+      queue(()=>chatbot.execute(proof.item,{expected}));
+    }
   }
   const guardEffect=async expected=>{await guard(expected);if(ingressBlocked())throw Error('device_ingress_review_required');};
   function journalFailure(error){
@@ -306,7 +340,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       try{wakeReplay();wakeAdmission();pumpIngress();const expected=context.deviceSnapshot();await guard(expected);
         // Give retained controls/opt-outs precedence over automatic outbox
         // admission. Blocked input requires explicit operator review.
-        const backlog=ingressJournal.diagnostics();if(backlog.pending>0||backlog.blocked>0||ingressError)return;
+        const backlog=ingressJournal.diagnostics();if(backlog.pending>0||backlog.blocked>0||ingressError){resumeFreshReplies(expected);return;}
         const result=await context.deviceEffectsPending(scope(expected));await guard(expected);
         if(Array.isArray(result?.reconcile)&&result.reconcile.length<=32)await reconcile(result.reconcile,expected);
         if(Array.isArray(result?.effects)&&result.effects.length<=32)await effects(result.effects,{expected});

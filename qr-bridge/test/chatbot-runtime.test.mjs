@@ -581,7 +581,7 @@ for(const failure of ['wrong_receipt','wrong_state','wrong_recipient','revoked',
     f.behavior.finish=async row=>{
       if(row.operation_id!==first.operation_id)return {effects:[]};
       if(failure==='revoked')f.revise();
-      if(failure==='expired')f.advance(300001);
+      if(failure==='expired')f.advance(600001);
       return {effects:[next],...(failure==='wrong_receipt'?{operation_id:randomUUID()}:{}),...(failure==='wrong_state'?{state:'not_sent'}:{})};
     };
     f.receive('continuation-'+failure,'Oi',{remoteJid:other+'@s.whatsapp.net'});
@@ -592,6 +592,71 @@ for(const failure of ['wrong_receipt','wrong_state','wrong_recipient','revoked',
     assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
   });
 }
+
+for(const boundary of ['capacity','authorization'])test('fresh reply recovery resumes only pre-claim work after transient '+boundary,async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);
+  const item=f.effect({type:'text',text:'Fresh private reply'},{target:other});let calls=0;
+  if(boundary==='capacity')f.behavior.capacity=async()=>{if(++calls===1)throw Error('temporary capacity failure');};
+  else f.behavior.authorize=async()=>{if(++calls===1)throw Error('temporary broker failure');return true;};
+  f.behavior.event=async row=>row.kind==='text'?[item]:[];
+  f.receive('fresh-recovery-'+boundary,'Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>calls===1&&f.session.deviceDiagnostics().pending===0);
+  assert.equal(f.sends.length,0);await f.poll();await until(()=>f.sends.length===1&&f.finished.length===1);
+  await f.poll();assert.equal(f.sends.length,1);assert.equal(f.finished[0].state,'accepted');
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
+});
+
+test('fresh reply recovery persists a received POST result without repeating the external request',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);let unavailable=true;
+  const http=f.effect({type:'http',url:'https://hooks.example.com/',method:'POST',data:{}},{target:other});
+  const reply=f.effect({type:'text',text:'Saved result'},{target:other});
+  f.behavior.event=async row=>row.kind==='text'?[http]:[];
+  f.behavior.httpResult=async payload=>{if(unavailable)throw Error('broker response lost');return {recorded:true,operation_id:payload.operation_id,effects:[reply]};};
+  f.receive('recover-http-receipt','Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>f.httpResults.length===1&&f.session.deviceDiagnostics().pending===0);
+  unavailable=false;await f.poll();await until(()=>f.finished.some(row=>row.operation_id===reply.operation_id));
+  await f.poll();assert.equal(f.httpCalls.length,1);assert.equal(f.httpResults.length,2);assert.equal(f.sends.length,1);
+});
+
+test('fresh reply recovery respects a revoked rule before retrying unclaimed work',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);let calls=0;
+  const item=f.effect({type:'text',text:'Revoked reply'},{target:other});
+  f.behavior.capacity=async()=>{calls++;throw Error('temporary wait');};f.behavior.event=async row=>row.kind==='text'?[item]:[];
+  f.receive('revoked-recovery','Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>calls===1&&f.session.deviceDiagnostics().pending===0);f.revise();await f.poll();
+  assert.equal(calls,1);assert.equal(f.authorizations.length,0);assert.equal(f.sends.length,0);
+});
+
+test('fresh reply recovery reports a stalled admission once without exposing contact or content',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);const records=[],original=console.warn;let unavailable=true;
+  console.warn=value=>{if(String(value).includes('orion-chatbot-queue'))records.push(JSON.parse(value));else original(value);};
+  t.after(()=>{console.warn=original;});
+  const item=f.effect({type:'text',text:'PRIVATE REPLY CONTENT'},{target:other});
+  f.behavior.capacity=async()=>{if(unavailable)throw Error('PRIVATE PROVIDER DETAIL');};
+  f.behavior.event=async row=>row.kind==='text'?[item]:[];
+  f.receive('diagnose-stall','Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>f.session.deviceDiagnostics().pending===0&&f.events.some(row=>row.message_id==='diagnose-stall'));
+  f.advance(61000);await until(()=>records.some(row=>row.event==='admission_stalled'));for(let i=0;i<20;i++)await tick();await f.poll();
+  assert.equal(records.filter(row=>row.event==='admission_stalled').length,1);
+  assert.equal(records.find(row=>row.event==='admission_stalled').reason,'awaiting_authorization');
+  unavailable=false;await f.poll();await until(()=>f.finished.length===1);await f.poll();
+  assert.equal(records.filter(row=>row.event==='admission_recovered').length,1);
+  const serialized=JSON.stringify(records);for(const secret of [phone,other,'PRIVATE REPLY CONTENT','PRIVATE PROVIDER DETAIL'])assert.equal(serialized.includes(secret),false);
+});
+
+test('fresh reply recovery supports the full configured 300-second sequence plus transport waiting',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);const gate=defer();let waiting=false;
+  const items=Array.from({length:11},(_,i)=>f.effect({type:'text',text:'Part '+i},{target:other,delay:i?30:0}));
+  f.behavior.capacity=async()=>{if(!waiting){waiting=true;await gate.promise;}};
+  f.behavior.event=async row=>row.kind==='text'?[items[0]]:[];
+  f.behavior.finish=async row=>{const i=items.findIndex(item=>item.operation_id===row.operation_id),next=items[i+1];
+    if(next)next.due_at=new Date(f.now+30000).toISOString();return {effects:next?[next]:[]};};
+  f.receive('maximum-delay-sequence','Oi',{remoteJid:other+'@s.whatsapp.net'});await until(()=>waiting);
+  f.advance(20000);gate.resolve();await until(()=>f.sends.length===1);
+  for(let i=1;i<items.length;i++){for(let k=0;k<12;k++)await tick();f.advance(30000);await until(()=>f.sends.length===i+1);}
+  await until(()=>f.finished.some(row=>row.operation_id===items.at(-1).operation_id));
+  assert.equal(f.sends.length,11);assert.ok(f.finished.every(row=>row.state==='accepted'));
+});
 
 test('retained audio isolation fails closed for a mismatched authorized recipient',async t=>{
   const f=await fixture(t);await seedRetainedAudio(f);

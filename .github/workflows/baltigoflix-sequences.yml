@@ -1,5 +1,6 @@
 name: Qualificar sequências de respostas da BaltigoFlix
 on:
+  workflow_dispatch:
   push:
     branches: [codex/fix-baltigoflix-sequences-20261209]
 permissions:
@@ -12,6 +13,7 @@ jobs:
     env:
       BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:61972a7372db064611cbfe3378527ff28fd7cd36c43fbb7aaae4a13e08e94c93
       BASE_REV: 492bb3b2b314f353f2de69c4a92fa288bb834a90
+      HARDENING_BASE_REV: f3e46161350769111a1e9b34dacbf80dd13512ef
       IMAGE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge:reply-sequences-${{ github.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -38,6 +40,9 @@ jobs:
           for f in device-runtime chatbot-runtime; do docker cp "$c:/srv/qr/src/$f.mjs" "$dir/qr-bridge/src/$f.mjs"; done
           docker rm "$c"
           python3 scripts/baltigoflix_sequence_overlay.py "$dir/qr-bridge/src"
+          git merge-base --is-ancestor "$HARDENING_BASE_REV" HEAD
+          git diff "$HARDENING_BASE_REV" HEAD -- qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs > "$dir/hardening.patch"
+          (cd "$dir" && git apply --check hardening.patch && git apply hardening.patch)
           for f in device-runtime chatbot-runtime; do node --check "$dir/qr-bridge/src/$f.mjs"; done
           printf 'FROM %s\nCOPY qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs /srv/qr/src/\nLABEL org.opencontainers.image.revision="%s" org.opencontainers.image.base.name="%s"\n' "$BASE" "$GITHUB_SHA" "$BASE" > "$dir/Dockerfile"
           docker build --tag "$IMAGE" "$dir"
@@ -59,6 +64,9 @@ jobs:
           grep -E '^ok [0-9]+ - retained audio reply completes the subscription POST' /tmp/bridge.tap
           test "$(grep -Ec '^ok [0-9]+ - retained audio HTTP step fails closed' /tmp/bridge.tap)" = 3
           test "$(grep -Ec '^ok [0-9]+ - retained audio reply continuation rejects' /tmp/bridge.tap)" = 6
+          test "$(grep -Ec '^ok [0-9]+ - fresh reply recovery' /tmp/bridge.tap)" = 6
+          grep -Fx '# skipped 0' /tmp/bridge.tap
+          grep -Fx '# cancelled 0' /tmp/bridge.tap
       - name: Publish exact tested image
         run: |
           set -euo pipefail
@@ -68,3 +76,12 @@ jobs:
           docker pull "$immutable"
           test "$(docker image inspect --format '{{.Id}}' "$immutable")" = "$qualified"
           printf '%s\n' "$immutable" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$immutable" > /tmp/qualified-image.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: reply-sequence-qualification-${{ github.sha }}
+          path: |
+            /tmp/bridge.tap
+            /tmp/qualified-image.txt
+          if-no-files-found: warn

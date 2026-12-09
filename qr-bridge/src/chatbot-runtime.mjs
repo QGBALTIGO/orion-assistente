@@ -140,5 +140,5 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
       finally{inflight.delete(item.operation_id);}
     }
   }
-  return {execute,reconcile,sync,pending:()=>inflight.size,close(){closed=true;for(const item of controllers)item.abort.abort();controllers.clear();}};
+  return {execute,reconcile,sync,isInflight:id=>inflight.has(id),pending:()=>inflight.size,close(){closed=true;for(const item of controllers)item.abort.abort();controllers.clear();}};
 }
