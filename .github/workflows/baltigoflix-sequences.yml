@@ -1,0 +1,68 @@
+name: Qualificar sequências de respostas da BaltigoFlix
+on:
+  push:
+    branches: [codex/fix-baltigoflix-sequences-20261209]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge@sha256:61972a7372db064611cbfe3378527ff28fd7cd36c43fbb7aaae4a13e08e94c93
+      BASE_REV: 492bb3b2b314f353f2de69c4a92fa288bb834a90
+      IMAGE: ghcr.io/qgbaltigo/orion-assistente-qr-bridge:reply-sequences-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preserve the deployed overlays and patch verified bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE_REV" HEAD
+          git diff --check "$BASE_REV" HEAD
+          docker pull "$BASE"
+          test "$(docker image inspect "$BASE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$BASE_REV"
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          c=$(docker create "$BASE")
+          mkdir -p "$dir/qr-bridge/src"
+          for f in device-runtime chatbot-runtime; do docker cp "$c:/srv/qr/src/$f.mjs" "$dir/qr-bridge/src/$f.mjs"; done
+          docker rm "$c"
+          python3 scripts/baltigoflix_sequence_overlay.py "$dir/qr-bridge/src"
+          for f in device-runtime chatbot-runtime; do node --check "$dir/qr-bridge/src/$f.mjs"; done
+          printf 'FROM %s\nCOPY qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs /srv/qr/src/\nLABEL org.opencontainers.image.revision="%s" org.opencontainers.image.base.name="%s"\n' "$BASE" "$GITHUB_SHA" "$BASE" > "$dir/Dockerfile"
+          docker build --tag "$IMAGE" "$dir"
+          python3 -c 'import json,subprocess,os; get=lambda x:json.loads(subprocess.check_output(["docker","image","inspect",x]))[0]; a=get(os.environ["BASE"]); b=get(os.environ["IMAGE"]); a["Config"]["Labels"]={**a["Config"]["Labels"],"org.opencontainers.image.revision":os.environ["GITHUB_SHA"],"org.opencontainers.image.base.name":os.environ["BASE"]}; assert a["Config"]==b["Config"]; assert a["RootFS"]["Layers"]==b["RootFS"]["Layers"][:-1]'
+          c=$(docker create "$IMAGE")
+          for f in device-runtime chatbot-runtime; do docker cp "$c:/srv/qr/src/$f.mjs" "$dir/result-$f.mjs"; cmp "$dir/qr-bridge/src/$f.mjs" "$dir/result-$f.mjs"; done
+          docker rm "$c"
+      - name: Test exact image with isolated synthetic transport
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --tmpfs /tmp:size=128m \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/qr-bridge/test,target=/srv/qr/test,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests/fixtures,target=/srv/tests/fixtures,readonly" \
+            --entrypoint node "$IMAGE" --test --test-reporter=tap \
+            test/device-runtime.test.mjs test/ingress-journal.test.mjs test/ingress-health.test.mjs \
+            test/delivery-confirmation.test.mjs test/chatbot-runtime.test.mjs | tee /tmp/bridge.tap
+          grep -Fx '# fail 0' /tmp/bridge.tap
+          grep -E '^ok [0-9]+ - retained audio reply continues' /tmp/bridge.tap
+          test "$(grep -Ec '^ok [0-9]+ - retained audio reply continuation rejects' /tmp/bridge.tap)" = 6
+      - name: Publish exact tested image
+        run: |
+          set -euo pipefail
+          qualified=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          docker push "$IMAGE"
+          immutable=$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')
+          docker pull "$immutable"
+          test "$(docker image inspect --format '{{.Id}}' "$immutable")" = "$qualified"
+          printf '%s\n' "$immutable" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -38,7 +38,7 @@ async function fixture(t,{native=false,presence=false}={}){
       authorizations.push(payload);if(await behavior.authorize(payload)!==true)return {authorized:false,retry_after_ms:1000};
       const grant=permits.get(payload.operation_id);if(!grant)return {authorized:false};return {authorized:true,...payload,...grant};
     },
-    deviceEffectFinish:async payload=>{const result=await behavior.finish(payload);finished.push(payload);return result;},
+    deviceEffectFinish:async payload=>{const result=await behavior.finish(payload);finished.push(payload);return {operation_id:payload.operation_id,state:payload.state,...result};},
     deviceEffectsPending:async()=>behavior.pending(),
     deviceTranscribe:async payload=>{audioCalls.push(payload);return behavior.audio(payload);},
     deviceChatbotHttpResult:async payload=>{httpResults.push(structuredClone(payload));return behavior.httpResult(payload);},
@@ -512,6 +512,48 @@ test('retained audio isolates only newly admitted chatbot replies to a different
   assert.equal(f.audioCalls.length,0);
   f.session.close();await f.open();await f.poll();assert.equal(f.sends.length,1);
 });
+
+test('retained audio reply continues its confirmed sequence across configured delays without replaying history',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f,{second:true});
+  const first=f.effect({type:'text',text:'Processing'},{target:other});
+  const second=f.effect({type:'text',text:'Confirmed'},{target:other,delay:20,due:f.now+20000});
+  const third=f.effect({type:'url_button',text:'Support',button_text:'Open',url:'https://orionagenda.pro/'},{target:other,delay:20,due:f.now+40000});
+  const stale=f.effect({type:'text',text:'Historical'},{target:other});
+  f.behavior.event=async row=>row.kind==='text'?[first]:[];
+  f.behavior.pending=async()=>({effects:[stale],reconcile:[]});
+  f.behavior.finish=async row=>({effects:row.operation_id===first.operation_id?[second]:row.operation_id===second.operation_id?[third]:[]});
+  f.receive('new-sequence','Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>f.sends.length===1);for(let i=0;i<12;i++)await tick();
+  f.advance(20000);await until(()=>f.sends.length===2);for(let i=0;i<12;i++)await tick();
+  f.advance(20000);await until(()=>f.finished.some(row=>row.operation_id===third.operation_id));
+  assert.equal(f.sends.length,3);assert.ok(f.sends.every(row=>row.jid===other+'@s.whatsapp.net'));
+  assert.ok(f.finished.every(row=>row.state==='accepted'));
+  await f.poll();assert.equal(f.authorizations.some(row=>row.operation_id===stale.operation_id),false);
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,2);assert.equal(f.audioCalls.length,0);
+  f.session.close();await f.open();await f.poll();assert.equal(f.sends.length,3);
+});
+
+for(const failure of ['wrong_receipt','wrong_state','wrong_recipient','revoked','expired','http']){
+  test('retained audio reply continuation rejects '+failure,async t=>{
+    const f=await fixture(t);await seedRetainedAudio(f);
+    const first=f.effect({type:'text',text:'First'},{target:other});
+    const next=f.effect(failure==='http'?{type:'http',url:'https://example.com/',method:'GET',data:{}}:{type:'text',text:'Next'},
+      {target:failure==='wrong_recipient'?phone:other});
+    f.behavior.event=async row=>row.kind==='text'?[first]:[];
+    f.behavior.finish=async row=>{
+      if(row.operation_id!==first.operation_id)return {effects:[]};
+      if(failure==='revoked')f.revise();
+      if(failure==='expired')f.advance(300001);
+      return {effects:[next],...(failure==='wrong_receipt'?{operation_id:randomUUID()}:{}),...(failure==='wrong_state'?{state:'not_sent'}:{})};
+    };
+    f.receive('continuation-'+failure,'Oi',{remoteJid:other+'@s.whatsapp.net'});
+    await until(()=>f.finished.some(row=>row.operation_id===first.operation_id));for(let i=0;i<20;i++)await tick();
+    assert.equal(f.sends.length,1);assert.equal(f.httpCalls.length,0);
+    if(failure==='wrong_recipient')assert.equal(f.finished.find(row=>row.operation_id===next.operation_id)?.state,'not_sent');
+    else assert.equal(f.authorizations.some(row=>row.operation_id===next.operation_id),false);
+    assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
+  });
+}
 
 test('retained audio isolation fails closed for a mismatched authorized recipient',async t=>{
   const f=await fixture(t);await seedRetainedAudio(f);

@@ -33,7 +33,8 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
   async function finish(expected,item,state,extra={}){
     try{
       const result=await context.deviceEffectFinish({...scope(expected,item.chatbot_revision),operation_id:item.operation_id,state,...extra});
-      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});
+      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)
+        await onEffects(result.effects,{expected,...(state==='accepted'&&result.operation_id===item.operation_id&&result.state==='accepted'?{predecessor:item}:{})});
     }catch{/* Ledger evidence survives a lost finish response. No resend. */}
   }
   const recordScope=(record,expected,item)=>record?.chatbot_revision===item.chatbot_revision&&record.device_id===expected.id&&record.generation===expected.generation;

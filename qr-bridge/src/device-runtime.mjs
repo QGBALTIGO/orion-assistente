@@ -96,8 +96,21 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
     for(const item of result.effects){
       if(freshReplies.size>=128)break;
       if(isChatbotEffect(item)&&isolatedTypes.has(item.action_type)&&item.chatbot_revision===expected.chatbot?.revision)
-        freshReplies.set(item.operation_id,{phone:data.phone,expected,chatbot_revision:item.chatbot_revision,expires:now()+30000});
+        freshReplies.set(item.operation_id,{phone:data.phone,expected,chatbot_revision:item.chatbot_revision,expires:now()+300000});
     }
+  }
+  async function chatbotEffects(items,{expected,predecessor}={}){
+    // Only the broker's confirmed accepted receipt can extend a fresh reply.
+    // Carry the original contact and deadline; never renew old/polled work.
+    if(ingressBlocked()&&isolatedCurrent(expected,predecessor)){
+      const proof=freshReplies.get(predecessor.operation_id);
+      for(const item of items||[]){
+        if(freshReplies.size>=128)break;
+        if(isChatbotEffect(item)&&isolatedTypes.has(item.action_type)&&item.chatbot_revision===proof.chatbot_revision)
+          freshReplies.set(item.operation_id,{...proof});
+      }
+    }
+    return effects(items,{expected});
   }
   const guardEffect=async expected=>{await guard(expected);if(ingressBlocked())throw Error('device_ingress_review_required');};
   function journalFailure(error){
@@ -327,7 +340,7 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
   }
   const chatbot=createChatbotRuntime(context,{ledger,capacity,sendChatbot,currentDevice:chatbotCurrent,guardDevice:chatbotGuard,
     permitAllowed:(expected,item,permit)=>{const proof=freshReplies.get(item.operation_id);return !proof||permit.payload?.phone===proof.phone;},
-    onEffects:effects,now,schedule,cancel,onAccepted:(id,data)=>{sent.set(id,data);if(sent.size>2000)sent.delete(sent.keys().next().value);},...chatbotOptions});
+    onEffects:chatbotEffects,now,schedule,cancel,onAccepted:(id,data)=>{sent.set(id,data);if(sent.size>2000)sent.delete(sent.keys().next().value);},...chatbotOptions});
   const campaigns=createCampaignRuntime(context,{ledger,capacity,sendChatbot,currentDevice:effectCurrent,guardDevice:guardEffect,
     onEffects:effects,now,onAccepted:(id,data)=>{sent.set(id,data);if(sent.size>2000)sent.delete(sent.keys().next().value);}});
   const schedules=createScheduledRuntime(context,{ledger,capacity,sendChatbot,currentDevice:effectCurrent,guardDevice:guardEffect,
