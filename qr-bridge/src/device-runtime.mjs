@@ -314,19 +314,21 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
             phone,message_id:message.key.id,name:name(message.pushName),...resolved,ingress_order:order,
             ...(Number.isSafeInteger(expected.chatbot?.revision)?{chatbot_revision:expected.chatbot.revision}:{}),...(audio?{audio}:{})},message,response=>{
               try{
-                if(audio && (!detail || response.effects.some(effect=>effect.type==='transcribe'))){
+                if(audio && (response.effects.some(effect=>effect.type==='transcribe') || (!detail && response.duplicate===true))){
                   // A duplicate confirms SQL admission, but its empty effects
                   // cannot recover the source-dependent ASR grant. Preserve
                   // source for review rather than inventing an ASR retry.
                   if(response.duplicate===true){journalBlock(entry.id,'business_started');admitted=true;return;}
                   if(ingressJournal.begin([entry.id])!==true)throw Error('incoming_audio_claim_missing');
                   audioActive=true;
+                // Fresh broker admission with no source-dependent grant is final.
+                // Do not begin an ASR claim merely because the input is audio.
                 }else if(ingressJournal.ack(entry.id)!==true)throw Error('incoming_ack_missing');
                 admitted=true;
               }
               catch(error){journalFailure(error);throw error;}
             },!!audio && (!detail || expected.capabilities.transcription_available===true));
-          if(audio && detail && !audioActive && expected.capabilities.transcription_available===true)
+          if(audio && !audioActive && (!detail || expected.capabilities.transcription_available===true))
             await effects(result.effects,{expected});
           if(audioActive){
             // Keep admission ordering independent from source-consuming ASR.
