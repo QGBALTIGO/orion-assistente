@@ -56,6 +56,8 @@ jobs:
             test/delivery-confirmation.test.mjs test/chatbot-runtime.test.mjs | tee /tmp/bridge.tap
           grep -Fx '# fail 0' /tmp/bridge.tap
           grep -E '^ok [0-9]+ - retained audio reply continues' /tmp/bridge.tap
+          grep -E '^ok [0-9]+ - retained audio reply completes the subscription POST' /tmp/bridge.tap
+          test "$(grep -Ec '^ok [0-9]+ - retained audio HTTP step fails closed' /tmp/bridge.tap)" = 3
           test "$(grep -Ec '^ok [0-9]+ - retained audio reply continuation rejects' /tmp/bridge.tap)" = 6
       - name: Publish exact tested image
         run: |

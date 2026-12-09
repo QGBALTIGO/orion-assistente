@@ -533,11 +533,49 @@ test('retained audio reply continues its confirmed sequence across configured de
   f.session.close();await f.open();await f.poll();assert.equal(f.sends.length,3);
 });
 
-for(const failure of ['wrong_receipt','wrong_state','wrong_recipient','revoked','expired','http']){
+test('retained audio reply completes the subscription POST and its credential reply exactly once',async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f,{second:true});
+  const first=f.effect({type:'text',text:'Processing'},{target:other});
+  const confirmation=f.effect({type:'text',text:'Confirmed'},{target:other,delay:5,due:f.now+5000});
+  const http=f.effect({type:'http',url:'https://hooks.example.com/',method:'POST',data:{senderPhone:other}},
+    {target:other,delay:10,due:f.now+15000});
+  const credentials=f.effect({type:'text',text:'Synthetic access data'},{target:other,due:f.now+15000});
+  const support=f.effect({type:'url_button',text:'Support',button_text:'Open',url:'https://orionagenda.pro/'},
+    {target:other,delay:15,due:f.now+30000});
+  f.behavior.event=async row=>row.kind==='text'?[first]:[];
+  f.behavior.finish=async row=>({effects:row.operation_id===first.operation_id?[confirmation]:
+    row.operation_id===confirmation.operation_id?[http]:row.operation_id===credentials.operation_id?[support]:[]});
+  f.behavior.httpResult=async payload=>({recorded:true,operation_id:payload.operation_id,effects:[credentials]});
+  f.receive('new-subscription','Acabei de assinar',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>f.sends.length===1);for(let i=0;i<12;i++)await tick();
+  f.advance(5000);await until(()=>f.sends.length===2);for(let i=0;i<12;i++)await tick();
+  f.advance(10000);await until(()=>f.sends.length===3);for(let i=0;i<12;i++)await tick();
+  f.advance(15000);await until(()=>f.finished.some(row=>row.operation_id===support.operation_id));
+  assert.equal(f.sends.length,4);assert.ok(f.sends.every(row=>row.jid===other+'@s.whatsapp.net'));
+  assert.equal(f.httpCalls.length,1);assert.equal(f.httpCalls[0].method,'POST');assert.equal(f.httpResults.length,1);
+  assert.ok(f.finished.every(row=>row.state==='accepted'));assert.equal(f.session.deviceDiagnostics().ingress.blocked,2);
+  await f.poll();f.session.close();await f.open();await f.poll();assert.equal(f.httpCalls.length,1);assert.equal(f.sends.length,4);
+});
+
+for(const failure of ['wrong_recipient','lost_receipt','uncertain_post'])test('retained audio HTTP step fails closed for '+failure,async t=>{
+  const f=await fixture(t);await seedRetainedAudio(f);
+  const http=f.effect({type:'http',url:'https://hooks.example.com/',method:'POST',data:{}},{target:failure==='wrong_recipient'?phone:other});
+  f.behavior.event=async row=>row.kind==='text'?[http]:[];
+  f.behavior.httpResult=async()=>{throw Error('lost broker confirmation');};
+  if(failure==='uncertain_post')f.behavior.http=async options=>{options.onRequestAttempt();throw Error('response lost after POST');};
+  f.receive('protected-post-'+failure,'Oi',{remoteJid:other+'@s.whatsapp.net'});
+  await until(()=>failure==='wrong_recipient'?f.finished.length>0:failure==='lost_receipt'?f.httpResults.length===1:f.finished.length>0);
+  for(let i=0;i<20;i++)await tick();await f.poll();f.session.close();await f.open();await f.poll();
+  assert.equal(f.httpCalls.length,failure==='wrong_recipient'?0:1);assert.equal(f.sends.length,0);
+  if(failure==='uncertain_post')assert.equal(f.finished[0].state,'uncertain');
+  assert.equal(f.session.deviceDiagnostics().ingress.blocked,1);
+});
+
+for(const failure of ['wrong_receipt','wrong_state','wrong_recipient','revoked','expired','ungranted_media']){
   test('retained audio reply continuation rejects '+failure,async t=>{
     const f=await fixture(t);await seedRetainedAudio(f);
     const first=f.effect({type:'text',text:'First'},{target:other});
-    const next=f.effect(failure==='http'?{type:'http',url:'https://example.com/',method:'GET',data:{}}:{type:'text',text:'Next'},
+    const next=f.effect(failure==='ungranted_media'?{type:'image'}:{type:'text',text:'Next'},
       {target:failure==='wrong_recipient'?phone:other});
     f.behavior.event=async row=>row.kind==='text'?[first]:[];
     f.behavior.finish=async row=>{

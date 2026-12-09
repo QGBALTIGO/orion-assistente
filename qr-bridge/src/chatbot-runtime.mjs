@@ -48,7 +48,7 @@ export function createChatbotRuntime(context,{ledger,capacity,sendChatbot,
         settings_revision:record.settings_revision,operation_id:item.operation_id,response_json:record.response_json,...(reconcile?{reconcile:true}:{})});
       if(result?.recorded!==true||result.operation_id!==item.operation_id)throw error('CHATBOT_RESULT_UNCONFIRMED');
       ledger.save(item.operation_id,{...record,state:'accepted',accepted:true,response_json:undefined});
-      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});
+      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected,predecessor:item});
       return;
     }
     if(record.accepted||record.state==='refused')await finish({...expected,settings_revision:record.settings_revision},item,

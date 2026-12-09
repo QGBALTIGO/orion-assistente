@@ -37,6 +37,12 @@ replace("device-runtime.mjs", "  const guardEffect=async expected=>", """  async
   }
   const guardEffect=async expected=>""")
 replace("device-runtime.mjs", "onEffects:effects,now,schedule,cancel,onAccepted:", "onEffects:chatbotEffects,now,schedule,cancel,onAccepted:")
+replace("device-runtime.mjs", "only fresh, broker-derived conversational text/list replies", "only fresh, broker-derived conversational replies and their HTTP steps")
+replace("device-runtime.mjs", "block reasons, campaigns, schedules, HTTP and old effects", "block reasons, campaigns, schedules and old effects")
+replace("device-runtime.mjs", "const isolatedTypes=new Set(['text','list','url_button']);", "const isolatedTypes=new Set(['text','list','url_button','http']);")
+replace("chatbot-runtime.mjs", """ledger.save(item.operation_id,{...record,state:'accepted',accepted:true,response_json:undefined});
+      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});""", """ledger.save(item.operation_id,{...record,state:'accepted',accepted:true,response_json:undefined});
+      if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected,predecessor:item});""")
 replace("chatbot-runtime.mjs", """const result=await context.deviceEffectFinish({...scope(expected,item.chatbot_revision),operation_id:item.operation_id,state,...extra});
       if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)await onEffects(result.effects,{expected});""", """const result=await context.deviceEffectFinish({...scope(expected,item.chatbot_revision),operation_id:item.operation_id,state,...extra});
       if(current(expected,item.chatbot_revision,item)&&Array.isArray(result?.effects)&&result.effects.length<=32)

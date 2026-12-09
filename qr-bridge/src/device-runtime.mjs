@@ -52,11 +52,11 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
   const ingressBlocked=()=>{const backlog=ingressJournal.diagnostics();return ingressError!==null||backlog.pending>0||backlog.blocked>0;};
   const effectCurrent=expected=>current(expected)&&!ingressBlocked();
   // An uncertain source-dependent audio claim must never be replayed. Permit
-  // only fresh, broker-derived conversational text/list replies to a different,
+  // only fresh, broker-derived conversational replies and their HTTP steps to a different,
   // positively identified contact. Pending controls, unknown identities, other
-  // block reasons, campaigns, schedules, HTTP and old effects remain fenced.
+  // block reasons, campaigns, schedules and old effects remain fenced.
   const freshReplies=new Map();
-  const isolatedTypes=new Set(['text','list','url_button']);
+  const isolatedTypes=new Set(['text','list','url_button','http']);
   function isolatedAudioPeers(expected){
     if(ingressError||!current(expected)||expected.capabilities.delivery_inbound_media===1)return null;
     try{
