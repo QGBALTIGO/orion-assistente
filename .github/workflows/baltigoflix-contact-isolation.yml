@@ -38,8 +38,37 @@ jobs:
           mkdir -p "$dir/qr-bridge/src"
           for f in device-runtime chatbot-runtime; do docker cp "$c:/srv/qr/src/$f.mjs" "$dir/qr-bridge/src/$f.mjs"; done
           docker rm "$c"
-          git diff "$BASE_REV" HEAD -- qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs > "$dir/runtime.patch"
+          git diff "$BASE_REV" HEAD -- qr-bridge/src/device-runtime.mjs > "$dir/runtime.patch"
           (cd "$dir" && git apply --check runtime.patch && git apply runtime.patch)
+          # The live chatbot includes earlier overlays. Verify exact intended
+          # anchors, preserving every other byte instead of replacing the file.
+          python3 - "$dir/qr-bridge/src/chatbot-runtime.mjs" <<'PY'
+          import pathlib, sys
+          p=pathlib.Path(sys.argv[1]); s=p.read_text()
+          edits=[
+            ('currentDevice,guardDevice,onAccepted','currentDevice,guardDevice,permitAllowed=()=>true,onAccepted'),
+            ('const current=(expected,rev)=>!closed&&currentDevice(expected)&&context.deviceSnapshot()?.chatbot?.revision===rev;',
+             'const current=(expected,rev,item)=>!closed&&currentDevice(expected,item)&&context.deviceSnapshot()?.chatbot?.revision===rev;'),
+            ('const guard=async(expected,rev)=>{await guardDevice(expected);if(!current(expected,rev))',
+             'const guard=async(expected,rev,item)=>{await guardDevice(expected,item);if(!current(expected,rev,item))'),
+            ('current(item.expected,item.rev)','current(item.expected,item.rev,item.item)'),
+            ('current(expected,item.chatbot_revision)','current(expected,item.chatbot_revision,item)'),
+            ('await guardDevice(expected);','await guardDevice(expected,item);'),
+            ('current(expected,rev)','current(expected,rev,item)'),
+            ('guard(expected,rev)','guard(expected,rev,item)'),
+            ('entry={expected,rev,abort}','entry={expected,rev,abort,item}'),
+            ('phone(value.payload?.phone)&&value.payload?.action?.type===item.action_type;',
+             'phone(value.payload?.phone)&&value.payload?.action?.type===item.action_type&&permitAllowed(expected,item,value);')
+          ]
+          for a,b in edits:
+              if a not in s:
+                  print('Missing required anchor:',a)
+                  raise SystemExit(1)
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
+          node --check "$dir/qr-bridge/src/device-runtime.mjs"
+          node --check "$dir/qr-bridge/src/chatbot-runtime.mjs"
           printf 'FROM %s\nCOPY qr-bridge/src/device-runtime.mjs qr-bridge/src/chatbot-runtime.mjs /srv/qr/src/\nLABEL org.opencontainers.image.revision="%s" org.opencontainers.image.base.name="%s"\n' "$BASE" "$GITHUB_SHA" "$BASE" > "$dir/Dockerfile"
           docker build --tag "$IMAGE" "$dir"
           python -c 'import json,subprocess,os; get=lambda x:json.loads(subprocess.check_output(["docker","image","inspect",x]))[0]; a=get(os.environ["BASE"]); b=get(os.environ["IMAGE"]); a["Config"]["Labels"]={**a["Config"]["Labels"],"org.opencontainers.image.revision":os.environ["GITHUB_SHA"],"org.opencontainers.image.base.name":os.environ["BASE"]}; assert a["Config"]==b["Config"]; assert a["RootFS"]["Layers"]==b["RootFS"]["Layers"][:-1]'
