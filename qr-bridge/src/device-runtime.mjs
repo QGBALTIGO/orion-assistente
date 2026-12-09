@@ -51,6 +51,54 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
   const guard=async expected=>{if(!current(expected))throw Error('device_operation_superseded');await context.assertCurrent();if(!current(expected))throw Error('device_operation_superseded');};
   const ingressBlocked=()=>{const backlog=ingressJournal.diagnostics();return ingressError!==null||backlog.pending>0||backlog.blocked>0;};
   const effectCurrent=expected=>current(expected)&&!ingressBlocked();
+  // An uncertain source-dependent audio claim must never be replayed. Permit
+  // only fresh, broker-derived conversational text/list replies to a different,
+  // positively identified contact. Pending controls, unknown identities, other
+  // block reasons, campaigns, schedules, HTTP and old effects remain fenced.
+  const freshReplies=new Map();
+  const isolatedTypes=new Set(['text','list','url_button']);
+  function isolatedAudioPeers(expected){
+    if(ingressError||!current(expected)||expected.capabilities.delivery_inbound_media===1)return null;
+    try{
+      const d=ingressJournal.diagnostics();
+      if(d.state!=='ok'||d.pending!==0||d.active!==0||d.blocked<1||d.blocked>32)return null;
+      const snapshot=ingressJournal.operatorSnapshot();
+      if(snapshot.active_ids.length)return null;
+      const rows=snapshot.data.entries.filter(entry=>entry.state==='blocked'&&!['operator_retired','preparation_failed','obsolete_scope'].includes(entry.work?.phase));
+      if(rows.length!==d.blocked)return null;
+      const peers=new Set();
+      for(const entry of rows){
+        const key=entry.message?.key;
+        if(entry.blocked_reason!=='business_started'||entry.work!==undefined||!sameIngressScope(entry,expected)||
+          key?.fromMe!==false||!privateJid.test(key.remoteJid||'')||!deviceAudioMetadata(entry.message))return null;
+        // Accept only consistent provider-supplied PN evidence. Never guess a
+        // phone from a LID, and do not trust a stale local mapping for isolation.
+        const phones=new Set([key.remoteJid,key.remoteJidAlt,key.senderPn,key.participantPn].map(normalizeFromJid).filter(Boolean));
+        if(phones.size!==1)return null;
+        const peer=[...phones][0];if(!phonePattern.test(peer))return null;peers.add(peer);
+      }
+      return peers;
+    }catch{return null;}
+  }
+  function isolatedCurrent(expected,item){
+    const proof=freshReplies.get(item?.operation_id);
+    if(!proof||proof.expires<now()||!same(proof.expected,expected)||!isChatbotEffect(item)||
+      !isolatedTypes.has(item.action_type)||item.chatbot_revision!==proof.chatbot_revision)return false;
+    const peers=isolatedAudioPeers(expected);return !!peers&&!peers.has(proof.phone);
+  }
+  const chatbotCurrent=(expected,item)=>effectCurrent(expected)||isolatedCurrent(expected,item);
+  const chatbotGuard=async(expected,item)=>{await guard(expected);if(!chatbotCurrent(expected,item))throw Error('device_ingress_review_required');};
+  function rememberFreshReplies(expected,data,result){
+    if(data.kind!=='text'||data.origin!=='contact'||result.duplicate!==false||result.ignored!==undefined||
+      !phonePattern.test(data.phone||'')||!ingressBlocked())return;
+    const peers=isolatedAudioPeers(expected);if(!peers||peers.has(data.phone))return;
+    for(const [id,proof] of freshReplies)if(proof.expires<now())freshReplies.delete(id);
+    for(const item of result.effects){
+      if(freshReplies.size>=128)break;
+      if(isChatbotEffect(item)&&isolatedTypes.has(item.action_type)&&item.chatbot_revision===expected.chatbot?.revision)
+        freshReplies.set(item.operation_id,{phone:data.phone,expected,chatbot_revision:item.chatbot_revision,expires:now()+30000});
+    }
+  }
   const guardEffect=async expected=>{await guard(expected);if(ingressBlocked())throw Error('device_ingress_review_required');};
   function journalFailure(error){
     ingressError=error?.message==='ingress_journal_full'?'ingress_journal_full':'ingress_journal_unavailable';
@@ -85,11 +133,15 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       // acknowledgement must never cause the incoming event to be replayed.
       onAdmitted(result);
     }
+    if(onAdmitted)rememberFreshReplies(expected,data,result);
     if(deferEffects)return result;
     return {...result,...await effects(result.effects,{expected,message:sourceMessage})};
   }
   async function effects(items,{expected=context.deviceSnapshot(),message}={}){
-    if(ingressBlocked())return {source_consumed:false,source_deferred:ingressJournal.diagnostics().blocked===0&&!ingressError};
+    if(ingressBlocked()){
+      for(const item of items||[])if(isolatedCurrent(expected,item))await chatbot.execute(item,{expected});
+      return {source_consumed:false,source_deferred:ingressJournal.diagnostics().blocked===0&&!ingressError};
+    }
     let consumed=false,deferred=false;
     for(const item of items||[]){
       if(!knownEffect(item))continue;
@@ -273,7 +325,8 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
       remember(journalId);pumpIngress();
     }
   }
-  const chatbot=createChatbotRuntime(context,{ledger,capacity,sendChatbot,currentDevice:effectCurrent,guardDevice:guardEffect,
+  const chatbot=createChatbotRuntime(context,{ledger,capacity,sendChatbot,currentDevice:chatbotCurrent,guardDevice:chatbotGuard,
+    permitAllowed:(expected,item,permit)=>{const proof=freshReplies.get(item.operation_id);return !proof||permit.payload?.phone===proof.phone;},
     onEffects:effects,now,schedule,cancel,onAccepted:(id,data)=>{sent.set(id,data);if(sent.size>2000)sent.delete(sent.keys().next().value);},...chatbotOptions});
   const campaigns=createCampaignRuntime(context,{ledger,capacity,sendChatbot,currentDevice:effectCurrent,guardDevice:guardEffect,
     onEffects:effects,now,onAccepted:(id,data)=>{sent.set(id,data);if(sent.size>2000)sent.delete(sent.keys().next().value);}});
@@ -417,5 +470,5 @@ export function createDeviceRuntime(context,{client,downloadMediaMessage,logger,
   return {receive,calls,receipts,onConnected,sync,effects,
     diagnostics:()=>({pending:pending+ingress.pending(),inflight:inflight.size+chatbot.pending()+campaigns.pending()+schedules.pending()+bulk.pending(),audio_busy:audioBusy,
       ingress:ingressJournal.diagnostics(),ingress_error:ingressError}),
-    close(){if(closed)return;closed=true;connected=false;cancel(poll);wakeReplay();wakeAdmission();ingressJournal.abandon?.();ingress.close();chatbot.close();campaigns.close();schedules.close();bulk.close();for(const entry of controllers)entry.abort.abort();controllers.clear();sent.clear();seen.clear();incoming.clear();}};
+    close(){if(closed)return;closed=true;connected=false;cancel(poll);wakeReplay();wakeAdmission();ingressJournal.abandon?.();ingress.close();chatbot.close();campaigns.close();schedules.close();bulk.close();for(const entry of controllers)entry.abort.abort();controllers.clear();freshReplies.clear();sent.clear();seen.clear();incoming.clear();}};
 }
