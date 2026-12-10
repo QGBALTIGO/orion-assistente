@@ -2,6 +2,21 @@
 
 No Redis timer owns the business operation. A committed 'sending' attempt is
 never reset to pending: transport ambiguity requires receipt reconciliation.
+
+A1 (PHASE2 §5.1) — reminders in a burst:
+- D1: a reminder is no longer due at exactly ``start_at - 1h`` with a 2-minute
+  expiry. It is due inside a 45-minute window (``start_at - 75 min`` spread
+  deterministically over 30 min, expiring at ``start_at - 30 min``). At the
+  bridge's 5 msg/min per channel, the old 2-minute window could deliver at
+  most 10 of 80 simultaneous reminders; the widened window fits 80 with
+  room (80 reminders need >= 16 min at 5/min). The message still says
+  "aproximadamente 1 hora", which the 30–75 min window honours.
+- D2: a capacity refusal *before* any network packet (bridge ledger
+  ``refused``/``not_sent``, ``accepted`` not true) is a definite no-send and
+  may return to ``pending`` for a bounded retry inside the window, with full
+  revalidation on the next attempt. Anything else after the relay
+  (exception, timeout, or a refusal without that proof) stays ``unknown``:
+  reconciliation only, never a resend with the same ``operation_id``.
 """
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -18,6 +33,66 @@ from app import appointment_access as access
 from app.booking_service import read_appointment
 from app.database import get_session_factory, tenant_transaction
 from app.appointment_messages import compose
+
+# D1 — reminder window (PHASE2 §5.1). due_at is start_at - 75 min plus a
+# deterministic spread of up to 30 min; expires_at is start_at - 30 min.
+REMINDER_LEAD_MINUTES = 75
+REMINDER_SPREAD_MINUTES = 30
+REMINDER_EXPIRY_MINUTES = 30
+# D2 — bounded retry of a definite no-send, mirroring the preflight retry.
+REMINDER_RETRY_DELAY_SECONDS = 30
+MAX_SEND_ATTEMPTS = 5
+
+
+def reminder_window(start_at, tenant_id, appointment_id):
+    """Return (due_at, expires_at) for a reminder, D1.
+
+    ``due_at`` is spread deterministically over ``REMINDER_SPREAD_MINUTES``
+    from ``start_at - REMINDER_LEAD_MINUTES`` using a hash of tenant +
+    appointment, so simultaneous appointments for the same start time do
+    not all become due in the same minute and swamp the 5/min channel.
+    ``expires_at`` is fixed at ``start_at - REMINDER_EXPIRY_MINUTES``.
+    """
+    seed = hashlib.sha256(f"{tenant_id}:{appointment_id}".encode()).digest()
+    spread = (int.from_bytes(seed[:4], "big") / 2 ** 32) * REMINDER_SPREAD_MINUTES * 60
+    due = start_at - timedelta(minutes=REMINDER_LEAD_MINUTES) + timedelta(seconds=spread)
+    return due, start_at - timedelta(minutes=REMINDER_EXPIRY_MINUTES)
+
+
+def is_definite_no_send(data):
+    """True only for a refusal proven to have sent nothing (D2).
+
+    The bridge records ``refused``/``not_sent`` only when capacity is
+    exhausted *before* any network packet (``channel-manager.mjs``: the
+    capacity ``acquire`` throws before ``attempted`` is set, and the catch
+    path returns ``refused`` only while ``attempted`` is still false).
+    A refusal without ``delivery == 'not_sent'`` (or with ``accepted``)
+    carries no such proof and must be treated as ambiguous.
+    """
+    return (
+        isinstance(data, dict)
+        and data.get("state") == "refused"
+        and data.get("delivery") == "not_sent"
+        and data.get("accepted") is not True
+    )
+
+
+def refused_retry_decision(data, attempts_after_claim, now, expires_at):
+    """Decide the outcome of a refused send (D2).
+
+    Returns ``'pending'`` when the refusal is a definite no-send, another
+    attempt remains within the ``MAX_SEND_ATTEMPTS`` bound, and a retry
+    30 s from now still fits before ``expires_at``; ``'failed'`` when the
+    refusal is a definite no-send but no retry fits; ``'unknown'`` when
+    the refusal carries no proof of no-send (ambiguous — reconcile only).
+    """
+    if not is_definite_no_send(data):
+        return "unknown"
+    if attempts_after_claim >= MAX_SEND_ATTEMPTS:
+        return "failed"
+    if now + timedelta(seconds=REMINDER_RETRY_DELAY_SECONDS) >= expires_at:
+        return "failed"
+    return "pending"
 
 
 def cipher():
@@ -50,9 +125,14 @@ async def enqueue_event(db, tenant, appointment, event, details):
     if event=='rescheduled' and settings['rescheduling']:
         add('professional_rescheduled' if customer else 'customer_rescheduled','professional' if customer else 'customer')
     if row['status']=='confirmed' and event in {'confirmed','rescheduled'} and settings['reminder']:
-        due=row['start_at']-timedelta(hours=1)
-        # Never invent 'one hour' for an appointment created after that instant.
-        if due>=now:add('reminder','customer',due,due+timedelta(minutes=2))
+        # D1: widened window with deterministic spread instead of a single
+        # due instant (start_at - 1h) expiring 2 minutes later. A booking
+        # made inside the window still gets a reminder due immediately, as
+        # long as the window has not closed (start_at - 30 min); a booking
+        # made after the window closed gets none, as before.
+        due, expiry = reminder_window(row['start_at'], tenant, appointment)
+        if expiry > now:
+            add('reminder', 'customer', max(due, now), expiry)
     if event=='completed' and settings['review'] and details.get('source')!='system':
         due=now+timedelta(minutes=settings['review_delay_min'])
         add('review','customer',due,due+timedelta(hours=24))
@@ -196,14 +276,35 @@ async def process_notification(ctx,tenant_id,notification_id):
             else:data=await sender(tenant,job['channel_id'],phone,body,str(identity))
             if data.get('accepted') is True and data.get('state')=='accepted':
                 result,error,provider='accepted',None,data.get('provider_id')
-            elif data.get('state')=='refused':result,error='failed','transport_refused'
+            elif data.get('state')=='refused':
+                # D2: only a refusal proven to have sent nothing may retry.
+                # attempts was already incremented by the claim above, so
+                # pass the post-claim count to the bound.
+                decision = refused_retry_decision(
+                    data, job['attempts'] + 1, datetime.now(timezone.utc), job['expires_at'])
+                if decision == 'pending':
+                    result, error = 'pending', 'transport_refused'
+                elif decision == 'failed':
+                    result, error = 'failed', 'transport_refused'
+                else:
+                    result, error = 'unknown', 'transport_refused_ambiguous'
     except Exception:
         pass  # Never persist provider exception strings or secrets.
     async with get_session_factory()() as db:
         async with tenant_transaction(db,tenant):
-            await db.execute(text('''UPDATE appointment_notifications SET status=:status,last_error=:error,
-                provider_id=:provider,updated_at=clock_timestamp() WHERE tenant_id=:t AND id=:id AND status='sending' '''),
-                {'t':tenant,'id':identity,'status':result,'error':error,'provider':provider})
+            if result == 'pending':
+                # D2 retry: back to pending with a 30 s delay, capped at the
+                # expiry (mirrors the preflight retry). The next attempt
+                # revalidates everything through eligibility().
+                await db.execute(text('''UPDATE appointment_notifications SET status='pending',
+                    last_error=:error,updated_at=clock_timestamp(),
+                    due_at=LEAST(clock_timestamp()+interval '30 seconds',expires_at-interval '1 microsecond')
+                    WHERE tenant_id=:t AND id=:id AND status='sending' '''),
+                    {'t':tenant,'id':identity,'error':error})
+            else:
+                await db.execute(text('''UPDATE appointment_notifications SET status=:status,last_error=:error,
+                    provider_id=:provider,updated_at=clock_timestamp() WHERE tenant_id=:t AND id=:id AND status='sending' '''),
+                    {'t':tenant,'id':identity,'status':result,'error':error,'provider':provider})
     return result
 
 
