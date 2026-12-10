@@ -80,9 +80,16 @@ async def test_eighty_independent_bookings_generate_correct_due_jobs_and_dispatc
     for row in all_rows:
         if row["event"]=="reminder":
             actual=next(x for x in appointments if x["id"]==row["appointment_id"])
-            assert row["due_at"]==actual["start_at"]-timedelta(hours=1)
-            assert row["expires_at"]==row["due_at"]+timedelta(minutes=2)
-            assert row["status"]=="pending"
+            # D1: widened window with deterministic spread, not start-1h + 2 min.
+            expected_due,expected_expiry=notices.reminder_window(actual["start_at"],d["a"],actual["id"])
+            assert row["due_at"]==expected_due
+            assert row["expires_at"]==expected_expiry
+            assert actual["start_at"]-timedelta(minutes=75)<=row["due_at"]<actual["start_at"]-timedelta(minutes=45)
+    # D1 capacity: no single minute may hold more reminders than the
+    # bridge can send (5/min) — the old design put all 80 in one minute.
+    reminders=[r for r in all_rows if r["event"]=="reminder"]
+    per_minute=Counter(r["due_at"].replace(second=0,microsecond=0) for r in reminders)
+    assert max(per_minute.values())<=5
 
     # Time travel ONLY due timestamps in disposable PostgreSQL so the test
     # can exercise 80 reminder dispatches now, without waiting five weeks.

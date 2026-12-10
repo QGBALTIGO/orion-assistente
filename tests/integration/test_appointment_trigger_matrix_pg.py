@@ -86,13 +86,15 @@ async def result_on_past(d,appointment_id,kind):
 
 
 @pytest.mark.asyncio
-async def test_one_hour_reminder_is_scheduled_exactly_and_fails_closed_before_due(comm_db):
+async def test_reminder_is_scheduled_in_widened_window_and_fails_closed_before_due(comm_db):
     d=comm_db;appointment=await booking(d)
     job=await single(d,"reminder")
     assert job["recipient_kind"]=="customer"
     assert job["recipient_id"]==appointment["customer_id"]
-    assert job["due_at"]==appointment["start_at"]-timedelta(hours=1)
-    assert job["expires_at"]==job["due_at"]+timedelta(minutes=2)
+    # D1: due is spread inside [start-75min, start-45min), expiring at start-30min.
+    expected_due,expected_expiry=notifications.reminder_window(appointment["start_at"],d["a"],appointment["id"])
+    assert job["due_at"]==expected_due
+    assert job["expires_at"]==expected_expiry
     ctx,sent=fake_transport()
     assert await notifications.process_notification(ctx,str(d["a"]),str(job["id"]))=="not_due"
     assert (await single(d,"reminder"))["status"]=="pending"
@@ -107,11 +109,33 @@ async def test_one_hour_reminder_is_scheduled_exactly_and_fails_closed_before_du
 
 
 @pytest.mark.asyncio
-async def test_booking_within_one_hour_does_not_create_misleading_late_reminder(comm_db):
+async def test_booking_within_thirty_minutes_does_not_create_misleading_late_reminder(comm_db):
+    # D1 moves the no-reminder cutoff from 60 to 30 minutes before start:
+    # a booking 20 minutes out has no window left and must not invent one.
     d=comm_db;appointment=await booking(d)
     async with d["factory"]() as db:
         async with tenant_transaction(db,d["a"]):
             # Emulate a freshly confirmed, near-start booking in the test DB.
+            await db.execute(text("""UPDATE appointments SET
+                start_at=clock_timestamp()+interval '20 minutes',
+                end_at=clock_timestamp()+interval '60 minutes',
+                occupied_from=clock_timestamp()+interval '15 minutes',
+                occupied_until=clock_timestamp()+interval '70 minutes',
+                updated_at=clock_timestamp()
+                WHERE tenant_id=:t AND id=:id"""),{"t":d["a"],"id":appointment["id"]})
+            await notifications.enqueue_event(db,d["a"],appointment["id"],"confirmed",
+                                             {"source":"public_site","requested_by":"customer"})
+    rows=[x for x in await jobs(d) if x["event"]=="reminder"]
+    assert len(rows)==1 and rows[0]["status"]=="cancelled"
+
+
+@pytest.mark.asyncio
+async def test_booking_inside_widened_window_gets_immediate_reminder(comm_db):
+    # D1: a booking 45 minutes out is inside the 75–30 min window, so it
+    # gets a reminder due immediately instead of none (the old 60-min cutoff).
+    d=comm_db;appointment=await booking(d)
+    async with d["factory"]() as db:
+        async with tenant_transaction(db,d["a"]):
             await db.execute(text("""UPDATE appointments SET
                 start_at=clock_timestamp()+interval '45 minutes',
                 end_at=clock_timestamp()+interval '85 minutes',
@@ -122,7 +146,9 @@ async def test_booking_within_one_hour_does_not_create_misleading_late_reminder(
             await notifications.enqueue_event(db,d["a"],appointment["id"],"confirmed",
                                              {"source":"public_site","requested_by":"customer"})
     rows=[x for x in await jobs(d) if x["event"]=="reminder"]
-    assert len(rows)==1 and rows[0]["status"]=="cancelled"
+    assert len(rows)==2 and sorted(r["status"] for r in rows)==["cancelled","pending"]
+    fresh=next(r for r in rows if r["status"]=="pending")
+    assert fresh["expires_at"]>datetime.now(timezone.utc)
 
 
 @pytest.mark.asyncio
@@ -174,7 +200,9 @@ async def test_customer_reschedule_new_one_hour_reminder_only_and_notification_t
     assert len(reminders)==2
     assert sorted(n["status"] for n in reminders)==["cancelled","pending"]
     current=next(n for n in reminders if n["status"]=="pending")
-    assert current["due_at"]==moved["start_at"]-timedelta(hours=1)
+    expected_due,expected_expiry=notifications.reminder_window(moved["start_at"],d["a"],moved["id"])
+    assert current["due_at"]==expected_due
+    assert current["expires_at"]==expected_expiry
     assert (await single(d,"professional_new"))["status"]=="cancelled"
     n=await single(d,"professional_rescheduled")
     ctx,sent=fake_transport()

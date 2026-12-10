@@ -241,6 +241,61 @@ async def test_offline_preflight_retries_only_definite_no_send_with_limit(comm_d
 
 
 @pytest.mark.asyncio
+async def test_definite_capacity_refusal_retries_inside_window_and_succeeds(comm_db):
+    # D2: a refusal proven to have sent nothing returns to pending and is
+    # revalidated and sent on the next attempt — instead of failing terminally.
+    d=comm_db;await booking(d)
+    reminder=next(r for r in await jobs(d) if r['event']=='reminder')
+    async with d['migrator'].begin() as db:
+        await db.execute(text("UPDATE appointment_notifications SET due_at=now()-interval '1 second',expires_at=now()+interval '20 minutes' WHERE id=:id"),{'id':reminder['id']})
+    calls=[]
+    async def flaky(t,c,number,body,operation):
+        calls.append(operation)
+        if len(calls)==1:
+            return {'state':'refused','accepted':False,'delivery':'not_sent'}
+        return {'accepted':True,'state':'accepted','provider_id':'synthetic'}
+    assert await notifications.process_notification({'appointment_sender':flaky},str(d['a']),str(reminder['id']))=='pending'
+    retry=next(r for r in await jobs(d) if r['id']==reminder['id'])
+    assert retry['status']=='pending' and retry['attempts']==1 and retry['last_error']=='transport_refused'
+    # The retry is due 30 s later; move it due again to simulate the
+    # scanner picking it up after that delay.
+    async with d['migrator'].begin() as db:
+        await db.execute(text("UPDATE appointment_notifications SET due_at=now()-interval '1 second' WHERE id=:id"),{'id':reminder['id']})
+    assert await notifications.process_notification({'appointment_sender':flaky},str(d['a']),str(reminder['id']))=='accepted'
+    assert len(calls)==2 and len({calls[0],calls[1]})==1
+    assert next(r for r in await jobs(d) if r['id']==reminder['id'])['status']=='accepted'
+
+
+@pytest.mark.asyncio
+async def test_definite_capacity_refusal_fails_when_no_retry_fits_before_expiry(comm_db):
+    d=comm_db;await booking(d)
+    reminder=next(r for r in await jobs(d) if r['event']=='reminder')
+    async with d['migrator'].begin() as db:
+        await db.execute(text("UPDATE appointment_notifications SET due_at=now()-interval '1 second',expires_at=now()+interval '10 seconds' WHERE id=:id"),{'id':reminder['id']})
+    async def refused(*args):
+        return {'state':'refused','accepted':False,'delivery':'not_sent'}
+    assert await notifications.process_notification({'appointment_sender':refused},str(d['a']),str(reminder['id']))=='failed'
+    assert next(r for r in await jobs(d) if r['id']==reminder['id'])['status']=='failed'
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_refusal_never_resends_with_the_same_operation(comm_db):
+    # D2: a refusal without proof of no-send is ambiguous — reconcile only.
+    d=comm_db;await booking(d)
+    reminder=next(r for r in await jobs(d) if r['event']=='reminder')
+    async with d['migrator'].begin() as db:
+        await db.execute(text("UPDATE appointment_notifications SET due_at=now()-interval '1 second',expires_at=now()+interval '20 minutes' WHERE id=:id"),{'id':reminder['id']})
+    calls=[]
+    async def ambiguous(*args):
+        calls.append(1)
+        return {'state':'refused','accepted':False,'delivery':'unknown'}
+    assert await notifications.process_notification({'appointment_sender':ambiguous},str(d['a']),str(reminder['id']))=='unknown'
+    assert await notifications.process_notification({'appointment_sender':ambiguous},str(d['a']),str(reminder['id']))=='unknown'
+    assert len(calls)==1
+    assert next(r for r in await jobs(d) if r['id']==reminder['id'])['status']=='unknown'
+
+
+@pytest.mark.asyncio
 async def test_missing_professional_phone_never_falls_back_to_owner(comm_db):
     d=comm_db;await booking(d)
     async with d['migrator'].begin() as db:
